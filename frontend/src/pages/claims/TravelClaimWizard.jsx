@@ -15,6 +15,7 @@ import ClaimWizardStepPolicyCheck from '../../components/claims/ClaimWizardStepP
 import ClaimWizardStepSubmit from '../../components/claims/ClaimWizardStepSubmit';
 import ClaimWizardStepTripInfo from '../../components/claims/ClaimWizardStepTripInfo';
 import ClaimExceptionsModal from '../../components/claims/ClaimExceptionsModal';
+import SentBackNote from '../../components/claims/SentBackNote';
 import TicketPreviewDrawer from '../../components/ui/TicketPreviewDrawer';
 import ClaimSubmitAnimation from '../../components/ui/ClaimSubmitAnimation';
 import { useSetPageTitle } from '../../context/PageTitleContext';
@@ -36,6 +37,11 @@ function errorDetail(error, fallback) {
 function isoDate(value) {
   if (!value) return '';
   return String(value).slice(0, 10);
+}
+
+/** A set of trip ids as one comparable string, whatever order they're in. */
+function tripKey(ids) {
+  return [...ids].sort((a, b) => a - b).join(',');
 }
 
 /** Travel Claim, or — with `relocation` — the Relocation Claim form (its own route and menu entry;
@@ -99,6 +105,8 @@ export default function TravelClaimWizard({ relocation = false }) {
   const [invoices, setInvoices] = useState([]);
   const [selectedTripIds, setSelectedTripIds] = useState(tripIdsFromUrl);
   const [selectedInvoiceIds, setSelectedInvoiceIds] = useState(invoiceIdsFromUrl);
+  // The trips a saved claim was opened with (tripKey), until they've been shown — see the trip fill below.
+  const savedTripKey = useRef(null);
   // Bills uploaded from inside the form are tagged for this claim's type (Travel, or Relocation
   // on a relocation claim) and ticked as each one comes in.
   const { uploading: uploadingInvoice, uploadBills } = useBillUploads({
@@ -225,6 +233,7 @@ export default function TravelClaimWizard({ relocation = false }) {
           departure_date: isoDate(row.departure_date),
           return_date: isoDate(row.return_date),
         }));
+        savedTripKey.current = tripKey(row.trip_ids || []);
         setSelectedTripIds(row.trip_ids || []);
         setSelectedInvoiceIds(row.invoice_ids || []);
         setRelocationRequestId(row.relocation_request_id || null);
@@ -307,8 +316,6 @@ export default function TravelClaimWizard({ relocation = false }) {
     if (row.status === 'REVIEWED') setSelectedInvoiceIds((prev) => [...new Set([...prev, row.id])]);
   };
 
-  const sentBackHint = claim?.status === 'SENT_BACK' ? 'Invoice missing — add hotel invoice.' : '';
-
   // A multi-city trip is booked as several separate TravelTrip rows (one per ticket/leg),
   // linked only by a shared travel_request_id — group them back into one selectable unit so
   // picking "the trip" links every leg together, instead of hunting down each ticket one by
@@ -367,6 +374,13 @@ export default function TravelClaimWizard({ relocation = false }) {
     const selectionKey = selectedLegs.map((t) => t.id).join(',');
     if (lastTripSelectionKey.current === selectionKey) return;
     lastTripSelectionKey.current = selectionKey;
+    // A saved claim reopened (a draft, or one sent back to fix): its trip details are as it was
+    // saved — maybe changed from the trip on purpose, perhaps the very fix asked for — so its own
+    // trip doesn't fill them again. Picking a trip (even the same one again) does.
+    if (savedTripKey.current === tripKey(selectedTripIds)) {
+      savedTripKey.current = null;
+      return;
+    }
 
     const departureValue = isoDate(firstTrip.travel_date);
     // `return_date` lives on the parent travel request (same value on every leg), but a
@@ -448,7 +462,11 @@ export default function TravelClaimWizard({ relocation = false }) {
     }
     // Counted from the trip's to date (the return date here): a late claim needs an exception,
     // an archived trip can't be claimed (claim_submission_rules.claim_lateness on the server).
-    const ended = dayOf(form.return_date);
+    // Only for a draft: a claim submitted once (now sent back) keeps what was decided then, so
+    // the time the fix takes never makes it late or archived (claim_window_for on the server);
+    // one raised late still shows its late-claim exception at Policy check.
+    const submittedBefore = Boolean(claim) && claim.status !== 'DRAFT';
+    const ended = submittedBefore ? null : dayOf(form.return_date);
     const claimState = ended ? claimWindow(ended, windowDays) : null;
     if (claimState?.state === 'archived') {
       next.return_date = 'Too late to claim this trip.';
@@ -719,6 +737,7 @@ export default function TravelClaimWizard({ relocation = false }) {
       steps={stepLabels}
       current={currentStep}
       onStepClick={setCurrentStep}
+      notice={<SentBackNote claim={claim} />}
       aside={summary}
     >
       {currentStep === 1 && isRelocation ? (
@@ -770,7 +789,6 @@ export default function TravelClaimWizard({ relocation = false }) {
           onInvoiceReviewed={onInvoiceReviewed}
           uploading={uploadingInvoice}
           busy={saving}
-          sentBackHint={sentBackHint}
           onBack={() => setCurrentStep(1)}
           onNext={goStep3}
           {...(isRelocation

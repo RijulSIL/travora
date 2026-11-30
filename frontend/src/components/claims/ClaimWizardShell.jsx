@@ -103,8 +103,9 @@ export function StepActions({ onBack, onNext, nextLabel, nextIcon, nextDisabled 
   );
 }
 
-/** Title, step pills (done steps can be clicked to go back), then the step beside the claim summary. */
-export default function ClaimWizardShell({ title, sub, steps, current, onStepClick, aside, children }) {
+/** Title, step pills (done steps can be clicked to go back), an optional notice over every step
+ * (e.g. why the claim was sent back), then the step beside the claim summary. */
+export default function ClaimWizardShell({ title, sub, steps, current, onStepClick, notice, aside, children }) {
   return (
     <section className="flex flex-col gap-3.5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -146,6 +147,7 @@ export default function ClaimWizardShell({ title, sub, steps, current, onStepCli
           })}
         </ol>
       </div>
+      {notice}
       <div className={aside ? 'grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_300px]' : ''}>
         <div className="flex min-w-0 flex-col gap-3">{children}</div>
         {aside ? <aside className="flex flex-col gap-3 lg:sticky lg:top-20">{aside}</aside> : null}

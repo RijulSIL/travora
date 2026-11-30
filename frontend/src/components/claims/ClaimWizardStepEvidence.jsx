@@ -107,7 +107,6 @@ export default function ClaimWizardStepEvidence({
   onUploadFiles,
   // Called with the invoice as saved when it's reviewed here (status, amount may have changed).
   onInvoiceReviewed,
-  sentBackHint,
   onBack,
   onNext,
   busy = false,
@@ -233,7 +232,6 @@ export default function ClaimWizardStepEvidence({
             </div>
           }
         >
-          {sentBackHint ? <Note tone="rose">{sentBackHint}</Note> : null}
           {notReviewed.length ? (
             <Note tone="amber">
               <div className="flex flex-wrap items-center justify-between gap-2">

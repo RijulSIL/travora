@@ -4,8 +4,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.auth import User
 from app.models.claim_workflow import ExceptionRequest, ExceptionRequestStatus
 from app.models.employee import Employee
-from app.models.policy import AirEligibility, ImpactLevel
+from app.models.policy import AirEligibility
 from app.models.reimbursement import ClaimDraft, ClaimExpense
+from app.services.policy_engine import policy_level
 from app.services.workflow_service import get_workflow_config, is_exception_enabled
 
 
@@ -39,7 +40,8 @@ async def detect_claim_exceptions(claim: ClaimDraft, expenses: list[ClaimExpense
     if user and user.employee_id:
         emp = await db.get(Employee, user.employee_id)
         if emp and emp.impact_level_id:
-            impact = await db.get(ImpactLevel, emp.impact_level_id)
+            # As the policy version governing the trip has the level.
+            impact = await policy_level(emp.impact_level_id, claim.departure_date, db)
             if impact:
                 # Check for air travel in expenses or linked trips
                 has_air = any("air" in exp.category_name.lower() or "flight" in exp.category_name.lower() for exp in expenses)

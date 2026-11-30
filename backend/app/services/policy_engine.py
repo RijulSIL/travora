@@ -129,6 +129,85 @@ async def get_active_policy_version(travel_date: date, db: AsyncSession) -> Poli
     return policy
 
 
+# Each policy version has its own copy of every impact level (cloned with new ids when the
+# version is drafted), while an employee points at one copy — whichever version was in force when
+# their level was set. Anything that reads a level for a policy version matches it by level code
+# within that version, so claims and trips before a new version took effect follow the old
+# version's levels and those after it the new one's.
+
+
+async def level_in_version(level_id: int | None, policy_version_id: int, db: AsyncSession) -> ImpactLevel | None:
+    """The level `level_id` (any version's copy) as policy version `policy_version_id` has it:
+    the level with the same code there. None without a level, or when that version has no level
+    with that code."""
+    if not level_id:
+        return None
+    own = await db.get(ImpactLevel, level_id)
+    if own is None:
+        return None
+    if own.policy_version_id == policy_version_id:
+        return own
+    return (
+        await db.execute(
+            select(ImpactLevel)
+            .where(
+                ImpactLevel.policy_version_id == policy_version_id,
+                func.upper(ImpactLevel.level_code) == own.level_code.upper(),
+            )
+            .order_by(ImpactLevel.is_deprecated, ImpactLevel.id)
+        )
+    ).scalars().first()
+
+
+async def policy_level(level_id: int | None, on_date: date | None, db: AsyncSession) -> ImpactLevel | None:
+    """An employee's impact level as the policy version governing `on_date` (today when None) has
+    it — what a level rule (air, conveyance, train classes, twin sharing) reads. Their own level
+    row when no version covers that date or the version has no level with that code."""
+    if not level_id:
+        return None
+    try:
+        policy = await get_active_policy_version(on_date or today_ist(), db)
+    except HTTPException:
+        policy = None
+    if policy is not None:
+        level = await level_in_version(level_id, policy.id, db)
+        if level is not None:
+            return level
+    return await db.get(ImpactLevel, level_id)
+
+
+async def move_employees_to_levels_in_effect(db: AsyncSession, today: date | None = None) -> tuple[int | None, int]:
+    """Once a policy version is in effect, employees still on another version's copy of their
+    level are moved to its copy (same code), so User Management shows and filters them by the
+    levels in force. Lookups never depend on it (level_in_version); an employee whose level code
+    the version doesn't have stays as they are. Returns (version id, how many moved). Doesn't
+    commit."""
+    from app.models.employee import Employee
+
+    try:
+        policy = await get_active_policy_version(today or today_ist(), db)
+    except HTTPException:
+        return None, 0
+    in_force: dict[str, int] = {}
+    levels = (await db.execute(select(ImpactLevel).where(ImpactLevel.policy_version_id == policy.id))).scalars().all()
+    for level in sorted(levels, key=lambda lv: (lv.is_deprecated, lv.id)):
+        in_force.setdefault(level.level_code.upper(), level.id)
+    elsewhere = (
+        await db.execute(
+            select(Employee, ImpactLevel)
+            .join(ImpactLevel, ImpactLevel.id == Employee.impact_level_id)
+            .where(ImpactLevel.policy_version_id != policy.id)
+        )
+    ).all()
+    moved = 0
+    for employee, level in elsewhere:
+        target = in_force.get(level.level_code.upper())
+        if target is not None:
+            employee.impact_level_id = target
+            moved += 1
+    return policy.id, moved
+
+
 async def archive_superseded_policy_versions(db: AsyncSession, today: date | None = None) -> list[PolicyVersion]:
     """A version is archived only once a newer version has actually taken effect — not when the
     newer one is approved or scheduled. Run from the hourly monitor (and before scheduling), so
@@ -153,7 +232,8 @@ async def archive_superseded_policy_versions(db: AsyncSession, today: date | Non
 
 
 async def archive_replaced_policy_versions_job(db: AsyncSession) -> None:
-    """Hourly monitor entry point: archives replaced versions, logs each one and commits."""
+    """Hourly monitor entry point: archives replaced versions and moves employees onto the levels
+    of the version in effect, logs each change and commits."""
     from app.services.audit_service import log_event
 
     for version in await archive_superseded_policy_versions(db):
@@ -166,16 +246,33 @@ async def archive_replaced_policy_versions_job(db: AsyncSession) -> None:
             new={"status": PolicyStatus.ARCHIVED.value, "reason": "a newer version took effect"},
             db=db,
         )
+    version_id, moved = await move_employees_to_levels_in_effect(db)
+    if moved:
+        await log_event(
+            entity_type="policy_version",
+            entity_id=str(version_id),
+            action="employee_levels_moved",
+            actor_id=None,
+            old=None,
+            new={"employees_moved": moved, "reason": "moved to this version's copy of their level"},
+            db=db,
+        )
     await db.commit()
 
 
 async def get_expense_limits(
     policy_version_id: int, impact_level_id: int, city_group: str, db: AsyncSession
 ) -> ExpenseLimit | None:
+    """The caps for a level and city group in a policy version. `impact_level_id` may be any
+    version's copy of the level (an employee's points at one); it's matched by code within
+    `policy_version_id` (level_in_version)."""
+    level = await level_in_version(impact_level_id, policy_version_id, db)
+    if level is None:
+        return None
     result = await db.execute(
         select(ExpenseLimit).where(
             ExpenseLimit.policy_version_id == policy_version_id,
-            ExpenseLimit.impact_level_id == impact_level_id,
+            ExpenseLimit.impact_level_id == level.id,
             ExpenseLimit.city_group == city_group,
         )
     )

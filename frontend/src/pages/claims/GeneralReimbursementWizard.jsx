@@ -5,6 +5,7 @@ import ClaimWizardShell, { ClaimSummaryCard } from '../../components/claims/Clai
 import ClaimWizardStepEvidence from '../../components/claims/ClaimWizardStepEvidence';
 import ClaimWizardStepSubmit from '../../components/claims/ClaimWizardStepSubmit';
 import ClaimExceptionsModal from '../../components/claims/ClaimExceptionsModal';
+import SentBackNote from '../../components/claims/SentBackNote';
 import useBillUploads from '../../components/claims/useBillUploads';
 import ClaimSubmitAnimation from '../../components/ui/ClaimSubmitAnimation';
 import { useSetPageTitle } from '../../context/PageTitleContext';
@@ -131,8 +132,6 @@ export default function GeneralReimbursementWizard() {
     if (row.status === 'REVIEWED') setSelectedInvoiceIds((prev) => [...new Set([...prev, row.id])]);
   };
 
-  const sentBackHint = claim?.status === 'SENT_BACK' ? 'Invoice missing — add supporting receipt.' : '';
-
   const saveDraft = async () => {
     setSaving(true);
     try {
@@ -204,6 +203,7 @@ export default function GeneralReimbursementWizard() {
       steps={STEP_LABELS}
       current={currentStep}
       onStepClick={setCurrentStep}
+      notice={<SentBackNote claim={claim} />}
       aside={
         <ClaimSummaryCard
           invoiceCount={selectedInvoiceRows.length}
@@ -224,7 +224,6 @@ export default function GeneralReimbursementWizard() {
           onInvoiceReviewed={onInvoiceReviewed}
           uploading={uploadingInvoice}
           busy={saving}
-          sentBackHint={sentBackHint}
           nextLabel="Next: Submit"
           onNext={goSubmit}
         />

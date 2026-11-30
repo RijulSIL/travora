@@ -57,6 +57,7 @@ from app.services.policy_engine import (
     check_cap,
     get_active_policy_version,
     get_expense_limits,
+    policy_level,
     resolve_city_group,
 )
 from app.services.workflow_service import (
@@ -1369,7 +1370,8 @@ async def _is_twin_sharing_active(claim: ClaimDraft, db: AsyncSession) -> bool:
     employee = await db.get(Employee, user.employee_id)
     if not employee or not employee.impact_level_id:
         return False
-    impact = await db.get(ImpactLevel, employee.impact_level_id)
+    # Both levels as the policy version governing the trip has them.
+    impact = await policy_level(employee.impact_level_id, claim.departure_date, db)
     if not impact or not impact.twin_sharing_mandatory:
         return False
 
@@ -1396,7 +1398,7 @@ async def _is_twin_sharing_active(claim: ClaimDraft, db: AsyncSession) -> bool:
         cand_emp = await db.get(Employee, cand_user.employee_id)
         if not cand_emp or not cand_emp.impact_level_id:
             continue
-        cand_impact = await db.get(ImpactLevel, cand_emp.impact_level_id)
+        cand_impact = await policy_level(cand_emp.impact_level_id, claim.departure_date, db)
         if not cand_impact:
             continue
         if cand_impact.twin_sharing_mandatory:
@@ -1651,14 +1653,15 @@ async def _build_claim_expenses(
             group_invoices[key].add(item.invoice_id)
             gst_summary["itc_eligible_amount"] += item.cgst + item.sgst + item.igst
 
-    # Fetch user, employee and impact level for air/taxi eligibility checks
+    # Fetch user, employee and impact level (as the policy governing the trip has it) for
+    # air/taxi eligibility checks
     user = await db.get(User, claim.employee_user_id)
     emp = None
     impact = None
     if user and user.employee_id:
         emp = await db.get(Employee, user.employee_id)
         if emp and emp.impact_level_id:
-            impact = await db.get(ImpactLevel, emp.impact_level_id)
+            impact = await policy_level(emp.impact_level_id, claim.departure_date, db)
 
     # Check if tatkal is present in any linked invoices
     has_tatkal = False
@@ -2199,6 +2202,17 @@ async def delete_claim_draft(claim_id: int, user_id: int, db: AsyncSession) -> N
     await db.commit()
 
 
+# Marked by submit_claim when a claim is first submitted late (only a draft is marked).
+_LATE_SUBMISSION_KEYS = ("is_late_submission", "late_by_days", "days_since_trip")
+
+
+def late_submission_flags(report: dict | None) -> dict:
+    """The late-submission marks on a claim's compliance report, kept when the report is rebuilt
+    on save, so a late claim sent back and corrected still shows as late (resubmitting doesn't
+    mark it again)."""
+    return {key: value for key, value in (report or {}).items() if key in _LATE_SUBMISSION_KEYS}
+
+
 async def _create_or_update_claim_draft_impl(
     payload: ClaimDraftIn, user_id: int, db: AsyncSession
 ) -> tuple[ClaimDraft, list[ClaimExpense], list[int], list[int]]:
@@ -2334,6 +2348,7 @@ async def _create_or_update_claim_draft_impl(
         "gst_summary": _serialize_money_map(gst_summary),
         "total_claimed": str(total_claimed),
         "net_payable": str(total_claimed - (claim.advance_received or Decimal("0"))),
+        **late_submission_flags(claim.compliance_report),
     }
     await db.commit()
     await db.refresh(claim)
