@@ -25,6 +25,9 @@ function errorText(err, fallback) {
 }
 
 const TRIP_TYPE_LABEL = { ONE_WAY: 'One way', ROUND_TRIP: 'Round trip', MULTI_CITY: 'Multi-city' };
+// Whose link this is: the flight agent sees only the trip's flight legs, the train agent its train
+// legs (ALL: a link sent before agents were split, every leg).
+const AGENT_BOOKING_LABEL = { FLIGHT: 'Flight booking', TRAIN: 'Train booking' };
 const MODE_LABEL = { TRAIN: 'Train', FLIGHT: 'Flight', BUS: 'Bus' };
 const EYEBROW = 'text-[10.5px] font-extrabold uppercase tracking-[0.08em] text-slate-400';
 
@@ -268,7 +271,10 @@ export default function AgentBookingPage() {
           <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
             <div className="border-b border-slate-100 bg-brand/[0.04] px-5 py-5">
               <div className="flex items-center justify-between gap-3">
-                <span className="rounded-full bg-brand/10 px-2.5 py-1 text-[11px] font-extrabold tracking-wide text-brand">{trip.reference}</span>
+                <span className="rounded-full bg-brand/10 px-2.5 py-1 text-[11px] font-extrabold tracking-wide text-brand">
+                  {trip.reference}
+                  {AGENT_BOOKING_LABEL[trip.agent_mode] ? ` · ${AGENT_BOOKING_LABEL[trip.agent_mode]}` : ''}
+                </span>
                 <span className="text-xs font-semibold text-slate-500 tabular-nums">
                   {booked.length} of {total} booked
                 </span>

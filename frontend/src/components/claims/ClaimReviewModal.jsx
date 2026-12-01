@@ -86,6 +86,8 @@ export default function ClaimReviewModal({ claimId, onClose }) {
   // payment (process_payments), not a hardcoded Finance check — so a role an admin grants this
   // permission to (see the Role Permissions page) sees it too, not just the literal FINANCE role.
   const canProcessPayments = hasPermission(permissions, 'process_payments');
+  // Advances turned off (Admin → Company Profile): no advance to take a payment from.
+  const advancesOn = useAuthStore((s) => s.profile?.advances_enabled !== false);
   const { showToast } = useToast();
   useBodyScrollLock(true);
 
@@ -149,7 +151,7 @@ export default function ClaimReviewModal({ claimId, onClose }) {
         setTdsDeduction('0.00');
         setAdvanceDeducted('0.00');
         setOutstandingAdvance(0);
-        if (canProcessPayments && c.data?.status === 'READY_FOR_PAYMENT' && c.data?.employee_user_id) {
+        if (advancesOn && canProcessPayments && c.data?.status === 'READY_FOR_PAYMENT' && c.data?.employee_user_id) {
           try {
             const adv = await reimbursementApi.outstandingAdvanceFor(c.data.employee_user_id);
             if (!cancelled) setOutstandingAdvance(Number(adv.data?.outstanding_advance || 0));

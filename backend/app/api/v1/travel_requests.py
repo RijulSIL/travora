@@ -328,9 +328,11 @@ async def desk_all_requests(
     dependencies=[Depends(require_permission("view_travel_desk"))],
 )
 async def agent_email_configured(db: AsyncSession = Depends(get_db)) -> dict:
-    """Whether Admin -> Company Profile has a travel agent email set, so the Travel Desk can
-    enable/disable its "Send to agent" button without needing admin-only permissions itself."""
-    return {"configured": await svc.is_travel_agent_email_configured(db)}
+    """Which travel agents have an email set in Admin -> Company Profile (flight, train), so the
+    Travel Desk can offer "Send to flight agent" / "Send to train agent" without needing
+    admin-only permissions itself. `configured`: either of them."""
+    configured = await svc.agent_emails_configured(db)
+    return {"configured": any(configured.values()), "flight": configured["FLIGHT"], "train": configured["TRAIN"]}
 
 
 @router.get(
@@ -718,14 +720,17 @@ async def submit_self_tickets(
 )
 async def send_to_agent(
     request_id: int,
+    mode: str = Query(..., description="FLIGHT (the flight agent) or TRAIN (the train agent)"),
     claims: dict = Depends(get_current_claims),
     db: AsyncSession = Depends(get_db),
 ) -> TravelRequestOut:
-    """Emails the company's configured travel agent a one-time /book/{token} link for this
-    request (see svc.send_travel_request_to_agent). Same button sends the first link and any
-    later resend — a resend overwrites the previous token, so an older emailed link stops
-    working immediately."""
-    row = await svc.send_travel_request_to_agent(request_id=request_id, sent_by_user_id=int(claims["sub"]), db=db)
+    """Emails that travel agent a one-time /book/{token} link for their legs of this request (see
+    svc.send_travel_request_to_agent). Same button sends the first link and any later resend — a
+    resend replaces that agent's previous link, so their older emailed one stops working
+    immediately."""
+    row = await svc.send_travel_request_to_agent(
+        request_id=request_id, mode=mode, sent_by_user_id=int(claims["sub"]), db=db
+    )
     return _build_request_out(row)
 
 

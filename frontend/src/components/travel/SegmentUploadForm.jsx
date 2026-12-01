@@ -1,7 +1,7 @@
 import { CheckCircle2, Clock, Plane, Train, Bus, FileText } from 'lucide-react';
 
 import { formatDate } from '../../utils/formatters';
-import { busTypesText, leaveWindowsText } from './travelRequestView';
+import { busTypesText, leaveWindowsText, pickedOptions, RANK } from './travelRequestView';
 
 /**
  * The per-leg ticket upload form shared by the Travel Desk's own page (TravelDeskPage.jsx) and
@@ -25,13 +25,15 @@ export const EMPTY_UPLOAD_FIELDS = {
   notes_for_employee: '',
 };
 
-/** What the traveler chose for this leg when requesting: an option found with Google by Gemini,
- * or their own description. A suggestion — whoever books checks fare and seats first. */
+/** What the traveler chose for this leg when requesting: up to three flights from the schedules,
+ * best first (whoever books takes the first one available), or their own description; for a train
+ * or bus, when they want to leave. A suggestion — whoever books checks fare and seats first. */
 export function TravelerPick({ pick }) {
-  if (!pick || (!['own', 'bus', 'times'].includes(pick.choice) && !pick.option)) return null;
-  const o = pick.option;
+  const options = pickedOptions(pick);
+  if (!pick || (!['own', 'bus', 'times'].includes(pick.choice) && !options.length)) return null;
   const foundOn = formatDate(pick.searched_at) || null;
   const own = pick.choice === 'own';
+  const ranked = options.length > 1;
   const when = leaveWindowsText(pick.time_windows);
   if (pick.choice === 'bus' || pick.choice === 'times') {
     // Buses and trains aren't searched: the traveler said when (and what kind of bus); whoever
@@ -50,16 +52,19 @@ export function TravelerPick({ pick }) {
       </div>
     );
   }
+  const nameOf = (o) => (
+    <>
+      {o.name || o.operator}
+      {o.number ? <> <span className="font-mono font-semibold">{o.number}</span></> : null}
+    </>
+  );
   return (
     <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
       <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2">
-        <span className="text-[10px] font-bold text-brand uppercase tracking-wide">{own ? 'Traveler’s request' : 'Traveler’s pick'}</span>
-        {!own ? (
-          <span className="min-w-0 truncate text-xs font-bold text-slate-800">
-            {o.name || o.operator}
-            {o.number ? <> <span className="font-mono font-semibold">{o.number}</span></> : null}
-          </span>
-        ) : null}
+        <span className="text-[10px] font-bold text-brand uppercase tracking-wide">
+          {own ? 'Traveler’s request' : ranked ? `Traveler’s ${options.length} picks · best first` : 'Traveler’s pick'}
+        </span>
+        {!own && !ranked ? <span className="min-w-0 truncate text-xs font-bold text-slate-800">{nameOf(options[0])}</span> : null}
       </div>
       {own ? (
         <div className="px-3 py-2.5 text-xs leading-relaxed">
@@ -69,26 +74,39 @@ export function TravelerPick({ pick }) {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 px-3 py-3">
-            <div className="min-w-0">
-              <div className="text-lg font-extrabold leading-none text-slate-800 tabular-nums">{o.depart_time || '—'}</div>
-              {o.from_station ? <div className="mt-1 max-w-[100px] truncate text-[11px] text-slate-500 sm:max-w-[150px]" title={o.from_station}>{o.from_station}</div> : null}
+          {options.map((o, i) => (
+            <div key={`${o.number}-${o.depart_time}-${i}`} className={i ? 'border-t border-slate-100' : ''}>
+              {ranked ? (
+                <div className="flex min-w-0 items-center gap-2 px-3 pt-2.5 text-xs font-bold text-slate-800">
+                  <span className="w-8 flex-none rounded-full bg-brand py-px text-center text-[10px] font-extrabold text-white">{RANK[i]}</span>
+                  <span className="min-w-0 truncate">{nameOf(o)}</span>
+                </div>
+              ) : null}
+              <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 px-3 py-3">
+                <div className="min-w-0">
+                  <div className="text-lg font-extrabold leading-none text-slate-800 tabular-nums">{o.depart_time || '—'}</div>
+                  {o.from_station ? <div className="mt-1 max-w-[100px] truncate text-[11px] text-slate-500 sm:max-w-[150px]" title={o.from_station}>{o.from_station}</div> : null}
+                </div>
+                <div className="flex flex-col items-center gap-0.5 whitespace-nowrap text-[10.5px] text-slate-400">
+                  {o.duration || ''}
+                  <span className="w-full border-t border-dashed border-slate-300" />
+                </div>
+                <div className="min-w-0 text-right">
+                  <div className="text-lg font-extrabold leading-none text-slate-800 tabular-nums">{o.arrive_time || '—'}</div>
+                  {o.to_station ? <div className="ml-auto mt-1 max-w-[100px] truncate text-[11px] text-slate-500 sm:max-w-[150px]" title={o.to_station}>{o.to_station}</div> : null}
+                </div>
+              </div>
+              {o.travel_class || o.fare_inr ? (
+                <div className="flex items-center gap-1.5 px-3 pb-2.5 text-[11px]">
+                  {o.travel_class ? <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10.5px] font-bold text-slate-600">{o.travel_class}</span> : null}
+                  {o.fare_inr ? <b className="text-[13px] text-slate-800 tabular-nums">~₹{Number(o.fare_inr).toLocaleString('en-IN')}</b> : null}
+                </div>
+              ) : null}
             </div>
-            <div className="flex flex-col items-center gap-0.5 whitespace-nowrap text-[10.5px] text-slate-400">
-              {o.duration || ''}
-              <span className="w-full border-t border-dashed border-slate-300" />
-            </div>
-            <div className="min-w-0 text-right">
-              <div className="text-lg font-extrabold leading-none text-slate-800 tabular-nums">{o.arrive_time || '—'}</div>
-              {o.to_station ? <div className="ml-auto mt-1 max-w-[100px] truncate text-[11px] text-slate-500 sm:max-w-[150px]" title={o.to_station}>{o.to_station}</div> : null}
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-3 py-2 text-[11px]">
-            <span className="flex items-center gap-1.5">
-              {o.travel_class ? <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10.5px] font-bold text-slate-600">{o.travel_class}</span> : null}
-              {o.fare_inr ? <b className="text-[13px] text-slate-800 tabular-nums">~₹{Number(o.fare_inr).toLocaleString('en-IN')}</b> : null}
-            </span>
-            <span className="text-slate-400">{foundOn ? `Found ${foundOn} · ` : ''}check fare &amp; seats</span>
+          ))}
+          <div className="border-t border-slate-100 px-3 py-2 text-[11px] text-slate-400">
+            {ranked ? 'Book the first one available · ' : ''}
+            {foundOn ? `Found ${foundOn} · ` : ''}check fare &amp; seats
           </div>
           {when ? (
             <div className="flex items-center gap-1.5 border-t border-slate-100 px-3 py-1.5 text-[11px] text-slate-500">

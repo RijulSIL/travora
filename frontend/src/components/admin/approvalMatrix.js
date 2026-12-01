@@ -97,7 +97,6 @@ export const STANDALONE_DEFAULTS = {
     { number: 1, label: 'Manager Review', route_role: 'REPORTING_MANAGER', sla_hours: 48 },
     { number: 2, label: 'HRBP Review', route_role: 'HRBP_HR', sla_hours: 48 },
     { number: 3, label: 'CEO Approval', route_role: 'CEO', sla_hours: 48 },
-    { number: 4, label: 'Admin Approval', route_role: 'ADMIN', sla_hours: 48 },
   ],
   RELOCATION_REQUEST: [
     { number: 1, label: 'Recruiter Review', route_role: 'RECRUITER', sla_hours: 48 },
@@ -117,6 +116,12 @@ export const STANDALONE_DEFAULTS = {
 // Steps the CEO's route can't have: the CEO themselves, the per-person manager / department head
 // steps (the CEO reports to nobody), and Finance (a claim goes to Finance after the route on its own).
 export const CEO_ROUTE_EXCLUDED_ROLES = new Set(['CEO', 'FINANCE', 'REPORTING_MANAGER', 'DEPARTMENT_HEAD']);
+
+// Routes with no Admin step (workflow_service.NO_ADMIN_TRAVEL_ROUTES): admins don't approve trips;
+// they're emailed when one goes to the travel agent and again once it's booked, with the tickets.
+export const NO_ADMIN_FLOWS = new Set(['TRAVEL_REQUEST', 'SELF_BOOKED_TRAVEL', TRAVEL_EXCEPTION_FLOW]);
+export const ADMIN_EMAIL_NOTE =
+  'Admins aren’t a step here: they get an email when a trip goes to the travel agent, and another with the tickets once it’s booked.';
 
 export const FLOW_NAMES = {
   CLAIMS: 'Claims',

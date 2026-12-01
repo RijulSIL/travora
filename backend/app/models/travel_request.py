@@ -147,12 +147,15 @@ class TravelRequest(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
     )
-    # "Send to agent" (Travel Desk -> travel agent): a single-use random link, overwritten on every
-    # resend so an older emailed link stops resolving the moment a new one is sent — see
-    # travel_request_service.send_travel_request_to_agent / resolve_agent_booking_request.
-    agent_token: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
-    agent_sent_at: Mapped[datetime | None] = mapped_column(DateTime)
-    agent_sent_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    # The booking links emailed to the travel agents (one per agent: FLIGHT / TRAIN, or ALL for a
+    # link sent before agents were split) — see TravelAgentLink. (The old agent_token /
+    # agent_sent_at / agent_sent_by_user_id columns are still in the table, unused.)
+    agent_links = relationship(
+        "TravelAgentLink",
+        order_by="TravelAgentLink.mode",
+        lazy="selectin",
+        viewonly=True,
+    )
 
     legs = relationship(
         "TravelRequestLeg",
@@ -180,10 +183,34 @@ class TravelRequest(Base):
 
     @property
     def sent_to_agent(self) -> bool:
-        """Whether a (possibly since-superseded) agent link has ever been issued for this
-        request — the Travel Desk's "With agent" pill shows while this is true AND the request is
-        still APPROVED/PARTIALLY_BOOKED (see travel_request_service._build_request_out usage)."""
-        return self.agent_token is not None
+        """Whether any agent has been sent a booking link for this request — the Travel Desk's
+        "With agent" pill shows while this is true AND the request is still APPROVED/
+        PARTIALLY_BOOKED."""
+        return bool(self.agent_links)
+
+    @property
+    def agent_modes(self) -> list[str]:
+        """Which agents have a link for this request: FLIGHT, TRAIN, or ALL (one sent before
+        agents were split, covering every leg)."""
+        return [link.mode for link in self.agent_links or []]
+
+
+class TravelAgentLink(Base):
+    """A booking link emailed to one travel agent for one request: the flight agent gets the
+    flight legs, the train agent the train legs (bus legs are booked on the Travel Desk). The token
+    is the agent's only credential (no login) and is replaced on every resend, so an older emailed
+    link stops working. Mode ALL: a link sent before agents were split, covering every leg."""
+
+    __tablename__ = "travel_agent_links"
+    __table_args__ = (UniqueConstraint("travel_request_id", "mode", name="uq_travel_agent_links_request_mode"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    travel_request_id: Mapped[int] = mapped_column(ForeignKey("travel_requests.id"), nullable=False, index=True)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    token: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    agent_email: Mapped[str | None] = mapped_column(String(255))
+    sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    sent_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
 
 
 class TravelRequestLeg(Base):

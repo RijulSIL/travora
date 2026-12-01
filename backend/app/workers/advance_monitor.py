@@ -8,7 +8,7 @@ from app.core.database import AsyncSessionLocal
 from app.core.timezone import now_ist
 from app.models.auth import Role, User
 from app.models.claim_workflow import AdvanceRequest, AdvanceRequestStatus, NotificationCategory
-from app.services.advance_service import get_outstanding_advance
+from app.services.advance_service import get_outstanding_advance, is_advances_enabled
 from app.services.audit_service import log_event
 from app.services.notification_service import create_notification
 
@@ -20,7 +20,10 @@ async def monitor_advances(db: AsyncSession):
     """
     Escalate advances still outstanding after 21 days — to Finance only, since advances are
     a Finance-only concern end to end (no employee reminder, no Payroll/HRBP visibility).
+    Nothing while advances are turned off (Admin -> Company Profile).
     """
+    if not await is_advances_enabled(db):
+        return
     now = _now()
 
     result = await db.execute(

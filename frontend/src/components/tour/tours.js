@@ -152,14 +152,18 @@ export const TOURS = {
     hello: "here's your part in Travora",
     intro: 'A claim reaches Finance after everyone else has approved it. Finance pays it and keeps the books:',
     journey: ['Approvers say yes', 'You pay', 'Ledger and GST', 'Reports'],
-    firsts: ['Pay anything waiting in the Payment Queue', 'Check open advances', 'Ask for your own trips and claims the same way as everyone'],
+    firsts: [
+      'Pay anything waiting in the Payment Queue',
+      { text: 'Check open advances', needs: 'advances' },
+      'Ask for your own trips and claims the same way as everyone',
+    ],
     stops: [
       ATTENTION('Claims ready to pay show up here first.'),
       {
         targets: ['nav:/finance/payment-queue'],
         title: 'Pay approved claims',
-        body: () =>
-          'Record each payment with its UTR. Any TDS and advance are taken off, and the figures have to add up to the approved amount. Finance is always the last step, so nothing skips you.',
+        body: ({ advances }) =>
+          `Record each payment with its UTR. Any TDS${advances ? ' and advance are' : ' is'} taken off, and the figures have to add up to the approved amount. Finance is always the last step, so nothing skips you.`,
       },
       {
         targets: ['nav:/finance/advances'],
@@ -308,10 +312,18 @@ export function tourMarks(navKeys, profile) {
   return marks;
 }
 
-/** Live settings the words quote. */
+/** Live settings the words quote. `advances`: whether advances are on (Admin → Company Profile). */
 export function tourContext(profile) {
   const late = Number(profile?.workflow_claim_late_after_days);
-  return { lateDays: Number.isFinite(late) && late > 0 ? late : 15 };
+  return { lateDays: Number.isFinite(late) && late > 0 ? late : 15, advances: profile?.advances_enabled !== false };
+}
+
+/** A tour's "good first things to do", as text: a line marked `needs` shows only while that
+ * setting is on (e.g. advances). */
+export function tourFirsts(key, ctx) {
+  return (TOURS[key]?.firsts || []).flatMap((line) =>
+    typeof line === 'string' ? [line] : ctx?.[line.needs] === false ? [] : [line.text],
+  );
 }
 
 /** The stops of a tour this person can be shown: each keeps only its marks that are in `marks`,

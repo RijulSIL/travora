@@ -9,7 +9,8 @@ from app.core.database import get_db
 from app.core.encryption import decrypt_text, encrypt_text
 from app.core.rbac import get_current_claims, require_mfa, require_permission
 from app.models.expense_category import CompanyProfile
-from app.schemas.common import CompanyProfileIn, CompanyProfileOut
+from app.schemas.common import AdvancesConfigIn, AdvancesConfigOut, CompanyProfileIn, CompanyProfileOut
+from app.services.advance_service import is_advances_enabled, set_advances_enabled
 from app.services.audit_service import log_event
 from app.services.department_service import (
     DEFAULT_DEPARTMENTS,
@@ -54,7 +55,8 @@ async def _serialize(profile: CompanyProfile, db: AsyncSession) -> CompanyProfil
         departments=list(profile.departments) if profile.departments is not None else list(DEFAULT_DEPARTMENTS),
         department_counts=await department_counts(db),
         office_counts=await office_counts(db),
-        travel_agent_email=profile.travel_agent_email,
+        flight_agent_email=profile.flight_agent_email,
+        train_agent_email=profile.train_agent_email,
     )
 
 
@@ -123,7 +125,8 @@ async def put_company_profile(
         "gstins": list(profile.gstins or []) if profile else [],
         "office_locations": list(profile.office_locations or []) if profile else [],
         "departments": list(stored_departments) if stored_departments is not None else list(DEFAULT_DEPARTMENTS),
-        "travel_agent_email": profile.travel_agent_email if profile else None,
+        "flight_agent_email": profile.flight_agent_email if profile else None,
+        "train_agent_email": profile.train_agent_email if profile else None,
     }
     if profile is None:
         profile = CompanyProfile(company_name=company_name)
@@ -146,7 +149,8 @@ async def put_company_profile(
     profile.gstins = gstins
     profile.office_locations = offices
     profile.bank_details = encrypt_text(json.dumps(bank))
-    profile.travel_agent_email = payload.travel_agent_email or None
+    profile.flight_agent_email = payload.flight_agent_email or None
+    profile.train_agent_email = payload.train_agent_email or None
 
     if payload.departments is not None:
         departments = validate_department_list(payload.departments)
@@ -171,7 +175,8 @@ async def put_company_profile(
         "gstins": gstins,
         "office_locations": offices,
         "departments": list(profile.departments) if profile.departments is not None else list(DEFAULT_DEPARTMENTS),
-        "travel_agent_email": profile.travel_agent_email,
+        "flight_agent_email": profile.flight_agent_email,
+        "train_agent_email": profile.train_agent_email,
     }
     changed = [field for field in after if after[field] != before[field]]
     old_value = {field: before[field] for field in changed}
@@ -198,3 +203,20 @@ async def put_company_profile(
     await db.commit()
     await db.refresh(profile)
     return await _serialize(profile, db)
+
+
+@router.get("/advances", response_model=AdvancesConfigOut, dependencies=_READ_COMPANY_PROFILE)
+async def get_advances_config(db: AsyncSession = Depends(get_db)) -> AdvancesConfigOut:
+    """Whether advances are on — the switch on this page (models.AdvanceConfig)."""
+    return AdvancesConfigOut(enabled=await is_advances_enabled(db))
+
+
+@router.put("/advances", response_model=AdvancesConfigOut, dependencies=_WRITE_COMPANY_PROFILE)
+async def put_advances_config(
+    payload: AdvancesConfigIn,
+    db: AsyncSession = Depends(get_db),
+    claims: dict = Depends(get_current_claims),
+) -> AdvancesConfigOut:
+    """Turns advances on or off for everyone. Off hides them everywhere and keeps every advance as
+    it is, so turning them back on brings everything back."""
+    return AdvancesConfigOut(enabled=await set_advances_enabled(payload.enabled, int(claims["sub"]), db))

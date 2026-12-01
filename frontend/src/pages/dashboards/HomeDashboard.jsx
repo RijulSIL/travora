@@ -268,7 +268,10 @@ export default function HomeDashboard() {
       ];
 
   const showTeam = can('view_team_calendar') || can('view_team_claims');
-  const showFinance = can('process_advances');
+  // Finance's money & tax section — the same rule as the Payment Queue / GST / ledger pages it
+  // links to (App.jsx: process_payments, Finance role). Not process_advances, which is left out
+  // while advances are turned off.
+  const showFinance = profile?.role === 'FINANCE' && can('process_payments');
   const showAdmin = can('manage_users');
   const showReports = can('view_reports');
   const hasRolePart = showTeam || showFinance || showAdmin || showReports;

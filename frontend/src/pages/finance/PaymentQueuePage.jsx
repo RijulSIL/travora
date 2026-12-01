@@ -23,15 +23,17 @@ function PayWindow({ row, canProcessPayments, onClose, onPaid }) {
   const [useAdvance, setUseAdvance] = useState(false);
   const [saving, setSaving] = useState(false);
   const [payError, setPayError] = useState('');
+  // Advances turned off (Admin → Company Profile): nothing to take a payment from.
+  const advancesOn = useAuthStore((s) => s.profile?.advances_enabled !== false);
 
   useEffect(() => {
-    if (!canProcessPayments || !row.employee_user_id) return;
+    if (!advancesOn || !canProcessPayments || !row.employee_user_id) return;
     reimbursementApi
       .outstandingAdvanceFor(row.employee_user_id)
       .then((res) => setOutstandingAdvance(Number(res.data?.outstanding_advance || 0)))
       // Non-fatal — Finance can still record the payment without netting an advance.
       .catch(() => setOutstandingAdvance(0));
-  }, [canProcessPayments, row.employee_user_id]);
+  }, [advancesOn, canProcessPayments, row.employee_user_id]);
 
   const approvedAmount = Number(row.net_payable || 0);
   const deductionAmount = Number(tdsDeduction || 0);

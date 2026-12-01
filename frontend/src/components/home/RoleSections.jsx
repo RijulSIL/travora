@@ -63,7 +63,8 @@ export function TeamSection({ showCalendar, showSpend }) {
     .map((t) => ({ ...t, date: dayOf(t.travel_date) }))
     .filter((t) => t.date && t.date >= now)
     .sort((a, b) => a.date - b.date)
-    .slice(0, 5);
+    // Four, so a full list ends level with the Team spend card beside it.
+    .slice(0, 4);
   const months = (spend.data?.spend_by_month || []).map((m) => ({ label: m.month, value: Number(m.spend || 0) }));
   const total = months.reduce((a, m) => a + m.value, 0);
   const budget = spend.data?.budgets_enabled && spend.data?.team_monthly_budget ? Number(spend.data.team_monthly_budget) : null;
@@ -71,14 +72,16 @@ export function TeamSection({ showCalendar, showSpend }) {
   return (
     <>
       <SectionTitle title="Your team" note="People who report to you" />
-      <div className="grid items-stretch gap-4 lg:grid-cols-2">
+      {/* Each card is as tall as what's in it — stretched to match, the shorter one was left
+          with a block of empty space (the chart under five trips, or one trip beside the chart). */}
+      <div className="grid items-start gap-4 lg:grid-cols-2">
         {showCalendar ? (
           <Panel title="Team travel" sub="Confirmed trips coming up for people who report to you">
             {calendar.loading ? <PanelNote>Loading team trips…</PanelNote> : null}
             {!calendar.loading && !trips.length ? <PanelNote>No confirmed team trips coming up.</PanelNote> : null}
             {trips.map((t) => (
-              <div key={t.id} className="grid grid-cols-[48px_minmax(0,1fr)_auto] items-center gap-3.5 border-t border-slate-100 px-4 py-[11px] first:border-t-0">
-                <DateBox date={t.date} now={t.date.getTime() === now.getTime()} />
+              <div key={t.id} className="grid grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-3 border-t border-slate-100 px-4 py-2 first:border-t-0">
+                <DateBox compact date={t.date} now={t.date.getTime() === now.getTime()} />
                 <div className="min-w-0">
                   <div className="truncate text-[13.5px] font-extrabold text-ink">{String(t.route || '').replace('->', '→')}</div>
                   <div className="flex min-w-0 items-center gap-1.5 text-xs text-slate-500">
@@ -100,7 +103,14 @@ export function TeamSection({ showCalendar, showSpend }) {
             sub={`Claimed by your team, last ${months.length || 6} months · ${inr(total)} in total${budget ? ` · budget ${inr0(budget)}/month` : ''}`}
             link={{ to: '/team/spend', label: 'Team spend' }}
           >
-            {spend.loading ? <PanelNote>Loading team spend…</PanelNote> : months.length ? <ColumnBars points={months} /> : <PanelNote>No team spend yet.</PanelNote>}
+            {spend.loading ? (
+              <PanelNote>Loading team spend…</PanelNote>
+            ) : months.length ? (
+              // Sized so this card ends level with Team travel's four trips.
+              <ColumnBars points={months} height={227} />
+            ) : (
+              <PanelNote>No team spend yet.</PanelNote>
+            )}
           </Panel>
         ) : null}
       </div>

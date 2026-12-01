@@ -286,19 +286,24 @@ export function AttentionPanel({ approvals, mine, coming, loading, emptyTitle, e
   );
 }
 
-/** Calendar-style date block: month band, day, weekday. `now` turns the band brand green. */
-export function DateBox({ date, now = false }) {
+/** Calendar-style date block: month band, day, weekday. `now` turns the band brand green.
+ * `compact`: a smaller block for dense lists (Home's Team travel). */
+export function DateBox({ date, now = false, compact = false }) {
   return (
-    <div className={`w-12 flex-none overflow-hidden rounded-[10px] border bg-white text-center ${now ? 'border-brand/30' : 'border-slate-200'}`}>
+    <div
+      className={`${compact ? 'w-10 rounded-lg' : 'w-12 rounded-[10px]'} flex-none overflow-hidden border bg-white text-center ${
+        now ? 'border-brand/30' : 'border-slate-200'
+      }`}
+    >
       <div
-        className={`border-b py-0.5 text-[9.5px] font-extrabold uppercase tracking-[0.08em] ${
+        className={`border-b font-extrabold uppercase tracking-[0.08em] ${compact ? 'py-px text-[9px]' : 'py-0.5 text-[9.5px]'} ${
           now ? 'border-brand bg-brand text-white' : 'border-slate-100 bg-slate-50 text-slate-500'
         }`}
       >
         {MONTHS[date.getMonth()]}
       </div>
-      <div className="pb-0.5 pt-[5px] text-base font-extrabold leading-none text-ink">{date.getDate()}</div>
-      <div className="pb-1 text-[9.5px] font-bold text-slate-400">{WEEKDAYS[date.getDay()]}</div>
+      <div className={`font-extrabold leading-none text-ink ${compact ? 'pt-[3px] text-[15px]' : 'pb-0.5 pt-[5px] text-base'}`}>{date.getDate()}</div>
+      <div className={`font-bold text-slate-400 ${compact ? 'pb-[3px] text-[9px]' : 'pb-1 text-[9.5px]'}`}>{WEEKDAYS[date.getDay()]}</div>
     </div>
   );
 }
@@ -333,14 +338,16 @@ export function BarList({ rows, format = (v) => v, of = 'of the total' }) {
   );
 }
 
-/** Vertical bars for a short series (e.g. six months): points = [{ label, value }]; hover for the figure. */
-export function ColumnBars({ points, format = inr0 }) {
+/** Vertical bars for a short series (e.g. six months): points = [{ label, value }]; hover for the
+ * figure. `height`: the chart area in px; the tallest bar leaves room for its figure above it. */
+export function ColumnBars({ points, format = inr0, height = 150 }) {
   const tip = useFloatingTip();
   const max = Math.max(...points.map((p) => p.value), 0) || 1;
   const total = points.reduce((a, p) => a + p.value, 0);
+  const tallest = height - 26;
   return (
     <div className="px-4 pb-3.5 pt-4">
-      <div className="grid h-[150px] items-end gap-2.5" style={{ gridTemplateColumns: `repeat(${points.length}, minmax(0, 1fr))` }}>
+      <div className="grid items-end gap-2.5" style={{ height, gridTemplateColumns: `repeat(${points.length}, minmax(0, 1fr))` }}>
         {points.map((p) => (
           <div
             key={p.label}
@@ -352,7 +359,7 @@ export function ColumnBars({ points, format = inr0 }) {
             <small className="whitespace-nowrap font-mono text-[10.5px] text-slate-500">{p.value ? format(p.value) : '–'}</small>
             <i
               className={`block w-full max-w-[38px] rounded-t-md rounded-b-sm ${p.value ? 'bg-brand' : 'bg-slate-200'}`}
-              style={{ height: p.value ? `${Math.max(4, (p.value / max) * 100)}px` : '2px' }}
+              style={{ height: p.value ? `${Math.max(4, (p.value / max) * tallest)}px` : '2px' }}
             />
           </div>
         ))}

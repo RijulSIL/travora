@@ -6,7 +6,7 @@ import { reimbursementApi } from '../../services/reimbursementApi';
 import { selectResolvedRole, useAuthStore } from '../../store/authStore';
 import { useTourStore } from '../../store/tourStore';
 import { navTourKeys } from '../layout/navConfig';
-import { TOURS, buildStops, tourContext, tourMarks } from './tours';
+import { TOURS, buildStops, tourContext, tourFirsts, tourMarks } from './tours';
 
 /**
  * The welcome tours (tours.js). Runs on Home only: a new person's pending tours start by
@@ -148,7 +148,7 @@ function Journey({ steps }) {
 }
 
 /** One run of one tour, from its opening card to its last. Remounted for every start. */
-function TourRun({ tourKey, nextKey, via, stops, nextStopCount, firstName, setMenuOpen }) {
+function TourRun({ tourKey, nextKey, via, stops, firsts, nextStopCount, firstName, setMenuOpen }) {
   const tour = TOURS[tourKey];
   const next = useTourStore((s) => s.next);
   const stopTour = useTourStore((s) => s.stop);
@@ -371,7 +371,7 @@ function TourRun({ tourKey, nextKey, via, stops, nextStopCount, firstName, setMe
         </h2>
         <p className="text-[13.5px] text-slate-600">Good first things to do:</p>
         <ul className="list-disc space-y-1 pl-5 text-[13.5px] text-slate-600">
-          {tour.firsts.map((line) => (
+          {firsts.map((line) => (
             <li key={line}>{line}</li>
           ))}
         </ul>
@@ -512,6 +512,7 @@ export default function WelcomeTour({ setMenuOpen }) {
       nextKey={nextKey}
       via={via}
       stops={stops}
+      firsts={tourFirsts(active, ctx)}
       nextStopCount={nextStopCount}
       firstName={firstName}
       setMenuOpen={setMenuOpen}

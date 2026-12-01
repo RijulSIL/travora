@@ -7,6 +7,8 @@ import Skeleton from '../../components/ui/Skeleton';
 import { useSetPageTitle } from '../../context/PageTitleContext';
 import useToast from '../../hooks/useToast';
 import { adminApi } from '../../services/adminApi';
+import { reimbursementApi } from '../../services/reimbursementApi';
+import { useAuthStore } from '../../store/authStore';
 
 /*
  * Company profile: the company's name, GSTINs, bank account, offices and departments, saved
@@ -46,13 +48,82 @@ function listChanges(items, savedNames) {
 const renamesOf = (items) =>
   Object.fromEntries(items.filter((i) => i.original && i.original !== i.name).map((i) => [i.original, i.name]));
 
+function Switch({ checked, onChange, disabled, label }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${checked ? 'bg-brand' : 'bg-slate-300'}`}
+    >
+      <span className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-[19px]' : 'translate-x-[3px]'}`} />
+    </button>
+  );
+}
+
+/** Advances on or off for everyone (advance_config on the server). Saved as soon as it's flipped,
+ * apart from the Save bar; off hides advances everywhere and deletes nothing. */
+function AdvancesCard({ canEdit }) {
+  const { showToast } = useToast();
+  const [enabled, setEnabled] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    adminApi
+      .advancesConfig()
+      .then((res) => setEnabled(Boolean(res.data?.enabled)))
+      .catch(() => setEnabled(null));
+  }, []);
+
+  const toggle = async (next) => {
+    setBusy(true);
+    try {
+      const res = await adminApi.updateAdvancesConfig({ enabled: next });
+      setEnabled(Boolean(res.data?.enabled));
+      showToast(next ? 'Advances turned on.' : 'Advances turned off. They’re hidden everywhere; nothing is deleted.', 'success');
+      // Your own menus follow straight away; everyone else's the next time they open Travora.
+      reimbursementApi
+        .me()
+        .then((r) => useAuthStore.getState().setProfile(r.data))
+        .catch(() => {});
+    } catch (err) {
+      showToast(errorText(err, 'Could not change advances.'), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className={CARD} aria-label="Advances">
+      <CardHead title="Advances" sub="Money Finance gives people ahead of their expenses." />
+      <div className="flex flex-col gap-2.5 px-4 py-3.5">
+        <div className="flex items-start justify-between gap-3">
+          <p className="text-[12.5px] leading-relaxed text-slate-600">
+            {enabled === false
+              ? 'Off: advances are hidden everywhere. There’s no Advances page, nothing is taken from an advance when a claim is paid, and nobody sees an advance on My profile. Advances already given are kept, and come back when you turn this on.'
+              : 'On: Finance gives and settles advances on the Advances page, can take a claim’s payment from the person’s advance, and people see their advance on My profile.'}
+          </p>
+          <span className="inline-flex shrink-0 items-center gap-2 text-xs font-bold text-slate-500">
+            {enabled === null ? '…' : enabled ? 'On' : 'Off'}
+            <Switch checked={Boolean(enabled)} onChange={toggle} disabled={!canEdit || busy || enabled === null} label="Advances" />
+          </span>
+        </div>
+        <UsedIn items={['Finance · Advances', 'Finance · recording a payment', 'My profile']} note="saved as soon as you switch it" />
+      </div>
+    </section>
+  );
+}
+
 export default function CompanyProfile() {
   useSetPageTitle('Company Profile');
   const { showToast } = useToast();
   const canEdit = useCanConfigurePolicy();
   const [saved, setSaved] = useState(null);
   const [loadError, setLoadError] = useState(null);
-  const [form, setForm] = useState({ company_name: '', gstins: [], bank: EMPTY_BANK, travel_agent_email: '' });
+  const [form, setForm] = useState({ company_name: '', gstins: [], bank: EMPTY_BANK, flight_agent_email: '', train_agent_email: '' });
   const [offices, setOffices] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [newGstin, setNewGstin] = useState('');
@@ -67,7 +138,8 @@ export default function CompanyProfile() {
       company_name: profile.company_name || '',
       gstins: profile.gstins || [],
       bank: { ...EMPTY_BANK, ...(profile.bank_details || {}) },
-      travel_agent_email: profile.travel_agent_email || '',
+      flight_agent_email: profile.flight_agent_email || '',
+      train_agent_email: profile.train_agent_email || '',
     });
     setOffices(toItems(profile.office_locations));
     setDepartments(toItems(profile.departments));
@@ -92,13 +164,14 @@ export default function CompanyProfile() {
   }
 
   const savedBank = { ...EMPTY_BANK, ...(saved.bank_details || {}) };
-  const travelAgentEmailError =
-    form.travel_agent_email.trim() && !EMAIL.test(form.travel_agent_email.trim()) ? 'That doesn’t look like a valid email address' : null;
+  const emailError = (value) => (value.trim() && !EMAIL.test(value.trim()) ? 'That doesn’t look like a valid email address' : null);
+  const agentEmailErrors = { flight: emailError(form.flight_agent_email), train: emailError(form.train_agent_email) };
   const changeCount =
     (form.company_name.trim() !== (saved.company_name || '') ? 1 : 0) +
     (JSON.stringify(form.gstins) !== JSON.stringify(saved.gstins || []) ? 1 : 0) +
     (['account_name', 'account_number', 'ifsc'].some((k) => (form.bank[k] || '') !== (savedBank[k] || '')) ? 1 : 0) +
-    (form.travel_agent_email.trim() !== (saved.travel_agent_email || '') ? 1 : 0) +
+    (form.flight_agent_email.trim() !== (saved.flight_agent_email || '') ? 1 : 0) +
+    (form.train_agent_email.trim() !== (saved.train_agent_email || '') ? 1 : 0) +
     listChanges(offices, saved.office_locations || []) +
     listChanges(departments, saved.departments || []);
 
@@ -108,7 +181,8 @@ export default function CompanyProfile() {
     !form.company_name.trim() ? 'Enter the company name' : null,
     badGstins.length ? `Fix or remove ${badGstins.length === 1 ? 'the invalid GSTIN' : `${badGstins.length} invalid GSTINs`}` : null,
     ifscError ? 'Fix the IFSC' : null,
-    travelAgentEmailError ? 'Fix the travel agent email' : null,
+    agentEmailErrors.flight ? 'Fix the flight agent email' : null,
+    agentEmailErrors.train ? 'Fix the train agent email' : null,
   ].filter(Boolean);
 
   const officeCounts = saved.office_counts || {};
@@ -135,7 +209,8 @@ export default function CompanyProfile() {
         company_name: form.company_name.trim(),
         gstins: form.gstins,
         bank_details: form.bank,
-        travel_agent_email: form.travel_agent_email.trim() || null,
+        flight_agent_email: form.flight_agent_email.trim() || null,
+        train_agent_email: form.train_agent_email.trim() || null,
         office_locations: offices.map((o) => o.name),
         office_renames: renamesOf(offices),
         departments: departments.map((d) => d.name),
@@ -227,23 +302,33 @@ export default function CompanyProfile() {
                 <UsedIn items={[]} note="kept for your records" />
               </div>
 
-              <div className="flex flex-col gap-1">
-                <label className={LABEL} htmlFor="travel-agent-email">
-                  Travel agent email
-                </label>
-                <input
-                  id="travel-agent-email"
-                  type="email"
-                  className={`${FIELD} ${travelAgentEmailError ? 'border-amber-400 bg-amber-50' : ''}`}
-                  placeholder="agent@travelpartner.example"
-                  value={form.travel_agent_email}
-                  onChange={(e) => setForm((f) => ({ ...f, travel_agent_email: e.target.value }))}
-                />
-                {travelAgentEmailError ? (
-                  <span className="text-[11.5px] font-semibold text-amber-800">⚠ {travelAgentEmailError}</span>
-                ) : null}
-                <UsedIn items={['Approved travel requests (sent automatically)', 'Travel Desk · “Resend to agent”']} />
-              </div>
+              {[
+                ['flight', 'Flight agent email', 'flights@travelpartner.example', 'Gets the flight legs of every approved trip.'],
+                ['train', 'Train agent email', 'trains@travelpartner.example', 'Gets the train legs of every approved trip.'],
+              ].map(([mode, label, placeholder, note]) => {
+                const field = `${mode}_agent_email`;
+                const error = agentEmailErrors[mode];
+                return (
+                  <div key={mode} className="flex flex-col gap-1">
+                    <label className={LABEL} htmlFor={`${mode}-agent-email`}>
+                      {label}
+                    </label>
+                    <input
+                      id={`${mode}-agent-email`}
+                      type="email"
+                      className={`${FIELD} ${error ? 'border-amber-400 bg-amber-50' : ''}`}
+                      placeholder={placeholder}
+                      value={form[field]}
+                      onChange={(e) => setForm((f) => ({ ...f, [field]: e.target.value }))}
+                    />
+                    {error ? <span className="text-[11.5px] font-semibold text-amber-800">⚠ {error}</span> : <span className="text-[11.5px] text-slate-500">{note}</span>}
+                  </div>
+                );
+              })}
+              <p className="-mt-1 text-[11.5px] text-slate-500">
+                Buses have no agent: their legs are booked on the Travel Desk. A trip that mixes modes goes to each agent for their legs only.
+              </p>
+              <UsedIn items={['Approved travel requests (sent automatically)', 'Travel Desk · “Send to flight / train agent”']} />
             </fieldset>
           </section>
 
@@ -299,6 +384,8 @@ export default function CompanyProfile() {
               <UsedIn items={[]} note="kept for your records" />
             </fieldset>
           </section>
+
+          <AdvancesCard canEdit={canEdit} />
         </div>
 
         <div className="flex min-w-0 flex-col gap-3.5">

@@ -5,7 +5,7 @@ import { RouteTimeline } from '../approvals/ApprovalDetail';
 import { DateBox, dayOf, shortDate, today, weekdayDate } from '../home/HomeParts';
 import { travelRouteItems } from './TravelApprovalPanel';
 import TravellerId from './TravellerId';
-import { busTypesText, leaveWindowsText, MODE_NAME, requestBanner, travelRef } from './travelRequestView';
+import { busTypesText, leaveWindowsText, MODE_NAME, pickedOptions, RANK, requestBanner, travelRef } from './travelRequestView';
 
 /*
  * The employee's Travel Requests page: one line per request (calendar date, route, where it
@@ -155,7 +155,7 @@ export function TravelRequestRow({ request, view, open, onToggle, actions }) {
 /** What the traveler chose for a leg when requesting (TravelRequest.leg_picks). */
 function PickLine({ pick }) {
   if (!pick) return null;
-  const o = pick.option;
+  const options = pickedOptions(pick);
   const when = leaveWindowsText(pick.time_windows);
   const wanted = when ? <span className="block text-[11px] text-slate-500">Wanted to leave {when}</span> : null;
   if (pick.choice === 'bus' || pick.choice === 'times') {
@@ -175,16 +175,35 @@ function PickLine({ pick }) {
       </span>
     );
   }
-  if (!o) return null;
-  return (
-    <span className="mt-0.5 block text-[11.5px] text-slate-600">
-      Your pick: <b className="text-ink">{[o.name || o.operator, o.number].filter(Boolean).join(' ')}</b>
+  if (!options.length) return null;
+  const line = (o) => (
+    <>
+      <b className="text-ink">{[o.name || o.operator, o.number].filter(Boolean).join(' ')}</b>
       {' · '}
       <span className="tabular-nums">
         {o.depart_time} → {o.arrive_time}
       </span>
       {o.travel_class ? ` · ${o.travel_class}` : ''}
       {o.fare_inr ? ` · ~₹${Number(o.fare_inr).toLocaleString('en-IN')}` : ''}
+    </>
+  );
+  if (options.length === 1) {
+    return (
+      <span className="mt-0.5 block text-[11.5px] text-slate-600">
+        Your pick: {line(options[0])}
+        {wanted}
+      </span>
+    );
+  }
+  // Up to three flights, best first: the agent books the first one available.
+  return (
+    <span className="mt-0.5 block text-[11.5px] text-slate-600">
+      Your picks, best first:
+      {options.map((o, i) => (
+        <span key={`${o.number}-${o.depart_time}-${i}`} className="block">
+          <span className="font-bold text-brand">{RANK[i]}</span> {line(o)}
+        </span>
+      ))}
       {wanted}
     </span>
   );

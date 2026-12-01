@@ -31,4 +31,8 @@ class CompanyProfile(Base):
     departments: Mapped[list | None] = mapped_column(JSON)
     bank_details: Mapped[str | None] = mapped_column(Text)
     # The one address the Travel Desk's "Send to agent" button emails ticketing requests to.
-    travel_agent_email: Mapped[str | None] = mapped_column(String(255))
+    # Who books what (since 01/12/2026): flight legs go to the flight agent, train legs to the train
+    # agent; bus legs are booked on the Travel Desk. (The old single travel_agent_email column is
+    # still in the table, unused — see migration c7f1d3b8e2a4.)
+    flight_agent_email: Mapped[str | None] = mapped_column(String(255))
+    train_agent_email: Mapped[str | None] = mapped_column(String(255))

@@ -31,6 +31,8 @@ BUS_TYPE_LABELS = {
 }
 TRIP_TYPE_LABELS = {"ONE_WAY": "One way", "ROUND_TRIP": "Round trip", "MULTI_CITY": "Multi-city"}
 MODE_LABELS = {"TRAIN": "Train", "FLIGHT": "Flight", "BUS": "Bus"}
+# A traveller's ranked flights for a leg (travel_request_service.MAX_FLIGHT_CHOICES).
+CHOICE_LABELS = ("1st", "2nd", "3rd")
 
 
 def _day(d: date | None) -> str:
@@ -47,7 +49,8 @@ def pick_lines(pick: dict | None) -> list[str]:
         return []
     lines: list[str] = []
     choice = pick.get("choice")
-    option = pick.get("option") or {}
+    # Up to three flights, best first (`options`); an older request has just the one `option`.
+    options = [o for o in (pick.get("options") or []) if o] or ([pick["option"]] if pick.get("option") else [])
     if choice == "bus":
         kinds = ", ".join(BUS_TYPE_LABELS.get(b, b) for b in pick.get("bus_types") or []) or "Any bus"
         lines.append(f"Bus: {kinds}")
@@ -56,11 +59,15 @@ def pick_lines(pick: dict | None) -> list[str]:
     elif choice == "own":
         if pick.get("note"):
             lines.append(f"“{pick['note']}”")
-    elif option:
-        name = " ".join(x for x in (option.get("name") or option.get("operator"), option.get("number")) if x)
-        times = " → ".join(t for t in (option.get("depart_time"), option.get("arrive_time")) if t)
-        extra = " · ".join(x for x in (times, option.get("travel_class")) if x)
-        lines.append(f"Picked: {name}" + (f" · {extra}" if extra else ""))
+    elif options:
+        for rank, option in enumerate(options):
+            name = " ".join(x for x in (option.get("name") or option.get("operator"), option.get("number")) if x)
+            times = " → ".join(t for t in (option.get("depart_time"), option.get("arrive_time")) if t)
+            extra = " · ".join(x for x in (times, option.get("travel_class")) if x)
+            label = "Picked" if len(options) == 1 else f"{CHOICE_LABELS[rank]} choice"
+            lines.append(f"{label}: {name}" + (f" · {extra}" if extra else ""))
+        if len(options) > 1:
+            lines.append("Book the first one that's available")
     when = _windows(pick.get("time_windows"))
     if when:
         lines.append(f"Wants to leave {when}")
@@ -127,18 +134,21 @@ def build_agent_booking_email(
     eligibility: str,
     notes: str | None,
     link: str,
+    mode: str | None = None,
 ) -> tuple[str, str, str]:
-    """(subject, plain text, html). `legs`: [{label, mode, from_city, to_city, travel_date, pick}].
-    `meal`: "Veg" / "Non-veg". The passport number itself is only on the booking page, never in
-    the email — `has_passport` just says it's there."""
+    """(subject, plain text, html). `legs`: [{label, mode, from_city, to_city, travel_date, pick}]
+    — only this agent's legs. `mode`: FLIGHT for the flight agent, TRAIN for the train agent (None:
+    any tickets). `meal`: "Veg" / "Non-veg". The passport number itself is only on the booking
+    page, never in the email — `has_passport` just says it's there."""
     first = legs[0] if legs else {}
     route = f"{first.get('from_city') or '—'} → {first.get('to_city') or '—'}"
-    subject = f"Tickets needed: {traveller}, {route} — {reference}"
+    kind = {"FLIGHT": "Flight tickets", "TRAIN": "Train tickets"}.get(mode or "", "Tickets")
+    subject = f"{kind} needed: {traveller}, {route} — {reference}"
     trip = TRIP_TYPE_LABELS.get(trip_type, trip_type.replace("_", " ").title())
     preheader = f"{reference} · {traveller} · {route} · {_day(first.get('travel_date'))}"
 
     text_lines = [
-        f"{company_name} needs tickets booked.",
+        f"{company_name} needs {kind.lower()} booked.",
         "",
         f"Reference: {reference}",
         f"Traveller: {traveller}",
@@ -197,7 +207,7 @@ def build_agent_booking_email(
 
     <tr><td style="padding:30px 32px 6px 32px;">
       <div style="display:inline-block;padding:4px 10px;border-radius:999px;background:#e7f3ee;color:{BRAND};font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.5px;text-transform:uppercase;">Booking request · {escape(reference)}</div>
-      <h1 style="margin:14px 0 0 0;font-size:24px;line-height:31px;font-weight:800;color:{INK};letter-spacing:-0.4px;">Tickets needed for {escape(traveller)}</h1>
+      <h1 style="margin:14px 0 0 0;font-size:24px;line-height:31px;font-weight:800;color:{INK};letter-spacing:-0.4px;">{escape(kind)} needed for {escape(traveller)}</h1>
       <p style="margin:8px 0 0 0;font-size:15px;line-height:23px;color:{MUTED};">Please book the trip below and upload each ticket through the secure link. No login or password is needed.{" Issue the tickets in the name as per ID; a copy of the ID is on the booking page." if id_name else ""}</p>
     </td></tr>
 

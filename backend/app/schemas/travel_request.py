@@ -78,6 +78,8 @@ class LegPickIn(BaseModel):
     seq: int
     choice: str  # "option" (picked from the search) or "own" (described in a note)
     option: dict | None = None
+    # Flights: up to 3 picked from the search, best first (`option` alone: an older client's one).
+    options: list[dict] = Field(default_factory=list, max_length=3)
     note: str | None = Field(default=None, max_length=500)
     searched_at: str | None = None
     time_windows: list[str] = Field(default_factory=list, max_length=4)  # when they wanted to leave
@@ -210,10 +212,12 @@ class TravelRequestOut(BaseModel):
     exception: TravelExceptionSummaryOut | None = None
     segments: list[TravelRequestSegmentOut] = Field(default_factory=list)
     supporting_documents: list[TravelRequestSupportingDocumentOut] = Field(default_factory=list)
-    # Whether a (possibly since-superseded) travel-agent link has ever been sent for this request —
-    # the Travel Desk shows the "With agent" pill from this while still APPROVED/PARTIALLY_BOOKED,
-    # and "Resend to agent" instead of "Send to agent" on the button.
+    # Whether any travel agent has been sent a booking link for this request — the Travel Desk shows
+    # the "With agent" pill from this while still APPROVED/PARTIALLY_BOOKED.
     sent_to_agent: bool = False
+    # Which agents have a link: FLIGHT, TRAIN, or ALL (one sent before agents were split) — the
+    # desk's "Send to / Resend to flight agent" etc.
+    agent_modes: list[str] = Field(default_factory=list)
 
 
 class TravelRequestListItemOut(BaseModel):
@@ -367,6 +371,9 @@ class PublicAgentBookingOut(BaseModel):
     data is ever included here."""
 
     reference: str
+    # Whose link this is: FLIGHT (the flight agent's legs), TRAIN, or ALL (every leg; a link sent
+    # before agents were split). `segments` holds only this agent's legs.
+    agent_mode: str = "ALL"
     employee_name: str
     trip_type: str
     notes: str | None = None

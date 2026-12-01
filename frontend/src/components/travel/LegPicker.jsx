@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Clock } from 'lucide-react';
+import { ArrowUp, Clock, X } from 'lucide-react';
 
 import { reimbursementApi } from '../../services/reimbursementApi';
 import { formatWeekdayDate } from '../../utils/formatters';
 import { EYEBROW } from './TravelRequestFormParts';
-import { BUS_TYPES, leaveWindowsText, TIME_WINDOWS } from './travelRequestView';
+import { BUS_TYPES, leaveWindowsText, MAX_FLIGHTS, pickedOptions, RANK, TIME_WINDOWS } from './travelRequestView';
 
 /*
  * "Choose your flights" on the travel request form: for each ticketable flight leg, real options
- * from the airline schedules (only classes the traveler is allowed), one of which they pick as
- * their recommendation to the Travel Desk — or, if none suit, a short note saying what they'd like.
+ * from the airline schedules (only classes the traveler is allowed), of which they pick up to three,
+ * best first, for the flight agent to book the first one available — or, if none suit, a short
+ * note saying what they'd like.
  * A choice per leg is required (the server checks too: travel_request_service.validate_leg_picks).
  * Before anything is searched they choose when they want to leave (one or more time windows);
  * each window is searched on its own, so adding one only searches that window.
@@ -21,7 +22,8 @@ import { BUS_TYPES, leaveWindowsText, TIME_WINDOWS } from './travelRequestView';
  * bus, what kind of bus), and whoever books finds one. Trains stopped being searched on 2026-11-23.
  *
  * `segments`: [{ key, mode, from, to, date }];
- * `picks`: { [key]: { time_windows, choice, option, note, searched_at, bus_types } }.
+ * `picks`: { [key]: { time_windows, choice, options, option, note, searched_at, bus_types } } —
+ * `options`: the picked flights, best first; `option`: the 1st (what a single-choice reader shows).
  */
 
 const MODE_PLURAL = { FLIGHT: 'flights', TRAIN: 'trains', BUS: 'buses' };
@@ -29,10 +31,11 @@ const MODE_PLURAL = { FLIGHT: 'flights', TRAIN: 'trains', BUS: 'buses' };
 const results = new Map();
 
 export const segmentComplete = (seg) => Boolean(seg.mode && seg.from?.trim() && seg.to?.trim() && seg.date);
+const sameOption = (a, b) => a.name === b.name && a.number === b.number && a.depart_time === b.depart_time;
 export const pickDone = (pick) =>
   Boolean(
     pick &&
-      ((pick.choice === 'option' && pick.option) ||
+      ((pick.choice === 'option' && pickedOptions(pick).length) ||
         (pick.choice === 'own' && (pick.note || '').trim().length >= 5) ||
         (pick.choice === 'times' && pick.time_windows?.length) ||
         (pick.choice === 'bus' && pick.time_windows?.length && pick.bus_types?.length)),
@@ -255,11 +258,31 @@ function LegCard({ seg, index, count, pick, onPick, showErrors, paused }) {
       const key = `${seg.key}|${code}`;
       if (results.get(key)?.status === 'failed') results.delete(key);
     }
-    // A picked option leaving in a time they've just removed is no longer their choice.
-    const dropOption = pick?.choice === 'option' && pick.option?.time_window && !next.includes(pick.option.time_window);
-    onPick(dropOption ? { time_windows: next } : { ...pick, time_windows: next });
+    // A picked flight leaving in a time they've just removed is no longer one of their choices.
+    if (pick?.choice === 'option') {
+      const kept = chosen.filter((o) => !o.time_window || next.includes(o.time_window));
+      onPick(kept.length ? { ...pick, options: kept, option: kept[0], time_windows: next } : { time_windows: next });
+      return;
+    }
+    onPick({ ...pick, time_windows: next });
   };
   const choose = (choice) => onPick({ ...(choice || {}), time_windows: windows });
+  // Their flights, best first: picking one adds it as the next choice (up to MAX_FLIGHTS), picking
+  // it again takes it off; "move up" re-ranks.
+  const chosen = pick?.choice === 'option' ? pickedOptions(pick) : [];
+  const setChosen = (list, searchedAt) =>
+    choose(
+      list.length
+        ? { choice: 'option', options: list, option: list[0], note: null, searched_at: pick?.searched_at || searchedAt || null }
+        : null,
+    );
+  const toggleOption = (option, searchedAt) => {
+    const at = chosen.findIndex((c) => sameOption(c, option));
+    if (at >= 0) setChosen(chosen.filter((_, i) => i !== at));
+    else if (chosen.length < MAX_FLIGHTS) setChosen([...chosen, option], searchedAt);
+  };
+  const moveUp = (i) => setChosen([...chosen.slice(0, i - 1), chosen[i], chosen[i - 1], ...chosen.slice(i + 1)]);
+  const full = chosen.length >= MAX_FLIGHTS;
 
   if (!segmentComplete(seg)) {
     return (
@@ -276,7 +299,7 @@ function LegCard({ seg, index, count, pick, onPick, showErrors, paused }) {
           {title} <span className="text-[11.5px] font-medium text-slate-500">· {dayLabel(seg.date)}</span>
         </span>
         <span className={`rounded-full px-2 py-0.5 text-[10.5px] font-extrabold ${done ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
-          {done ? '✓ Chosen' : windows.length ? 'Pick one' : 'Pick a time'}
+          {done ? (chosen.length > 1 ? `✓ ${chosen.length} chosen` : '✓ Chosen') : windows.length ? `Pick up to ${MAX_FLIGHTS}` : 'Pick a time'}
         </span>
       </div>
 
@@ -294,25 +317,62 @@ function LegCard({ seg, index, count, pick, onPick, showErrors, paused }) {
         </div>
       ) : null}
 
+      {chosen.length ? (
+        <div className="border-b border-slate-100 bg-brand/[0.03] px-3 py-2">
+          <p className="text-[11.5px] font-bold text-slate-700">Your choices, best first · the travel agent books the first one available</p>
+          <ol className="mt-1.5 space-y-1" aria-label="Your flight choices">
+            {chosen.map((o, i) => {
+              const name = [o.name || o.operator, o.number].filter(Boolean).join(' ');
+              return (
+                <li key={`${o.number}-${o.depart_time}`} className="flex items-center gap-2 text-xs text-slate-700">
+                  <span className="w-8 flex-none rounded-full bg-brand px-1.5 py-px text-center text-[10.5px] font-extrabold text-white">{RANK[i]}</span>
+                  <span className="min-w-0 flex-1 truncate">
+                    <b className="text-ink">{name}</b>
+                    {o.depart_time ? <span className="tabular-nums"> · {o.depart_time}{o.arrive_time ? ` → ${o.arrive_time}` : ''}</span> : null}
+                  </span>
+                  {i > 0 ? (
+                    <button type="button" aria-label={`Move ${name} up`} title="Move up" onClick={() => moveUp(i)} className="grid h-6 w-6 place-items-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-ink">
+                      <ArrowUp size={13} />
+                    </button>
+                  ) : null}
+                  <button type="button" aria-label={`Remove ${name}`} title="Remove" onClick={() => toggleOption(o)} className="grid h-6 w-6 place-items-center rounded-md text-slate-500 hover:bg-rose-50 hover:text-rose-700">
+                    <X size={13} />
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+          <p className="mt-1 text-[11px] text-slate-500">
+            {full ? `That’s ${MAX_FLIGHTS}: take one off to pick another.` : `You can add ${MAX_FLIGHTS - chosen.length} more as back-ups.`}
+          </p>
+        </div>
+      ) : null}
+
       {options.length ? (
-        <div role="radiogroup" aria-label={title}>
+        <div role="group" aria-label={title}>
           {options.map((o, i) => {
-            const checked = pick?.choice === 'option' && pick.option && pick.option.name === o.name && pick.option.number === o.number && pick.option.depart_time === o.depart_time;
             const { searched_at: searchedAt, ...option } = o;
+            const rank = chosen.findIndex((c) => sameOption(c, option));
+            const checked = rank >= 0;
+            const blocked = !checked && full;
             return (
               <button
                 key={`${o.number}-${o.depart_time}-${i}`}
                 type="button"
-                role="radio"
+                role="checkbox"
                 aria-checked={checked}
-                onClick={() => choose({ choice: 'option', option, note: null, searched_at: searchedAt })}
-                className={`grid w-full grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2.5 border-t border-slate-100 px-3 py-2 text-left first:border-t-0 hover:bg-slate-50 ${
-                  checked ? 'bg-brand/10 shadow-[inset_3px_0_0_theme(colors.brand)]' : 'bg-white'
+                aria-disabled={blocked}
+                title={blocked ? `You’ve picked ${MAX_FLIGHTS}: take one off first` : undefined}
+                onClick={() => !blocked && toggleOption(option, searchedAt)}
+                className={`grid w-full grid-cols-[26px_minmax(0,1fr)_auto] items-center gap-2.5 border-t border-slate-100 px-3 py-2 text-left first:border-t-0 ${
+                  checked ? 'bg-brand/10 shadow-[inset_3px_0_0_theme(colors.brand)]' : blocked ? 'cursor-not-allowed bg-white opacity-50' : 'bg-white hover:bg-slate-50'
                 }`}
               >
-                <span className={`grid h-[18px] w-[18px] place-items-center rounded-full border-2 ${checked ? 'border-brand' : 'border-slate-300'}`}>
-                  {checked ? <span className="h-2 w-2 rounded-full bg-brand" /> : null}
-                </span>
+                {checked ? (
+                  <span className="rounded-full bg-brand py-px text-center text-[10px] font-extrabold text-white">{RANK[rank]}</span>
+                ) : (
+                  <span className="mx-auto h-[18px] w-[18px] rounded-md border-2 border-slate-300" />
+                )}
                 <span className="min-w-0">
                   <span className="flex flex-wrap items-baseline gap-x-2">
                     <b className="text-[13px] text-ink">{o.name || o.operator}</b>

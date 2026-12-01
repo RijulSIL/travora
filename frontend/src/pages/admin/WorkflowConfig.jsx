@@ -32,6 +32,8 @@ import {
   sanitizeSlaHours,
   slaAt,
   CEO_ROUTE_EXCLUDED_ROLES,
+  NO_ADMIN_FLOWS,
+  ADMIN_EMAIL_NOTE,
 } from '../../components/admin/approvalMatrix';
 import { BTN_GHOST, BTN_SM, CARD, EYEBROW, FIELD } from '../../components/policy/PolicyAdminParts';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
@@ -457,23 +459,25 @@ export default function WorkflowConfig() {
     sel === 'CLAIMS'
       ? 'Every claim goes through these steps in order. There must be a Finance step.'
       : sel === 'TRAVEL_REQUEST'
-        ? 'A trip the company books goes through these steps. Once the last one approves, it goes to the travel agent for booking.'
+        ? `A trip the company books goes through these steps. Once the last one approves, it goes to the travel agent for booking. ${ADMIN_EMAIL_NOTE}`
         : sel === 'SELF_BOOKED_TRAVEL'
-          ? 'A trip the employee has booked themselves goes through these steps, with their tickets attached for every leg. Once the last one approves, it’s booked with those tickets; nothing goes to the travel agent.'
+          ? 'A trip the employee has booked themselves goes through these steps, with their tickets attached for every leg. Once the last one approves, it’s booked with those tickets; nothing goes to the travel agent. Admins don’t approve trips, so there’s no Admin step.'
         : sel === 'RELOCATION_REQUEST'
           ? 'Someone without relocation approval asks for it here; once the last step approves, they can raise relocation claims (which then follow Claims → Relocation). Someone who already has approval uploads it and needs no approval here.'
           : sel === 'CEO_REQUESTS'
-            ? "The CEO's own claims and travel requests go through these steps instead of the usual routes. The CEO has no policy limits, so nothing of theirs is flagged as an exception. After the last step, a claim goes to Finance for payment and a trip to the travel agent."
+            ? "The CEO's own claims and travel requests go through these steps instead of the usual routes. The CEO has no policy limits, so nothing of theirs is flagged as an exception. After the last step, a claim goes to Finance for payment and a trip to the travel agent. An Admin step here applies to the CEO’s claims only: admins are emailed about trips instead."
             : isPolicy
             ? 'A new policy version needs these approvals before it can take effect.'
             : sel === CLAIM_EXCEPTION_FLOW
               ? 'A claim with any switched-on exception below goes to these approvers instead of the Claims route: one request listing every exception, and each approver accepts, rejects or sends back each one. After the last step it goes to Finance.'
-              : 'A travel request with any switched-on exception below goes to these approvers instead of the Travel requests route, with one approve or reject for the whole request. After the last step it goes to the travel agent for booking.';
+              : `A travel request with any switched-on exception below goes to these approvers instead of the Travel requests route, with one approve or reject for the whole request. After the last step it goes to the travel agent for booking. ${ADMIN_EMAIL_NOTE}`;
   const roleOptions = (current) =>
     STEP_ROLES.filter((r) => {
       if (r === current) return true;
       // The CEO's route: never the CEO, their (non-existent) manager or department head, or Finance.
       if (sel === 'CEO_REQUESTS' && CEO_ROUTE_EXCLUDED_ROLES.has(r)) return false;
+      // Travel routes: admins are emailed about trips instead of approving them.
+      if (NO_ADMIN_FLOWS.has(sel) && r === 'ADMIN') return false;
       return r === DEPARTMENT_HEAD ? headFlow !== null : !roleEligible || roleEligible.has(r);
     });
   const noFinance = sel === 'CLAIMS' && !list.some((s) => s.route_role === 'FINANCE');

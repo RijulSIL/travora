@@ -1,0 +1,546 @@
+"""What admins get about trips the company books, now that they don't approve travel requests
+(workflow_service.NO_ADMIN_TRAVEL_ROUTES): an email when an approved trip goes to the travel agent,
+and a final one once every leg is booked, with the tickets and any other booking documents
+attached and the notes that came with them.
+
+Every active user with the Admin role gets both. Neither ever gets in the way of the booking: a
+failure is logged, not raised. Email-client safe, in the same style as the agent's email
+(agent_booking_email): tables and inline styles only."""
+
+from __future__ import annotations
+
+import logging
+import re
+import unicodedata
+from datetime import datetime
+from decimal import Decimal
+from html import escape
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.timezone import format_datetime
+from app.models.auth import Role, User
+from app.services.agent_booking_email import (
+    BRAND,
+    BRAND_DARK,
+    INK,
+    LINE,
+    MODE_LABELS,
+    MUTED,
+    SOFT,
+    TRIP_TYPE_LABELS,
+    _day,
+    _fact,
+    _leg_rows,
+)
+
+logger = logging.getLogger(__name__)
+
+# Attachments stop here (the whole email): encoding adds about a third, which keeps the email
+# inside common mail-server limits (~25 MB). Files past it are listed by name instead. Admins
+# read these in their own inbox and needn't sign in to Travora, so nothing here links to it.
+MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
+
+ROLE_LABELS = {
+    "REPORTING_MANAGER": "Manager",
+    "DEPARTMENT_HEAD": "Department head",
+    "FUNCTION_HEAD": "Function head",
+    "HRBP_HR": "HRBP",
+    "CEO": "CEO",
+    "GROUP_HEAD_HR": "Group Head HR",
+    "PAYROLL": "Payroll",
+    "FINANCE": "Finance",
+    "IT_ADMIN": "IT Admin",
+    "RECRUITER": "Recruiter",
+}
+
+
+def _trip_label(trip_type: str | None) -> str:
+    return TRIP_TYPE_LABELS.get(trip_type or "", (trip_type or "Trip").replace("_", " ").title())
+
+
+def _route(legs: list[dict]) -> str:
+    first = legs[0] if legs else {}
+    return f"{first.get('from_city') or '—'} → {first.get('to_city') or '—'}"
+
+
+def _money(value) -> str:
+    return f"₹{Decimal(str(value)):,.2f}"
+
+
+def _shell(*, subject: str, preheader: str, badge: str, heading: str, intro: str, body: str, footer: str) -> str:
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>{escape(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background:#eef2f0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-text-size-adjust:100%;">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#eef2f0;">{escape(preheader)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#eef2f0;">
+<tr><td align="center" style="padding:32px 12px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid {LINE};">
+    <tr><td bgcolor="{BRAND}" style="background:{BRAND};background-image:linear-gradient(135deg,{BRAND} 0%,{BRAND_DARK} 100%);padding:22px 32px;">
+      <div style="font-size:20px;line-height:26px;font-weight:800;color:#ffffff;letter-spacing:-0.3px;">Travora</div>
+    </td></tr>
+    <tr><td style="padding:30px 32px 6px 32px;">
+      <div style="display:inline-block;padding:4px 10px;border-radius:999px;background:#e7f3ee;color:{BRAND};font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.5px;text-transform:uppercase;">{escape(badge)}</div>
+      <h1 style="margin:14px 0 0 0;font-size:24px;line-height:31px;font-weight:800;color:{INK};letter-spacing:-0.4px;">{escape(heading)}</h1>
+      <p style="margin:8px 0 0 0;font-size:15px;line-height:23px;color:{MUTED};">{intro}</p>
+    </td></tr>
+    {body}
+    <tr><td style="padding:18px 32px;background:{SOFT};border-top:1px solid {LINE};font-size:12px;line-height:18px;color:{MUTED};text-align:center;">
+      {footer}<br>This is an automated email; replies to it aren't monitored.
+    </td></tr>
+  </table>
+</td></tr>
+</table>
+</body>
+</html>"""
+
+
+def _facts_block(rows: list[tuple[str, str]]) -> str:
+    """rows: (label, html-safe value)."""
+    facts = "".join(_fact(label, value, i > 0) for i, (label, value) in enumerate(rows))
+    return f"""
+    <tr><td style="padding:20px 32px 8px 32px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">{facts}</table>
+    </td></tr>"""
+
+
+def _section(title: str, inner: str) -> str:
+    return f"""
+    <tr><td style="padding:16px 32px 8px 32px;">
+      <div style="font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:{MUTED};margin-bottom:8px;">{escape(title)}</div>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid {LINE};border-radius:10px;">{inner}</table>
+    </td></tr>"""
+
+
+def _notes_block(title: str, notes: str) -> str:
+    return f"""
+    <tr><td style="padding:16px 32px 8px 32px;">
+      <div style="padding:14px 16px;border-left:3px solid {BRAND};background:{SOFT};border-radius:0 8px 8px 0;">
+        <div style="font-size:10px;line-height:14px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:{BRAND};">{escape(title)}</div>
+        <div style="font-size:14px;line-height:21px;color:{INK};margin-top:4px;">{escape(notes)}</div>
+      </div>
+    </td></tr>"""
+
+
+AGENT_TITLES = {"FLIGHT": "Flight agent", "TRAIN": "Train agent"}
+
+
+def build_sent_to_agent_email(
+    *,
+    reference: str,
+    traveller: str,
+    route: str,
+    trip_type: str | None,
+    agents: list[dict],
+    desk_legs: list[dict],
+    approved_by: list[str],
+    sent_at: datetime,
+    notes: str | None,
+) -> tuple[str, str, str]:
+    """(subject, plain text, html): who books which leg of an approved trip. `agents`: [{mode,
+    email, legs}] — each agent's legs as emailed to them; `desk_legs`: the legs the Travel Desk
+    books (bus legs, or an agent's while their email isn't set). Legs as for the agent's email:
+    [{label, mode, from_city, to_city, travel_date, pick}]. `approved_by`: "Name (Role)" in order."""
+    subject = f"Sent for booking: {traveller}, {route} — {reference}"
+    when = format_datetime(sent_at)
+    approvals = " → ".join(approved_by) or "—"
+    intro = (
+        f"{escape(reference)} was approved and sent for booking. You'll get another email with the "
+        "tickets once it's booked. There's nothing for you to do."
+    )
+
+    def leg_line(leg: dict) -> str:
+        return (
+            f"  {leg['label']} ({MODE_LABELS.get(leg['mode'], leg['mode'])}): "
+            f"{leg['from_city']} -> {leg['to_city']}, {_day(leg.get('travel_date'))}"
+        )
+
+    text_lines = [
+        f"{reference} was approved and sent for booking.",
+        "You'll get another email with the tickets once it's booked. There's nothing for you to do.",
+        "",
+        f"Traveller: {traveller}",
+        f"Trip: {_trip_label(trip_type)}",
+        f"Approved by: {approvals}",
+        f"Sent: {when}",
+    ]
+    for agent in agents:
+        text_lines += ["", f"{AGENT_TITLES.get(agent['mode'], 'Travel agent')} ({agent['email']}) books:"]
+        text_lines += [leg_line(leg) for leg in agent["legs"]]
+    if desk_legs:
+        text_lines += ["", "The Travel Desk books:"]
+        text_lines += [leg_line(leg) for leg in desk_legs]
+    if notes:
+        text_lines += ["", f"Traveller's notes: {notes}"]
+
+    body = _facts_block(
+        [
+            ("Traveller", escape(traveller)),
+            ("Trip", escape(_trip_label(trip_type))),
+            ("Approved by", escape(approvals)),
+            ("Sent", escape(when)),
+        ]
+    )
+    for agent in agents:
+        body += _section(f"{AGENT_TITLES.get(agent['mode'], 'Travel agent')} · {agent['email']}", _leg_rows(agent["legs"]))
+    if desk_legs:
+        body += _section("The Travel Desk books", _leg_rows(desk_legs))
+    if notes:
+        body += _notes_block("Notes from the traveller", notes)
+    body += '<tr><td style="height:22px;line-height:22px;font-size:0;">&nbsp;</td></tr>'
+    html = _shell(
+        subject=subject,
+        preheader=f"{reference} · {traveller} · {route} · sent for booking",
+        badge=f"Sent for booking · {reference}",
+        heading=f"{traveller}'s trip has been sent for booking",
+        intro=intro,
+        body=body,
+        footer="Sent to admins for every trip the company books.",
+    )
+    return subject, "\n".join(text_lines), html
+
+
+def build_booked_email(
+    *,
+    reference: str,
+    traveller: str,
+    trip_type: str | None,
+    legs: list[dict],
+    documents: list[dict],
+    booked_by: str,
+    left_out: list[str],
+) -> tuple[str, str, str]:
+    """(subject, plain text, html). `legs`: [{label, mode, from_city, to_city, travel_date, pnr,
+    travel_class, amount, notes, filename}] — filename None when it isn't attached. `documents`:
+    other booking documents, [{description, filename}]. `left_out`: files not attached (too big
+    for one email, or missing on the server), named."""
+    route = _route(legs)
+    subject = f"Booked: {traveller}, {route} — {reference}"
+    amounts = [Decimal(str(leg["amount"])) for leg in legs if leg.get("amount") is not None]
+    total = _money(sum(amounts, Decimal("0"))) if amounts else None
+    attached_any = any(leg.get("filename") for leg in legs) or any(d.get("filename") for d in documents)
+    intro = (
+        f"Every leg of {escape(reference)} is booked by {escape(booked_by)}."
+        + (" The tickets are attached" + (" with the other booking documents." if documents else ".") if attached_any else "")
+    )
+
+    text_lines = [
+        f"Every leg of {reference} is booked by {booked_by}.",
+        "",
+        f"Traveller: {traveller}",
+        f"Trip: {_trip_label(trip_type)}",
+        *([f"Total fare: {total}"] if total else []),
+        "",
+    ]
+    for leg in legs:
+        text_lines.append(
+            f"{leg['label']} ({MODE_LABELS.get(leg['mode'], leg['mode'])}): "
+            f"{leg['from_city']} -> {leg['to_city']}, {_day(leg.get('travel_date'))}"
+        )
+        details = " · ".join(
+            x
+            for x in (
+                f"PNR / booking ref {leg['pnr']}" if leg.get("pnr") else None,
+                leg.get("travel_class"),
+                _money(leg["amount"]) if leg.get("amount") is not None else None,
+            )
+            if x
+        )
+        if details:
+            text_lines.append(f"  {details}")
+        if leg.get("notes"):
+            text_lines.append(f"  Notes: {leg['notes']}")
+        if leg.get("filename"):
+            text_lines.append(f"  Ticket attached: {leg['filename']}")
+    if documents:
+        text_lines += ["", "Other booking documents:"]
+        text_lines += [f"  {d.get('description') or 'Document'}: {d.get('filename') or 'not attached'}" for d in documents]
+    if left_out:
+        text_lines += ["", "Not attached (the Travel Desk has them on the trip): " + ", ".join(left_out)]
+
+    leg_rows = []
+    for i, leg in enumerate(legs):
+        top = "" if i == 0 else f"border-top:1px solid {LINE};"
+        details = " · ".join(
+            escape(x)
+            for x in (
+                f"PNR {leg['pnr']}" if leg.get("pnr") else None,
+                leg.get("travel_class"),
+                _money(leg["amount"]) if leg.get("amount") is not None else None,
+            )
+            if x
+        )
+        notes = (
+            f'<div style="margin-top:8px;padding:8px 10px;background:{SOFT};border-radius:8px;font-size:13px;line-height:19px;color:{INK};">'
+            f'<b style="color:{BRAND};">Notes:</b> {escape(leg["notes"])}</div>'
+            if leg.get("notes")
+            else ""
+        )
+        attached = (
+            f'<div style="font-size:12px;line-height:18px;color:{MUTED};margin-top:4px;">Attached: {escape(leg["filename"])}</div>'
+            if leg.get("filename")
+            else ""
+        )
+        leg_rows.append(
+            f"""
+            <tr><td style="padding:16px 20px;{top}">
+              <div style="font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.6px;text-transform:uppercase;color:{MUTED};">{escape(leg['label'])} · {escape(MODE_LABELS.get(leg['mode'], str(leg['mode']).title()))}</div>
+              <div style="font-size:17px;line-height:24px;font-weight:700;color:{INK};margin-top:2px;">{escape(leg['from_city'] or '—')} &rarr; {escape(leg['to_city'] or '—')}</div>
+              <div style="font-size:13px;line-height:19px;color:{MUTED};margin-top:1px;">{escape(_day(leg.get('travel_date')))}</div>
+              {f'<div style="font-size:13px;line-height:19px;color:{INK};font-weight:600;margin-top:6px;">{details}</div>' if details else ''}
+              {notes}{attached}
+            </td></tr>"""
+        )
+    doc_rows = "".join(
+        f"""<tr><td style="padding:12px 20px;{'' if i == 0 else f'border-top:1px solid {LINE};'}font-size:13px;line-height:19px;color:{INK};">
+              <b>{escape(d.get('description') or 'Document')}</b>
+              <div style="font-size:12px;line-height:18px;color:{MUTED};">{escape(('Attached: ' + d['filename']) if d.get('filename') else 'Not attached')}</div>
+            </td></tr>"""
+        for i, d in enumerate(documents)
+    )
+    left_out_block = (
+        f"""
+    <tr><td style="padding:16px 32px 0 32px;">
+      <div style="padding:12px 14px;background:#fff8eb;border:1px solid #f5dfb3;border-radius:8px;font-size:12px;line-height:18px;color:#7a5512;">
+        <b>Not attached:</b> {escape(', '.join(left_out))}. The Travel Desk has them on the trip.
+      </div>
+    </td></tr>"""
+        if left_out
+        else ""
+    )
+    body = (
+        _facts_block(
+            [
+                ("Traveller", escape(traveller)),
+                ("Trip", escape(_trip_label(trip_type))),
+                ("Booked by", escape(booked_by)),
+                *([("Total fare", escape(total))] if total else []),
+            ]
+        )
+        + _section("Tickets", "".join(leg_rows))
+        + (_section("Other booking documents", doc_rows) if documents else "")
+        + left_out_block
+        + '<tr><td style="height:22px;line-height:22px;font-size:0;">&nbsp;</td></tr>'
+    )
+    html = _shell(
+        subject=subject,
+        preheader=f"{reference} · {traveller} · {route} · booked",
+        badge=f"Booked · {reference}",
+        heading=f"{traveller}'s trip is booked",
+        intro=intro,
+        body=body,
+        footer="Sent to admins for every trip the company books.",
+    )
+    return subject, "\n".join(text_lines), html
+
+
+async def admin_email_addresses(db: AsyncSession) -> list[str]:
+    """Every active Admin's email address."""
+    rows = (
+        await db.execute(select(User.email).where(User.role == Role.ADMIN, User.is_active.is_(True)).order_by(User.id))
+    ).scalars().all()
+    return list(dict.fromkeys(e.strip() for e in rows if e and e.strip()))
+
+
+async def _send_to_admins(db: AsyncSession, subject: str, text: str, html: str, attachments=None) -> int:
+    from app.services.notification_service import send_email_async
+
+    sent = 0
+    for address in await admin_email_addresses(db):
+        try:
+            if await send_email_async(
+                to_email=address, subject=f"[Travora] {subject}", body_text=text, body_html=html, attachments=attachments
+            ):
+                sent += 1
+        except Exception as e:  # noqa: BLE001 — one admin's mail failing never stops the others
+            logger.exception("Failed to email admin %s: %s", address, e)
+    return sent
+
+
+async def _approved_by(travel_request_id: int, db: AsyncSession) -> list[str]:
+    """Who approved the request, in order: its approval steps, or the exception route's steps when
+    it went that way instead. "Name (Role)"."""
+    from app.models.claim_workflow import ExceptionApproval, ExceptionRequest
+    from app.models.travel_request import TravelRequestApprovalStage
+
+    stages = (
+        await db.execute(
+            select(TravelRequestApprovalStage.decided_by_user_id, TravelRequestApprovalStage.required_role)
+            .where(
+                TravelRequestApprovalStage.travel_request_id == travel_request_id,
+                TravelRequestApprovalStage.status == "APPROVED",
+            )
+            .order_by(TravelRequestApprovalStage.stage_number, TravelRequestApprovalStage.id)
+        )
+    ).all()
+    steps = (
+        await db.execute(
+            select(ExceptionApproval.acted_by_user_id, ExceptionApproval.required_role)
+            .join(ExceptionRequest, ExceptionRequest.id == ExceptionApproval.exception_request_id)
+            .where(ExceptionRequest.travel_request_id == travel_request_id, ExceptionApproval.status == "APPROVED")
+            .order_by(ExceptionApproval.acted_at, ExceptionApproval.id)
+        )
+    ).all()
+    out = []
+    for user_id, role in [*stages, *steps]:
+        user = await db.get(User, user_id) if user_id else None
+        name = (user.full_name or user.email) if user else "Someone"
+        entry = f"{name} ({ROLE_LABELS.get(role, str(role).replace('_', ' ').title())})"
+        if entry not in out:
+            out.append(entry)
+    return out
+
+
+async def email_admins_sent_to_agent(
+    req, *, agents: list[dict], desk_legs: list[dict], sent_at: datetime, db: AsyncSession
+) -> int:
+    """Tell the admins an approved trip has been sent for booking, and who books which leg (see
+    build_sent_to_agent_email). Once per trip, on approval. Returns how many got it; never raises."""
+    from app.services.travel_request_service import _trip_route_and_dates
+
+    try:
+        if not agents and not desk_legs:
+            return 0
+        owner = await db.get(User, req.employee_user_id)
+        from_city, to_city, _start, _end = _trip_route_and_dates(req)
+        subject, text, html = build_sent_to_agent_email(
+            reference=f"TR-{req.id:04d}",
+            traveller=(owner.full_name or owner.email) if owner else "An employee",
+            route=f"{from_city or '—'} → {to_city or '—'}",
+            trip_type=req.trip_type,
+            agents=agents,
+            desk_legs=desk_legs,
+            approved_by=await _approved_by(req.id, db),
+            sent_at=sent_at,
+            notes=req.notes,
+        )
+        return await _send_to_admins(db, subject, text, html)
+    except Exception as e:  # noqa: BLE001 — never undo or block sending the trip for booking
+        logger.exception("Failed to email admins that TR-%s was sent for booking: %s", req.id, e)
+        return 0
+
+
+def _attachment_name(reference: str, prefix: str, filename: str, taken: set[str]) -> str:
+    """'TR-0012 Leg 1 - ticket.pdf': plain ASCII (safe in a mail header in every mail app) and
+    unique in this email."""
+    ascii_name = unicodedata.normalize("NFKD", filename or "file").encode("ascii", "ignore").decode()
+    clean = re.sub(r'[\\/:*?"<>|\r\n]+', "_", ascii_name).strip() or "file"
+    name = f"{reference} {prefix} - {clean}"[:180]
+    base, n = name, 2
+    while name.lower() in taken:
+        stem, dot, ext = base.rpartition(".")
+        name = f"{stem} ({n}).{ext}" if dot else f"{base} ({n})"
+        n += 1
+    taken.add(name.lower())
+    return name
+
+
+async def email_admins_trip_booked(request_id: int, db: AsyncSession) -> int:
+    """Tell the admins a trip the company booked is fully booked, with every leg's ticket and the
+    other booking documents attached (up to MAX_ATTACHMENT_BYTES in all) and the notes that came
+    with them. Not for a trip the employee booked themselves. Returns how many got it; never
+    raises."""
+    from app.models.travel_request import TravelRequest
+    from app.services.travel_request_service import _leg_position, _segments_for_request
+
+    try:
+        req = (
+            await db.execute(
+                select(TravelRequest)
+                .options(
+                    selectinload(TravelRequest.legs),
+                    selectinload(TravelRequest.tickets),
+                    selectinload(TravelRequest.supporting_documents),
+                )
+                .where(TravelRequest.id == request_id)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one()
+        if getattr(req, "booked_by", None) == "SELF":
+            return 0
+        if not await admin_email_addresses(db):
+            return 0
+        reference = f"TR-{req.id:04d}"
+        owner = await db.get(User, req.employee_user_id)
+        traveller = (owner.full_name or owner.email) if owner else "An employee"
+
+        latest: dict[int, object] = {}
+        for ticket in sorted(req.tickets, key=lambda t: (t.uploaded_at or datetime.min, t.id)):
+            latest[ticket.leg_sequence] = ticket
+        attachments: list[dict] = []
+        left_out: list[str] = []
+        taken: set[str] = set()
+        budget = MAX_ATTACHMENT_BYTES
+
+        def attach(path: str, filename: str, prefix: str) -> str | None:
+            nonlocal budget
+            file = Path(path or "")
+            if not file.is_file():
+                left_out.append(f"{filename} (missing on the server)")
+                return None
+            size = file.stat().st_size
+            if size > budget:
+                left_out.append(f"{filename} (too large to attach)")
+                return None
+            name = _attachment_name(reference, prefix, filename, taken)
+            attachments.append({"filename": name, "content": file.read_bytes()})
+            budget -= size
+            return name
+
+        legs = []
+        segments = _segments_for_request(req)
+        for i, seg in enumerate(segments):
+            ticket = latest.get(seg["seq"])
+            # Labelled as in the agent's email ("Journey", "1 of 2"); attachments "Ticket" / "Leg 1".
+            prefix = "Ticket" if len(segments) == 1 else f"Leg {i + 1}"
+            legs.append(
+                {
+                    "label": _leg_position(i, len(segments)),
+                    "mode": seg["mode"] or req.travel_mode,
+                    "from_city": seg["from_city"],
+                    "to_city": seg["to_city"],
+                    "travel_date": seg["travel_date"],
+                    "pnr": getattr(ticket, "pnr_or_booking_ref", None),
+                    "travel_class": getattr(ticket, "ticket_travel_class", None),
+                    "amount": getattr(ticket, "ticket_amount", None),
+                    "notes": (getattr(ticket, "notes_for_employee", None) or "").strip() or None,
+                    "filename": attach(ticket.storage_path, ticket.original_filename, prefix) if ticket else None,
+                }
+            )
+        documents = [
+            {
+                "description": (doc.description or "").strip() or doc.original_filename,
+                "filename": attach(doc.storage_path, doc.original_filename, "Booking"),
+            }
+            for doc in sorted(req.supporting_documents or [], key=lambda d: (d.uploaded_at or datetime.min, d.id))
+        ]
+        sources = {getattr(t, "external_booking_source", None) == "agent" for t in latest.values()}
+        booked_by = (
+            "the travel agent and the Travel Desk"
+            if sources == {True, False}
+            else "the travel agent"
+            if sources == {True}
+            else "the Travel Desk"
+        )
+        subject, text, html = build_booked_email(
+            reference=reference,
+            traveller=traveller,
+            trip_type=req.trip_type,
+            legs=legs,
+            documents=documents,
+            booked_by=booked_by,
+            left_out=left_out,
+        )
+        return await _send_to_admins(db, subject, text, html, attachments)
+    except Exception as e:  # noqa: BLE001 — never undo or block the booking itself
+        logger.exception("Failed to email admins that TR-%s is booked: %s", request_id, e)
+        return 0

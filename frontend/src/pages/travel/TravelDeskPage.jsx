@@ -212,6 +212,24 @@ function withAgentPillVisible(request) {
   return Boolean(request.sent_to_agent) && (request.status === 'APPROVED' || request.status === 'PARTIALLY_BOOKED');
 }
 
+/** The travel agents (Admin → Company Profile): the flight agent books flight legs, the train
+ * agent train legs. Bus legs have no agent — they're booked here. */
+const AGENTS = {
+  FLIGHT: { key: 'flight', name: 'flight agent' },
+  TRAIN: { key: 'train', name: 'train agent' },
+};
+
+/** The agents a request's legs go to, in order (a mode appears once however many legs it has). */
+function agentModesOf(request) {
+  const modes = (request.segments || []).map((s) => String(s.mode || request.travel_mode || '').toUpperCase());
+  return Object.keys(AGENTS).filter((mode) => modes.includes(mode));
+}
+
+/** How many of a request's legs no agent books (buses): the Travel Desk books them. */
+function deskLegCount(request) {
+  return (request.segments || []).filter((s) => !AGENTS[String(s.mode || request.travel_mode || '').toUpperCase()]).length;
+}
+
 export default function TravelDeskPage() {
   useSetPageTitle('Travel Desk');
   const { showToast } = useToast();
@@ -247,10 +265,11 @@ export default function TravelDeskPage() {
   const [allPage, setAllPage] = useState(1);
   const [expandedAllId, setExpandedAllId] = useState(null);
   const [preview, setPreview] = useState({ open: false, blob: null, name: '', type: '', title: '' });
-  // Whether Admin -> Company Profile has a travel agent email set — fetched once; "Send to agent"
-  // is disabled (with a tooltip) until it does.
-  const [agentEmailConfigured, setAgentEmailConfigured] = useState(false);
-  const [sendingToAgent, setSendingToAgent] = useState(false);
+  // Which travel agents have an email in Admin -> Company Profile (flight, train) — fetched once;
+  // that agent's "Send to … agent" is disabled (with a tooltip) until it does.
+  const [agentEmails, setAgentEmails] = useState({ flight: false, train: false });
+  // The agent being sent to right now ('FLIGHT' / 'TRAIN'), or null.
+  const [sendingToAgent, setSendingToAgent] = useState(null);
   // Cancelling a booked trip that hasn't started: { request, label } while the confirm is open.
   const [cancelTarget, setCancelTarget] = useState(null);
   const [cancelReason, setCancelReason] = useState('');
@@ -261,7 +280,7 @@ export default function TravelDeskPage() {
   useEffect(() => {
     reimbursementApi
       .travelAgentEmailConfigured()
-      .then((r) => setAgentEmailConfigured(Boolean(r.data?.configured)))
+      .then((r) => setAgentEmails({ flight: Boolean(r.data?.flight), train: Boolean(r.data?.train) }))
       .catch(() => {});
   }, []);
 
@@ -572,21 +591,22 @@ export default function TravelDeskPage() {
     }
   }
 
-  async function onSendToAgent() {
-    if (!selectedRow || !agentEmailConfigured || sendingToAgent) return;
-    setSendingToAgent(true);
+  async function onSendToAgent(mode) {
+    const agent = AGENTS[mode];
+    if (!selectedRow || !agentEmails[agent.key] || sendingToAgent) return;
+    setSendingToAgent(mode);
     try {
-      await reimbursementApi.sendRequestToAgent(selectedRow.request.id);
+      await reimbursementApi.sendRequestToAgent(selectedRow.request.id, mode);
       showToast(
-        selectedRow.request.sent_to_agent ? 'Link re-sent to the travel agent' : 'Sent to the travel agent',
+        (selectedRow.request.agent_modes || []).includes(mode) ? `Link re-sent to the ${agent.name}` : `Sent to the ${agent.name}`,
         'success',
       );
       await loadQueue();
     } catch (err) {
       const d = err.response?.data?.detail;
-      showToast(typeof d === 'string' ? d : 'Could not send this to the travel agent', 'error');
+      showToast(typeof d === 'string' ? d : `Could not send this to the ${agent.name}`, 'error');
     } finally {
-      setSendingToAgent(false);
+      setSendingToAgent(null);
     }
   }
 
@@ -944,24 +964,36 @@ export default function TravelDeskPage() {
                               {segments.length > 1 ? ` (${doneCount}/${segments.length} legs done)` : ''}
                             </span>
                           </div>
-                          <span title={agentEmailConfigured ? undefined : 'Set a travel agent email in Admin → Company Profile first'}>
-                            <button
-                              type="button"
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 transition-colors"
-                              onClick={onSendToAgent}
-                              disabled={!agentEmailConfigured || sendingToAgent}
-                            >
-                              <Send size={12} />
-                              {sendingToAgent
-                                ? 'Sending…'
-                                : selectedRow.request.sent_to_agent
-                                  ? 'Resend to agent'
-                                  : 'Send to agent'}
-                            </button>
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            {agentModesOf(selectedRow.request).map((mode) => {
+                              const agent = AGENTS[mode];
+                              const configured = agentEmails[agent.key];
+                              return (
+                                <span key={mode} title={configured ? undefined : `Set a ${agent.name} email in Admin → Company Profile first`}>
+                                  <button
+                                    type="button"
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 transition-colors"
+                                    onClick={() => onSendToAgent(mode)}
+                                    disabled={!configured || Boolean(sendingToAgent)}
+                                  >
+                                    <Send size={12} />
+                                    {sendingToAgent === mode
+                                      ? 'Sending…'
+                                      : `${(selectedRow.request.agent_modes || []).includes(mode) ? 'Resend' : 'Send'} to ${agent.name}`}
+                                  </button>
+                                </span>
+                              );
+                            })}
                           </span>
                         </div>
                       );
                     })()}
+                    {deskLegCount(selectedRow.request) ? (
+                      <p className="text-[11px] text-slate-500">
+                        {deskLegCount(selectedRow.request) === 1 ? 'The bus leg has' : 'The bus legs have'} no agent: book{' '}
+                        {deskLegCount(selectedRow.request) === 1 ? 'it' : 'them'} here.
+                      </p>
+                    ) : null}
 
                     {(selectedRow.request.segments || []).map((seg) => {
                       if (seg.ticket) {

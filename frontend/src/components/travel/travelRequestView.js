@@ -11,6 +11,12 @@ import { awaitingSelfTickets } from './selfTickets';
 export const MODE_NAME = { FLIGHT: 'Flight', TRAIN: 'Train', BUS: 'Bus' };
 export const travelRef = (id) => `TR-${String(id).padStart(4, '0')}`;
 
+// A flight leg takes up to this many picked flights, best first (travel_request_service.MAX_FLIGHT_CHOICES).
+export const MAX_FLIGHTS = 3;
+export const RANK = ['1st', '2nd', '3rd'];
+/** A flight leg's picked flights, best first (an older request has just the one `option`). */
+export const pickedOptions = (pick) => (pick?.options?.length ? pick.options : pick?.option ? [pick.option] : []);
+
 /** When a traveler wants to leave on a leg (same codes as travel_request_service.TIME_WINDOWS). */
 export const TIME_WINDOWS = [
   { code: 'NIGHT', label: '12 AM–6 AM', name: 'Night' },

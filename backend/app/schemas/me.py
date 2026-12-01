@@ -125,6 +125,9 @@ class MeOut(BaseModel):
     # frontend trusts this directly instead of keeping its own hardcoded copy of the matrix, so
     # RoleGuard/nav visibility automatically track whatever an IT Admin has configured.
     permissions: list[str] = Field(default_factory=list)
+    # Whether advances are on (Admin -> Company Profile). Off: nothing about advances shows
+    # anywhere, process_advances is left out of `permissions` and outstanding_advance is 0.
+    advances_enabled: bool = True
     # The viewer's own advance still left to use (Finance grants it; a paid claim uses it first).
     # Read-only and only ever this user's own figure — Finance alone manages advances.
     outstanding_advance: str = "0.00"

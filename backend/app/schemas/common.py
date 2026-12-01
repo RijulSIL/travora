@@ -352,12 +352,14 @@ class CompanyProfileIn(BaseModel):
     department_renames: dict[str, str] = Field(default_factory=dict)
     # {old name: new name} for offices renamed in this save — moves the people in them.
     office_renames: dict[str, str] = Field(default_factory=dict)
-    # Single company-wide address "Send to agent" emails ticketing requests to; optional.
-    travel_agent_email: str | None = None
+    # Who an approved trip's legs are emailed to for booking: flight legs to the flight agent, train
+    # legs to the train agent (bus legs are booked on the Travel Desk). Optional.
+    flight_agent_email: str | None = None
+    train_agent_email: str | None = None
 
-    @field_validator("travel_agent_email")
+    @field_validator("flight_agent_email", "train_agent_email")
     @classmethod
-    def _valid_travel_agent_email(cls, value: str | None) -> str | None:
+    def _valid_agent_email(cls, value: str | None) -> str | None:
         return check_email_address(value) if value and value.strip() else None
 
 
@@ -373,7 +375,16 @@ class CompanyProfileOut(BaseModel):
     # Active people per office as stored on their records, including offices not on the list.
     office_counts: dict[str, int] = Field(default_factory=dict)
     # None when not configured yet.
-    travel_agent_email: str | None = None
+    flight_agent_email: str | None = None
+    train_agent_email: str | None = None
+
+
+class AdvancesConfigOut(BaseModel):
+    enabled: bool
+
+
+class AdvancesConfigIn(BaseModel):
+    enabled: bool
 
 
 class DelegationConfigOut(BaseModel):

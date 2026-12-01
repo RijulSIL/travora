@@ -28,7 +28,7 @@ from app.models.claim_workflow import (
 )
 from app.models.employee import AuditLog, Employee
 from app.models.reimbursement import ClaimDraft, ClaimStatus, ReimbursementCategory
-from app.services.advance_service import get_outstanding_advance
+from app.services.advance_service import get_outstanding_advance, is_advances_enabled
 from app.services.audit_service import log_event
 from app.services.claim_submission_rules import (
     DEFAULT_ARCHIVE_AFTER_DAYS,
@@ -890,6 +890,10 @@ def _validate_workflow_config(config: dict) -> None:
                     label_prefix=f"{category} override stage",
                     require_finance_stage=category not in _NON_CLAIM_WORKFLOWS,
                 )
+                if category in NO_ADMIN_TRAVEL_ROUTES and any(
+                    isinstance(s, dict) and s.get("route_role") == Role.ADMIN.value for s in override["stages"]
+                ):
+                    raise HTTPException(status_code=422, detail=NO_ADMIN_STEP_DETAIL)
                 # Department heads cover claims, travel requests and exceptions only.
                 if category == "RELOCATION_REQUEST" and any(
                     isinstance(s, dict) and s.get("route_role") == DEPARTMENT_HEAD for s in override["stages"]
@@ -908,6 +912,8 @@ def _validate_workflow_config(config: dict) -> None:
 
     if DEPARTMENT_HEAD in ((config.get("exception_chains") or {}).get("POLICY_APPROVAL") or []):
         raise HTTPException(status_code=422, detail="Policy approval can't have a Department head step")
+    if Role.ADMIN.value in ((config.get("exception_chains") or {}).get(TRAVEL_EXCEPTIONS_ROUTE) or []):
+        raise HTTPException(status_code=422, detail=NO_ADMIN_STEP_DETAIL)
 
     department_heads = config.get("department_heads")
     if department_heads is not None:
@@ -1141,13 +1147,19 @@ async def get_approver_scope(role: Role, db: AsyncSession) -> dict:
     # request's chain actually resolves to (see init_travel_request_approval_chain) — reusing
     # it here instead of re-deriving the same fallback independently.
     base_cfg_for_travel = await get_workflow_config(db)
-    travel_roles = {str(s.get("route_role") or "") for s in _travel_request_stage_defs(base_cfg_for_travel)}
+    travel_roles = {
+        str(s.get("route_role") or "")
+        for s in _without_admin_step(_travel_request_stage_defs(base_cfg_for_travel), TRAVEL_REQUEST_DEFAULT_STAGES)
+    }
     travel_request = role_val in travel_roles
 
     base_cfg = await get_workflow_config(db)
     exceptions: list[str] = []
     for route_key, types in EXCEPTION_TYPES_BY_ROUTE.items():
-        if role_val in shared_exception_route(base_cfg, route_key):
+        route = shared_exception_route(base_cfg, route_key)
+        if route_key == TRAVEL_EXCEPTIONS_ROUTE:
+            route = travel_exception_roles(route)
+        if role_val in route:
             exceptions += list(types)
     if role_val in ((base_cfg.get("exception_chains") or {}).get("POLICY_APPROVAL") or []):
         exceptions.append("POLICY_APPROVAL")
@@ -1170,12 +1182,15 @@ async def get_approver_scope(role: Role, db: AsyncSession) -> dict:
     relocation_roles = {str(s.get("route_role") or "") for s in relocation_request_stage_defs(base_cfg)}
 
     # On the self-booked travel route: they approve travel requests.
-    if role_val in {d["route_role"] for d in self_booked_stage_defs(base_cfg)}:
+    if role_val in {
+        d["route_role"] for d in _without_admin_step(self_booked_stage_defs(base_cfg), SELF_BOOKED_DEFAULT_STAGES)
+    }:
         travel_request = True
-    # On the CEO's route: they approve the CEO's claims, travel requests and their exceptions.
+    # On the CEO's route: they approve the CEO's claims, travel requests and their exceptions (an
+    # Admin step there covers the CEO's claims only — NO_ADMIN_TRAVEL_ROUTES).
     if role_val in ceo_route_roles(base_cfg):
         claim_categories = list(dict.fromkeys([*claim_categories, *_APPROVER_SCOPE_CATEGORIES]))
-        travel_request = True
+        travel_request = travel_request or role_val != Role.ADMIN.value
         for types in EXCEPTION_TYPES_BY_ROUTE.values():
             exceptions += [t for t in types if t not in exceptions]
 
@@ -2797,6 +2812,8 @@ async def record_claim_payment(
         )
     if advance < 0:
         raise HTTPException(status_code=422, detail="Advance deducted cannot be negative")
+    if advance > 0 and not await is_advances_enabled(db):
+        raise HTTPException(status_code=409, detail="Advances are turned off, so nothing can be taken from an advance")
     outstanding = await get_outstanding_advance(claim.employee_user_id, db)
     if advance > outstanding:
         raise HTTPException(
@@ -3090,8 +3107,32 @@ TRAVEL_REQUEST_DEFAULT_STAGES: list[dict] = [
     {"number": 1, "label": "Manager Review", "sla_hours": 48, "route_role": Role.REPORTING_MANAGER.value},
     {"number": 2, "label": "HRBP Review", "sla_hours": 48, "route_role": Role.HRBP_HR.value},
     {"number": 3, "label": "CEO Approval", "sla_hours": 48, "route_role": Role.CEO.value},
-    {"number": 4, "label": "Admin Approval", "sla_hours": 48, "route_role": Role.ADMIN.value},
 ]
+
+# Admins don't approve travel requests (since 30/11/2026): they're emailed when a trip goes to
+# the travel agent and again once it's booked, with the tickets attached (admin_travel_email).
+# So no travel route has an Admin step — not the travel request or self-booked route, nor the
+# travel exception route, and the CEO's route skips one for their trips (it still applies to the
+# CEO's claims). Saving the Approval Matrix refuses one on the travel routes.
+NO_ADMIN_TRAVEL_ROUTES = {"TRAVEL_REQUEST", SELF_BOOKED_ROUTE_KEY}
+NO_ADMIN_STEP_DETAIL = (
+    "Admins aren't a step on travel requests: they're emailed when a trip goes to the travel agent "
+    "and again when it's booked, with the tickets"
+)
+
+
+def _without_admin_step(stage_defs: list[dict], default_stages: list[dict]) -> list[dict]:
+    """A travel route's steps without an Admin step (see NO_ADMIN_TRAVEL_ROUTES); its default
+    when nothing else is left."""
+    kept = [d for d in stage_defs if d["route_role"] != Role.ADMIN.value]
+    return kept or _normalize_stage_defs({"stages": default_stages})
+
+
+def travel_exception_roles(roles: list[str]) -> list[str]:
+    """A travel exception route's approver roles without Admin; the default route when nothing
+    else is left."""
+    kept = [r for r in roles if r != Role.ADMIN.value]
+    return kept or list(EXCEPTION_APPROVAL_CHAINS[TRAVEL_EXCEPTIONS_ROUTE])
 
 
 # Default route for relocation approval requests (Approval Matrix -> "Relocation Approval",
@@ -3177,12 +3218,12 @@ async def claim_stage_defs(claim: ClaimDraft, cfg: dict, db: AsyncSession) -> li
 async def travel_stage_defs(travel_request, cfg: dict, db: AsyncSession) -> list[dict]:
     """The stage definitions this travel request follows: the CEO's route for the CEO's own
     requests, the self-booked route for trips the employee booked themselves, otherwise the
-    travel request route."""
+    travel request route — never with an Admin step (NO_ADMIN_TRAVEL_ROUTES)."""
     if on_ceo_route(travel_request):
-        return ceo_route_stage_defs(cfg)
+        return _without_admin_step(ceo_route_stage_defs(cfg), CEO_REQUESTS_DEFAULT_STAGES)
     if getattr(travel_request, "approval_route", None) == SELF_BOOKED_ROUTE_KEY:
-        return self_booked_stage_defs(cfg)
-    return _travel_request_stage_defs(cfg)
+        return _without_admin_step(self_booked_stage_defs(cfg), SELF_BOOKED_DEFAULT_STAGES)
+    return _without_admin_step(_travel_request_stage_defs(cfg), TRAVEL_REQUEST_DEFAULT_STAGES)
 
 
 def relocation_request_stage_defs(config: dict) -> list[dict]:
@@ -3319,18 +3360,21 @@ def _active_pending_travel_stage(travel_request, stages: list):
 async def _finalize_travel_request_approval(
     travel_request, approver_id: int, db: AsyncSession, stages: list | None = None
 ) -> None:
-    """A fully approved request goes straight to the travel agent for booking. The link is sent
-    in the name of the HRBP who approved it (they're told when the agent books), or the final
-    approver when no HRBP stage was involved. With no agent email configured it waits on the
-    Travel Desk for a manual send instead.
+    """A fully approved request goes straight to the travel agents for booking: its flight legs to
+    the flight agent, its train legs to the train agent; its bus legs (no agent) wait on the Travel
+    Desk, as do an agent's legs while that agent's email isn't set. The links are sent in the name
+    of the HRBP who approved it (they're told when an agent books), or the final approver when no
+    HRBP stage was involved. The admins get one email saying who books which leg.
 
     A trip the employee booked themselves never goes to the travel agent: it stays APPROVED and
     they're told to upload their tickets, which books it (self_booked_travel_service). One raised
     before 23/11/2026 already has its tickets, so it's booked straight away."""
     from app.services.travel_request_service import (
+        AGENT_NAMES,
         _notify_stakeholders_once_booked,
         _trip_route_and_dates,
-        issue_agent_booking_link,
+        desk_booking_legs,
+        issue_agent_booking_links,
     )
 
     if getattr(travel_request, "booked_by", None) == "SELF":
@@ -3378,27 +3422,188 @@ async def _finalize_travel_request_approval(
     )
     sender_id = hrbp_stage.decided_by_user_id if hrbp_stage else approver_id
     await db.refresh(travel_request, ["legs"])
-    sent = await issue_agent_booking_link(travel_request, sent_by_user_id=sender_id, db=db)
+    result = await issue_agent_booking_links(travel_request, sent_by_user_id=sender_id, db=db)
+    desk_legs = desk_booking_legs(travel_request, no_email=result["no_email"])
+    from app.services.admin_travel_email import email_admins_sent_to_agent
 
+    await email_admins_sent_to_agent(travel_request, agents=result["agents"], desk_legs=desk_legs, sent_at=_now(), db=db)
+
+    from_city, to_city, _start, _end = _trip_route_and_dates(travel_request)
+    route = f"A travel request from {from_city} -> {to_city}"
+    agents = " and the ".join(AGENT_NAMES[m] for m in result["sent"])
+    missing = " or ".join(AGENT_NAMES[m] for m in result["no_email"])
+    lines = [f"{route} was approved" + (f" and sent to the {agents} for booking." if agents else ".")]
+    if missing:
+        lines.append(f"No {missing} email is set, so send those legs from the Travel Desk.")
+    elif desk_legs:
+        lines.append(f"Book its bus leg{'s' if len(desk_legs) > 1 else ''} on the Travel Desk (no agent books buses).")
     hrbps = (await db.execute(select(User).where(User.role == Role.HRBP_HR))).scalars().all()
     for hrbp in hrbps:
         await create_notification(
             user_id=hrbp.id,
-            title="Sent to travel agent" if sent else "Pending Travel Booking",
-            body=(
-                f"A travel request from {travel_request.from_city} -> {travel_request.to_city} "
-                + (
-                    "was approved and sent to the travel agent for booking."
-                    if sent
-                    else "was approved, but no travel agent email is set — send it from the Travel Desk."
-                )
-            ),
+            title="Pending Travel Booking" if desk_legs else "Sent to travel agent",
+            body=" ".join(lines),
             link="/travel-desk",
-            category=NotificationCategory.CLAIM_UPDATE.value if sent else "ACTION_REQUIRED",
+            category="ACTION_REQUIRED" if desk_legs else NotificationCategory.CLAIM_UPDATE.value,
             db=db,
         )
     # Project stakeholders (site visit email) are told later, once the Travel Desk has actually
     # booked the trip — see travel_request_service._notify_stakeholders_once_booked.
+
+
+async def _released_by(last_approver_id: int | None, travel_request, db: AsyncSession) -> int:
+    """Whose name a request released from an Admin step goes to the travel agent in when no HRBP
+    decided it: its last approver, else an HRBP, else the traveller (the agent's uploads are
+    attributed to whoever it was sent by, so it's never nobody)."""
+    if last_approver_id:
+        return last_approver_id
+    hrbp_id = (
+        await db.execute(
+            select(User.id).where(User.role == Role.HRBP_HR, User.is_active.is_(True)).order_by(User.id)
+        )
+    ).scalars().first()
+    return hrbp_id or travel_request.employee_user_id
+
+
+async def release_travel_requests_from_admin_steps(db: AsyncSession) -> int:
+    """Admins stopped approving travel requests on 30/11/2026 (NO_ADMIN_TRAVEL_ROUTES). Requests
+    already in progress then lose their Admin steps: one not reached yet is dropped, and one
+    waiting on an admin moves on as if approved — to the next step, or after the last straight to
+    the travel agent (the admins are emailed then, as for any trip). The same for Admin steps on
+    travel exception routes. Runs with the hourly monitors, so just after the release; it finds
+    nothing after that. Commits. Returns how many requests moved on."""
+    from app.models.travel_request import TravelRequest, TravelRequestApprovalStage, TravelRequestStatus
+
+    admin = Role.ADMIN.value
+    open_stage = (ClaimApprovalStageStatus.PENDING.value, STAGE_STATUS_NOT_STARTED)
+    open_step = (ExceptionRequestStatus.PENDING.value, "AWAITING")
+    cfg = await get_workflow_config(db)
+    moved = 0
+
+    async def load(request_id: int):
+        return (
+            await db.execute(
+                select(TravelRequest)
+                .options(selectinload(TravelRequest.legs), selectinload(TravelRequest.tickets))
+                .where(TravelRequest.id == request_id)
+            )
+        ).scalar_one()
+
+    async def log_release(req, old: dict, extra: dict | None = None) -> None:
+        await log_event(
+            entity_type="travel_request",
+            entity_id=str(req.id),
+            action="admin_step_removed",
+            actor_id=None,
+            old=old,
+            new={
+                "status": req.status,
+                "current_approval_stage": req.current_approval_stage,
+                "reason": "admins no longer approve travel requests",
+                **(extra or {}),
+            },
+            db=db,
+        )
+
+    # The travel request routes.
+    request_ids = (
+        await db.execute(
+            select(TravelRequestApprovalStage.travel_request_id)
+            .join(TravelRequest, TravelRequest.id == TravelRequestApprovalStage.travel_request_id)
+            .where(
+                TravelRequestApprovalStage.required_role == admin,
+                TravelRequestApprovalStage.status.in_(open_stage),
+                TravelRequest.status == TravelRequestStatus.PENDING.value,
+            )
+        )
+    ).scalars().all()
+    for request_id in sorted(set(request_ids)):
+        req = await load(request_id)
+        stages = await _load_travel_stages(req.id, db)
+        admin_rows = [s for s in stages if s.required_role == admin and s.status in open_stage]
+        waiting = any(
+            s.status == ClaimApprovalStageStatus.PENDING.value and s.stage_number == req.current_approval_stage
+            for s in admin_rows
+        )
+        for row in admin_rows:
+            await db.delete(row)
+        stages = [s for s in stages if s not in admin_rows]
+        if not waiting:
+            continue
+        moved += 1
+        previous = {"status": req.status, "current_approval_stage": req.current_approval_stage}
+        next_number = min((s.stage_number for s in stages if s.stage_number > req.current_approval_stage), default=None)
+        if next_number is None:
+            req.status = TravelRequestStatus.APPROVED.value
+            req.current_approval_stage = None
+            decided = sorted((s for s in stages if s.decided_by_user_id), key=lambda s: (s.decided_at or datetime.min, s.id))
+            last = decided[-1].decided_by_user_id if decided else None
+            await _finalize_travel_request_approval(req, await _released_by(last, req, db), db, stages)
+        else:
+            req.current_approval_stage = next_number
+            defs = await travel_stage_defs(req, cfg, db)
+            await _activate_travel_stage_rows(req, stages, defs, next_number, _now(), db)
+        await log_release(req, previous)
+
+    # The travel exception routes.
+    exception_ids = (
+        await db.execute(
+            select(ExceptionApproval.exception_request_id)
+            .join(ExceptionRequest, ExceptionRequest.id == ExceptionApproval.exception_request_id)
+            .where(
+                ExceptionApproval.required_role == admin,
+                ExceptionApproval.status.in_(open_step),
+                ExceptionRequest.travel_request_id.is_not(None),
+                ExceptionRequest.status == ExceptionRequestStatus.PENDING.value,
+            )
+        )
+    ).scalars().all()
+    for exception_id in sorted(set(exception_ids)):
+        row = await db.get(ExceptionRequest, exception_id)
+        approvals = sorted(
+            (
+                await db.execute(select(ExceptionApproval).where(ExceptionApproval.exception_request_id == row.id))
+            ).scalars().all(),
+            key=lambda a: a.id,
+        )
+        active = next((a for a in approvals if a.status in open_step), None)
+        admin_steps = [a for a in approvals if a.required_role == admin and a.status in open_step]
+        for step in admin_steps:
+            await db.delete(step)
+        if active is None or active not in admin_steps or active.status != ExceptionRequestStatus.PENDING.value:
+            continue
+        moved += 1
+        travel_request = await load(row.travel_request_id)
+        previous = {"status": travel_request.status, "exception_request_id": row.id}
+        nxt = next((a for a in approvals if a.id > active.id and a.status == "AWAITING" and a not in admin_steps), None)
+        if nxt is not None:
+            await start_exception_step(nxt, row, cfg, db)
+            await _notify_travel_exception_approver(travel_request, row, nxt.required_role, db)
+        else:
+            row.status = ExceptionRequestStatus.APPROVED.value
+            row.decided_at = _now()
+            row.decision_comment = "Approved: admins no longer approve travel requests."
+            await db.flush()
+            other_open = (
+                await db.execute(
+                    select(ExceptionRequest.id).where(
+                        ExceptionRequest.travel_request_id == travel_request.id,
+                        ExceptionRequest.status != ExceptionRequestStatus.APPROVED.value,
+                    )
+                )
+            ).scalars().first()
+            if other_open is None:
+                travel_request.status = TravelRequestStatus.APPROVED.value
+                travel_request.current_approval_stage = None
+                acted = [a for a in approvals if a.acted_by_user_id and a not in admin_steps]
+                last = max(acted, key=lambda a: (a.acted_at or datetime.min, a.id)).acted_by_user_id if acted else None
+                await _finalize_travel_request_approval(
+                    travel_request, await _released_by(last, travel_request, db), db
+                )
+        await log_release(travel_request, previous, {"exception_request_id": row.id})
+
+    await db.commit()
+    return moved
 
 
 async def approve_travel_request_stage(
@@ -3448,6 +3653,13 @@ async def approve_travel_request_stage(
     pending.decided_by_user_id = user_id
     if comment:
         pending.comment = comment
+
+    # An Admin step left on a request raised before admins stopped approving trips is dropped,
+    # not opened (release_travel_requests_from_admin_steps does the same for the rest).
+    stale_admin = [s for s in stages if s.required_role == Role.ADMIN.value and s.status == STAGE_STATUS_NOT_STARTED]
+    for row in stale_admin:
+        await db.delete(row)
+    stages = [s for s in stages if s not in stale_admin]
 
     next_stage_number = min(
         (s.stage_number for s in stages if s.stage_number > pending.stage_number), default=None
@@ -3654,17 +3866,20 @@ async def create_travel_exception_request(
     cfg = await get_workflow_config(db)
     subject = await db.get(User, travel_request.employee_user_id)
     await set_approval_route(travel_request, db)
+    # Never an Admin step: admins are emailed about trips instead (NO_ADMIN_TRAVEL_ROUTES).
     if on_ceo_route(travel_request):
         # The CEO has no policy limits, so this shouldn't happen; if it does, the CEO's route
-        # decides, not the shared exception route.
-        required_roles = ceo_route_roles(cfg)
+        # (as their trips follow it) decides, not the shared exception route.
+        required_roles = list(dict.fromkeys(d["route_role"] for d in await travel_stage_defs(travel_request, cfg, db)))
     else:
-        required_roles = await _without_inapplicable_head(
-            shared_exception_route(cfg, TRAVEL_EXCEPTIONS_ROUTE),
-            subject.employee_id if subject else None,
-            "exceptions",
-            cfg,
-            db,
+        required_roles = travel_exception_roles(
+            await _without_inapplicable_head(
+                shared_exception_route(cfg, TRAVEL_EXCEPTIONS_ROUTE),
+                subject.employee_id if subject else None,
+                "exceptions",
+                cfg,
+                db,
+            )
         )
     steps = [
         ExceptionApproval(exception_request_id=row.id, required_role=role, status="AWAITING")

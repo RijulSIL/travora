@@ -10,7 +10,7 @@ from app.core.database import get_db
 from app.core.rbac import require_permission
 from app.core.timezone import format_datetime
 from app.schemas.workflow import AdvanceGrantIn, AdvanceRequestOut, AdvanceSettleIn, AdvanceUpdateIn
-from app.services.advance_service import get_outstanding_advance
+from app.services.advance_service import get_outstanding_advance, require_advances_enabled
 from app.services.workflow_service import (
     create_advance_grant,
     list_all_advances,
@@ -19,7 +19,12 @@ from app.services.workflow_service import (
     update_advance_grant,
 )
 
-router = APIRouter(prefix="/advances", tags=["advances"])
+async def _advances_on(db: AsyncSession = Depends(get_db)) -> None:
+    """Every endpoint here is refused while advances are off (Admin -> Company Profile)."""
+    await require_advances_enabled(db)
+
+
+router = APIRouter(prefix="/advances", tags=["advances"], dependencies=[Depends(_advances_on)])
 
 # Advances are a Finance-only tool end to end by default — no other role (including Reporting
 # Manager, HRBP, Payroll) ever creates, lists, or looks up an advance through this router.

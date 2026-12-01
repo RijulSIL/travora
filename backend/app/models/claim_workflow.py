@@ -2,7 +2,7 @@ import enum
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, Numeric, String, Text, func
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -71,6 +71,23 @@ class ClaimApprovalStage(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime)
     decided_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     comment: Mapped[str | None] = mapped_column(Text)
+
+
+class AdvanceConfig(Base):
+    """Single-row org-wide switch for advances (same pattern as DelegationConfig), set on Admin ->
+    Company Profile. While it's off nothing about advances shows anywhere — the Advances page,
+    the advance on My profile, taking an advance off a payment, the reminders — and the Advances
+    API refuses; the advances themselves are kept, so turning it back on brings them back. No
+    row means on (advance_service.is_advances_enabled)."""
+
+    __tablename__ = "advance_config"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+    updated_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
 
 
 class AdvanceRequest(Base):

@@ -64,6 +64,9 @@ export const adminApi = {
   blacklistCheck: (payload) => api.post('/admin/expense-categories/blacklist-check', payload),
   companyProfile: () => api.get('/admin/company-profile'),
   updateCompanyProfile: (payload) => api.put('/admin/company-profile', payload),
+  // The switch for advances on the Company Profile page: { enabled }.
+  advancesConfig: () => api.get('/admin/company-profile/advances'),
+  updateAdvancesConfig: (payload) => api.put('/admin/company-profile/advances', payload),
   auditLogs: (params) => api.get('/audit/logs', { params }),
   auditLogsExport: (params) => api.get('/audit/logs/export', { params, responseType: 'blob' }),
   auditLogsPage: (params) => api.get('/audit/logs/page', { params }),

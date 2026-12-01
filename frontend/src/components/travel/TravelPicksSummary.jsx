@@ -1,6 +1,6 @@
 import { formatWeekdayDate } from '../../utils/formatters';
 import { EYEBROW } from '../approvals/ApprovalDetail';
-import { busTypesText, leaveWindowsText } from './travelRequestView';
+import { busTypesText, leaveWindowsText, pickedOptions, RANK } from './travelRequestView';
 
 /*
  * The traveler's flight/train/bus choice for each leg (request.leg_picks), on the approval
@@ -37,7 +37,8 @@ export default function TravelPicksSummary({ request, name }) {
       <div className="flex flex-col gap-1.5">
         {legsOf(request).map((leg) => {
           const pick = picks.find((p) => p.seq === leg.seq);
-          const o = pick?.option;
+          // Up to three flights, best first.
+          const options = pickedOptions(pick);
           return (
             <div key={leg.seq} className="rounded-[10px] border border-slate-200 bg-white px-3 py-2 text-[12.5px] leading-relaxed text-slate-700">
               <div className="text-[11.5px] font-semibold text-slate-500">
@@ -55,17 +56,24 @@ export default function TravelPicksSummary({ request, name }) {
                   <span className="text-slate-500">Asked for: </span>
                   <span className="font-semibold text-ink">“{pick.note}”</span>
                 </div>
-              ) : o ? (
-                <div>
-                  <b className="text-ink">{[o.name || o.operator, o.number].filter(Boolean).join(' ')}</b>
-                  {' · '}
-                  <span className="tabular-nums">
-                    {o.depart_time} → {o.arrive_time}
-                  </span>
-                  {o.duration ? ` · ${o.duration}` : ''}
-                  {o.travel_class ? ` · ${o.travel_class}` : ''}
-                  {o.fare_inr ? ` · ~₹${Number(o.fare_inr).toLocaleString('en-IN')}` : ''}
-                </div>
+              ) : options.length ? (
+                options.map((o, i) => (
+                  <div key={`${o.number}-${o.depart_time}-${i}`} className="flex items-baseline gap-1.5">
+                    {options.length > 1 ? (
+                      <span className="w-8 flex-none rounded-full bg-brand/10 py-px text-center text-[10px] font-extrabold text-brand">{RANK[i]}</span>
+                    ) : null}
+                    <span className="min-w-0">
+                      <b className="text-ink">{[o.name || o.operator, o.number].filter(Boolean).join(' ')}</b>
+                      {' · '}
+                      <span className="tabular-nums">
+                        {o.depart_time} → {o.arrive_time}
+                      </span>
+                      {o.duration ? ` · ${o.duration}` : ''}
+                      {o.travel_class ? ` · ${o.travel_class}` : ''}
+                      {o.fare_inr ? ` · ~₹${Number(o.fare_inr).toLocaleString('en-IN')}` : ''}
+                    </span>
+                  </div>
+                ))
               ) : (
                 <div className="italic text-slate-400">No choice recorded</div>
               )}
@@ -78,7 +86,7 @@ export default function TravelPicksSummary({ request, name }) {
       </div>
       {picks.some((p) => p.choice === 'option') ? (
         <p className="mt-1 text-[11px] text-slate-400">
-          {picks.every((p) => p.choice !== 'option' || ['timetable', 'schedule'].includes(p.option?.source))
+          {picks.every((p) => p.choice !== 'option' || pickedOptions(p).every((o) => ['timetable', 'schedule'].includes(o.source)))
             ? 'From the railway timetable / airline schedules when they requested — check seats and fare before booking.'
             : 'Found with Google by Gemini when they requested — fares and times may have changed.'}
         </p>

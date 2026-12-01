@@ -76,9 +76,10 @@ export const reimbursementApi = {
     }),
   travelSupportingDocumentBlob: (documentId) =>
     api.get(`travel-requests/supporting-documents/${documentId}/file`, { responseType: 'blob' }),
-  // Emails the configured travel agent a one-time /book/{token} link; same call for a first send
-  // and a resend (a resend overwrites the previous link).
-  sendRequestToAgent: (id) => api.post(`travel-requests/${id}/send-to-agent`),
+  // Emails that travel agent (mode FLIGHT / TRAIN) a one-time /book/{token} link for their legs;
+  // same call for a first send and a resend (a resend replaces that agent's previous link).
+  sendRequestToAgent: (id, mode) => api.post(`travel-requests/${id}/send-to-agent`, null, { params: { mode } }),
+  // { configured, flight, train }: which agents have an email in Company Profile.
   travelAgentEmailConfigured: () => api.get('travel-requests/agent-email-configured'),
 
   invoices: (params) => api.get('invoices', { params }),

@@ -338,11 +338,23 @@ async def mark_all_read(user_id: int, db: AsyncSession) -> int:
     return len(rows)
 
 
+async def _shown(user_id: int, db: AsyncSession) -> list:
+    """The user's notifications that are shown right now: not advance ones while advances are
+    turned off (they come back when advances are turned on)."""
+    from app.models.claim_workflow import NotificationCategory
+    from app.services.advance_service import is_advances_enabled
+
+    conditions = [Notification.user_id == user_id]
+    if not await is_advances_enabled(db):
+        conditions.append(Notification.category != NotificationCategory.ADVANCE.value)
+    return conditions
+
+
 async def list_notifications(user_id: int, db: AsyncSession, limit: int = 20) -> list[Notification]:
     safe_limit = max(1, min(limit, 100))
     result = await db.execute(
         select(Notification)
-        .where(Notification.user_id == user_id)
+        .where(*await _shown(user_id, db))
         .order_by(Notification.created_at.desc(), Notification.sqlid.desc())
         .limit(safe_limit)
     )
@@ -351,6 +363,6 @@ async def list_notifications(user_id: int, db: AsyncSession, limit: int = 20) ->
 
 async def unread_count(user_id: int, db: AsyncSession) -> int:
     result = await db.execute(
-        select(func.count(Notification.sqlid)).where(Notification.user_id == user_id, Notification.is_read.is_(False))
+        select(func.count(Notification.sqlid)).where(*await _shown(user_id, db), Notification.is_read.is_(False))
     )
     return int(result.scalar_one() or 0)

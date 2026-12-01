@@ -52,7 +52,7 @@ async def _run_monitors():
     from app.services.finance_reporting_service import run_scheduled_reports
     from app.services.policy_engine import archive_replaced_policy_versions_job
     from app.services.self_booked_travel_service import remind_pending_ticket_uploads
-    from app.services.workflow_service import process_auto_approvals
+    from app.services.workflow_service import process_auto_approvals, release_travel_requests_from_admin_steps
     from app.workers.advance_monitor import monitor_advances
     from app.workers.sla_monitor import monitor_slas
 
@@ -71,6 +71,13 @@ async def _run_monitors():
                     await remind_pending_ticket_uploads(db)
             except Exception as e:
                 logger.error(f"Error in ticket upload reminders: {e}")
+            # Travel requests still waiting on an Admin step from before admins stopped approving
+            # trips move on (the first run, at startup, finds them; later ones find nothing).
+            try:
+                async with AsyncSessionLocal() as db:
+                    await release_travel_requests_from_admin_steps(db)
+            except Exception as e:
+                logger.exception(f"Error releasing travel requests from Admin steps: {e}")
             await asyncio.sleep(3600)  # Run every hour
 
     async def run_sla_monitor():

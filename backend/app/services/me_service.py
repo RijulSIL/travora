@@ -14,7 +14,7 @@ from app.models.employee import Employee
 from app.models.expense_category import CompanyProfile
 from app.models.policy import CityGroupTier, ExpenseLimit, ImpactLevel, PolicyVersion
 from app.schemas.me import ApproverScopeOut, CityTierLimitsOut, MeOut, MyPolicyLimitsOut, PolicyCapOut, TravellerIdOut
-from app.services.advance_service import get_outstanding_advance
+from app.services.advance_service import get_outstanding_advance, is_advances_enabled
 from app.services.claim_submission_rules import claim_windows, parse_auto_approve_threshold
 from app.services.onboarding_tour_service import available_tours, pending_tours
 from app.services.policy_engine import get_active_policy_version, get_expense_limits
@@ -260,7 +260,13 @@ async def build_me_profile(user_id: int, db: AsyncSession) -> MeOut:
     # permission_config_service.py). Already delegation-merged, same as approver_scope above.
     effective_matrix = await get_effective_permission_matrix(db)
     own_permissions = set(effective_matrix.get(user.role, set()))
-    permissions = sorted(own_permissions | await get_extra_permissions(user_id, db))
+    permissions = own_permissions | await get_extra_permissions(user_id, db)
+    # Advances turned off (Admin -> Company Profile): nobody gets the Advances page, whatever the
+    # Role Permissions say — the setting there is kept for when they're turned back on.
+    advances_enabled = await is_advances_enabled(db)
+    if not advances_enabled:
+        permissions.discard("process_advances")
+    permissions = sorted(permissions)
 
     return MeOut(
         user_id=user.id,
@@ -302,5 +308,6 @@ async def build_me_profile(user_id: int, db: AsyncSession) -> MeOut:
         org_auto_approve_ceiling=org_auto_approve_ceiling_str,
         approver_scope=approver_scope,
         permissions=permissions,
-        outstanding_advance=_fmt_inr(await get_outstanding_advance(user.id, db)),
+        advances_enabled=advances_enabled,
+        outstanding_advance=_fmt_inr(await get_outstanding_advance(user.id, db)) if advances_enabled else "0.00",
     )

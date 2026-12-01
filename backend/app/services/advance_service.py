@@ -1,10 +1,50 @@
 from decimal import Decimal
 
+from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timezone import now_ist
-from app.models.claim_workflow import AdvanceRequest, AdvanceRequestStatus
+from app.models.claim_workflow import AdvanceConfig, AdvanceRequest, AdvanceRequestStatus
+
+ADVANCES_OFF_DETAIL = "Advances are turned off (Admin → Company Profile)"
+
+
+async def is_advances_enabled(db: AsyncSession) -> bool:
+    """Whether advances are on (AdvanceConfig) — on until an admin turns them off."""
+    row = await db.get(AdvanceConfig, 1)
+    return True if row is None else bool(row.enabled)
+
+
+async def set_advances_enabled(enabled: bool, user_id: int | None, db: AsyncSession) -> bool:
+    """Turns advances on or off for everyone, audited. Commits."""
+    from app.services.audit_service import log_event
+
+    row = await db.get(AdvanceConfig, 1)
+    before = True if row is None else bool(row.enabled)
+    if row is None:
+        row = AdvanceConfig(id=1, enabled=enabled)
+        db.add(row)
+    row.enabled = enabled
+    row.updated_by_user_id = user_id
+    if before != enabled:
+        await log_event(
+            entity_type="advance_config",
+            entity_id="1",
+            action="advances_turned_on" if enabled else "advances_turned_off",
+            actor_id=user_id,
+            old={"enabled": before},
+            new={"enabled": enabled},
+            db=db,
+        )
+    await db.commit()
+    return enabled
+
+
+async def require_advances_enabled(db: AsyncSession) -> None:
+    """Refuses (404, as if there were no such page) anything about advances while they're off."""
+    if not await is_advances_enabled(db):
+        raise HTTPException(status_code=404, detail=ADVANCES_OFF_DETAIL)
 
 
 async def get_outstanding_advance(user_id: int, db: AsyncSession) -> Decimal:

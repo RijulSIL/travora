@@ -164,9 +164,10 @@ async def travel_entitlement(user_id: int, db: AsyncSession) -> dict:
     return travel_entitlement_from_level(level_code, impact)
 
 
-def entitlement_note_text(entitlement: dict) -> str:
+def entitlement_note_text(entitlement: dict, mode: str | None = None) -> str:
     """'Impact level L2; Eligible flight cabins: Economy, Premium Economy; Eligible train classes:
-    1A, 2A, 3A, CC.' — the Travel Requests page shows each part as a chip."""
+    1A, 2A, 3A, CC.' — the Travel Requests page shows each part as a chip. `mode` FLIGHT / TRAIN
+    keeps only that mode's line (what the flight or the train agent books)."""
     air = entitlement["air_eligibility"]
     if air == "NO":
         flights = "Not eligible"
@@ -174,11 +175,11 @@ def entitlement_note_text(entitlement: dict) -> str:
         flights = ", ".join(_FLIGHT_CLASS_LABEL.get(c, c) for c in entitlement["flight_classes"])
         if air == "CONDITIONAL":
             flights += " (with approval)"
-    parts = [
-        f"Impact level {entitlement['impact_level']}",
-        f"Eligible flight cabins: {flights}",
-        f"Eligible train classes: {', '.join(entitlement['train_classes'])}",
-    ]
+    parts = [f"Impact level {entitlement['impact_level']}"]
+    if mode in (None, TravelRequestMode.FLIGHT.value):
+        parts.append(f"Eligible flight cabins: {flights}")
+    if mode in (None, TravelRequestMode.TRAIN.value):
+        parts.append(f"Eligible train classes: {', '.join(entitlement['train_classes'])}")
     return "; ".join(parts) + "."
 
 
@@ -809,6 +810,21 @@ def clean_bus_types(types) -> list[str]:
     return [code for code in BUS_TYPES if code in wanted]
 
 
+# A traveller can pick up to this many flights for a flight leg, best first (since 01/12/2026).
+MAX_FLIGHT_CHOICES = 3
+
+
+def pick_options(pick: dict | None) -> list[dict]:
+    """A flight leg's picked flights, best first: `options` (up to MAX_FLIGHT_CHOICES), or the
+    single `option` of a request from before ranked choices."""
+    if not isinstance(pick, dict):
+        return []
+    options = [o for o in (pick.get("options") or []) if isinstance(o, dict)]
+    if not options and isinstance(pick.get("option"), dict):
+        options = [pick["option"]]
+    return options
+
+
 def _leg_mode(seq: int, *, trip_type: str, mode: str | None, legs: list | None) -> str:
     """The travel mode of ticketable leg `seq` (multi-city legs carry their own)."""
     mode_text = str(getattr(mode, "value", mode) or "").upper()
@@ -867,16 +883,31 @@ def validate_leg_picks(
             if len(note) < 5:
                 raise HTTPException(status_code=422, detail=f"Say what you'd like for {leg_name}")
             cleaned.append({"seq": seq, "choice": "own", "option": None, "note": note[:500], "time_windows": windows})
-        elif pick.get("choice") == "option" and isinstance(pick.get("option"), dict):
-            option = _clean(pick["option"])
-            if not option["name"] and not option["number"]:
-                raise HTTPException(status_code=422, detail=f"Choose a flight, train or bus for {leg_name}")
+        elif pick.get("choice") == "option" and pick_options(pick):
+            # Up to MAX_FLIGHT_CHOICES flights, best first; the same flight picked twice counts once.
+            raw_options = pick_options(pick)
+            if len(raw_options) > MAX_FLIGHT_CHOICES:
+                raise HTTPException(
+                    status_code=422, detail=f"Pick up to {MAX_FLIGHT_CHOICES} flights for {leg_name}"
+                )
+            options, seen = [], set()
+            for raw_option in raw_options:
+                option = _clean(raw_option)
+                if not option["name"] and not option["number"]:
+                    raise HTTPException(status_code=422, detail=f"Choose a flight, train or bus for {leg_name}")
+                key = (option["number"] or option["name"], option.get("depart_time"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                options.append(option)
             searched_at = str(pick.get("searched_at") or "")[:32] or None
             cleaned.append(
                 {
                     "seq": seq,
                     "choice": "option",
-                    "option": option,
+                    # The 1st choice, for anything that reads a single pick.
+                    "option": options[0],
+                    "options": options,
                     "note": None,
                     "searched_at": searched_at,
                     "time_windows": windows,
@@ -2445,10 +2476,13 @@ async def upload_ticket_for_request(
     payload: dict,
     leg_sequence: int = 1,
     db: AsyncSession,
+    booking_source: str | None = None,
 ) -> tuple[TravelRequest, TravelRequestTicket, TravelTrip]:
     """HRBP uploads a ticket PDF/image for one segment of the request (the whole trip for
     ONE_WAY, or one of the onward/return/multi-city legs). The request becomes PARTIALLY_BOOKED
-    once at least one segment is ticketed, and BOOKED once every segment has one."""
+    once at least one segment is ticketed, and BOOKED once every segment has one — then the
+    admins are emailed the tickets (admin_travel_email). `booking_source`: "agent" for the travel
+    agent's upload (upload_ticket_via_agent)."""
     req = (
         await db.execute(
             select(TravelRequest).options(selectinload(TravelRequest.legs), selectinload(TravelRequest.tickets)).where(TravelRequest.id == request_id)
@@ -2552,6 +2586,8 @@ async def upload_ticket_for_request(
     ticket_row.pnr_or_booking_ref = pnr.strip()[:128] if isinstance(pnr, str) and pnr.strip() else None
     ticket_row.ticket_amount = ticket_amount
     ticket_row.notes_for_employee = notes_emp if isinstance(notes_emp, str) else None
+    if booking_source:
+        ticket_row.external_booking_source = booking_source
     if replacing is not None:
         ticket_row.uploaded_at = now_ist()
     else:
@@ -2593,6 +2629,9 @@ async def upload_ticket_for_request(
     await db.refresh(trip)
     if fully_booked and not was_booked:
         await _notify_stakeholders_once_booked(req, db)
+        from app.services.admin_travel_email import email_admins_trip_booked
+
+        await email_admins_trip_booked(req.id, db)
     return req, ticket_row, trip
 
 
@@ -2778,26 +2817,53 @@ async def assert_can_download_ticket(
         raise HTTPException(status_code=403, detail="Not allowed to download this ticket")
 
 
-# --- Travel agent "Send to agent" booking link ------------------------------------------------
+# --- Travel agents: booking links -------------------------------------------------------------
 #
-# A single-use, unauthenticated link the Travel Desk emails to the company's one configured travel
-# agent (CompanyProfile.travel_agent_email) so they can upload tickets themselves, without a login
-# of their own. Every public endpoint (app/api/v1/public_travel_booking.py) resolves its travel
-# request SOLELY through resolve_agent_booking_request below — never by trusting a request id from
-# the client — and that's the single gate that also rejects a stale/superseded token or a request
-# that's no longer bookable, with the same generic "no longer valid" shape either way.
+# A trip the company books goes to the travel agents once it's approved — since 01/12/2026 one per
+# mode: the flight agent (CompanyProfile.flight_agent_email) gets the flight legs, the train agent
+# (train_agent_email) the train legs. Bus legs have no agent: anyone with the Travel Desk books them
+# there. Each agent gets a link of their own (TravelAgentLink) to upload their tickets without a
+# login. Every public endpoint (app/api/v1/public_travel_booking.py) resolves its request SOLELY
+# through resolve_agent_link below — never by trusting a request id from the client — and that's
+# the single gate that also rejects a stale/superseded token or a request that's no longer
+# bookable, with the same generic "no longer valid" shape either way.
 
 _AGENT_BOOKABLE_STATUSES = (TravelRequestStatus.APPROVED.value, TravelRequestStatus.PARTIALLY_BOOKED.value)
+AGENT_MODES = (TravelRequestMode.FLIGHT.value, TravelRequestMode.TRAIN.value)
+# A link sent before agents were split (migration c7f1d3b8e2a4): covers every leg of the trip.
+LEGACY_ALL_LEGS = "ALL"
+AGENT_NAMES = {"FLIGHT": "flight agent", "TRAIN": "train agent", LEGACY_ALL_LEGS: "travel agent"}
 
 
-async def is_travel_agent_email_configured(db: AsyncSession) -> bool:
-    """Whether Admin -> Company Profile has a travel agent email set — the Travel Desk uses this
-    (not the admin-only company-profile read, which view_travel_desk alone may not be allowed to
-    call) to decide whether "Send to agent" is enabled."""
+async def agent_emails(db: AsyncSession) -> dict[str, str]:
+    """{FLIGHT: address, TRAIN: address} from Admin -> Company Profile ("" when not set)."""
     from app.models.expense_category import CompanyProfile
 
     profile = (await db.execute(select(CompanyProfile))).scalar_one_or_none()
-    return bool(profile and (profile.travel_agent_email or "").strip())
+    return {
+        "FLIGHT": ((profile.flight_agent_email if profile else None) or "").strip(),
+        "TRAIN": ((profile.train_agent_email if profile else None) or "").strip(),
+    }
+
+
+async def agent_emails_configured(db: AsyncSession) -> dict[str, bool]:
+    """Which agents have an email set — the Travel Desk uses this (not the admin-only company-profile
+    read, which view_travel_desk alone may not be allowed to call) to offer "Send to flight agent" /
+    "Send to train agent"."""
+    return {mode: bool(address) for mode, address in (await agent_emails(db)).items()}
+
+
+def segment_mode(req: TravelRequest, segment: dict) -> str:
+    return str(segment.get("mode") or req.travel_mode or "").upper()
+
+
+def agent_segments(req: TravelRequest, mode: str) -> list[dict]:
+    """The legs `mode`'s agent books: the legs of that mode, or every leg for a link sent before
+    agents were split (ALL). Bus legs are no agent's — the Travel Desk books them."""
+    segments = _segments_for_request(req)
+    if mode == LEGACY_ALL_LEGS:
+        return segments
+    return [s for s in segments if segment_mode(req, s) == mode]
 
 
 def _leg_position(index: int, count: int) -> str:
@@ -2814,12 +2880,16 @@ _AGENT_PICK_OPTION_FIELDS = (
 
 
 def agent_leg_pick(req: TravelRequest, seq: int) -> dict | None:
-    """The traveller's choice for one leg (a searched option, their own description, or the kind
-    of bus) and when they want to leave, trimmed to what the travel agent needs to book it."""
+    """The traveller's choice for one leg (up to three ranked flights, their own description, or
+    the kind of bus) and when they want to leave, trimmed to what the travel agent needs to book
+    it. `option` is the 1st choice (what a single-choice reader shows); `options` all of them."""
     pick = next((p for p in (req.leg_picks or []) if isinstance(p, dict) and p.get("seq") == seq), None)
     if not pick:
         return None
-    option = pick.get("option") if isinstance(pick.get("option"), dict) else None
+    options = [
+        {k: option[k] for k in _AGENT_PICK_OPTION_FIELDS if option.get(k) is not None}
+        for option in pick_options(pick)
+    ]
     return {
         "seq": seq,
         "choice": pick.get("choice"),
@@ -2827,16 +2897,35 @@ def agent_leg_pick(req: TravelRequest, seq: int) -> dict | None:
         "time_windows": clean_time_windows(pick.get("time_windows")),
         "bus_types": clean_bus_types(pick.get("bus_types")),
         "searched_at": pick.get("searched_at"),
-        "option": {k: option[k] for k in _AGENT_PICK_OPTION_FIELDS if option.get(k) is not None} if option else None,
+        "option": options[0] if options else None,
+        "options": options,
     }
 
 
+def _agent_email_legs(req: TravelRequest, segments: list[dict]) -> list[dict]:
+    """Legs as the agent's (and the admins') email lists them."""
+    return [
+        {
+            "label": _leg_position(i, len(segments)),
+            "mode": seg["mode"] or req.travel_mode,
+            "from_city": seg["from_city"],
+            "to_city": seg["to_city"],
+            "travel_date": seg["travel_date"],
+            "pick": agent_leg_pick(req, seg["seq"]),
+        }
+        for i, seg in enumerate(segments)
+    ]
+
+
 async def send_travel_request_to_agent(
-    *, request_id: int, sent_by_user_id: int, db: AsyncSession
+    *, request_id: int, mode: str, sent_by_user_id: int, db: AsyncSession
 ) -> TravelRequest:
-    """The Travel Desk's "Resend to agent" (or "Send to agent" when the automatic send on approval
-    couldn't happen): issues a fresh link — see issue_agent_booking_link. Requires the request to
-    be APPROVED/PARTIALLY_BOOKED and a travel agent email to already be configured."""
+    """The Travel Desk's "Send to flight agent" / "Send to train agent" (or resend): issues that
+    agent a fresh link for their legs — see issue_agent_booking_links. The request has to be
+    APPROVED/PARTIALLY_BOOKED, have legs of that mode, and that agent's email has to be set."""
+    mode = str(mode or "").upper()
+    if mode not in AGENT_MODES:
+        raise HTTPException(status_code=422, detail="Choose the flight agent or the train agent")
     req = (
         await db.execute(
             select(TravelRequest).options(selectinload(TravelRequest.legs)).where(TravelRequest.id == request_id)
@@ -2846,14 +2935,17 @@ async def send_travel_request_to_agent(
         raise HTTPException(status_code=404, detail="Travel request not found")
     if getattr(req, "booked_by", None) == "SELF":
         raise HTTPException(
-            status_code=409, detail="The employee booked this trip themselves, so it doesn't go to the travel agent"
+            status_code=409, detail="The employee booked this trip themselves, so it doesn't go to a travel agent"
         )
     if req.status not in _AGENT_BOOKABLE_STATUSES:
         raise HTTPException(
-            status_code=409, detail="Only approved or partially booked requests can be sent to the travel agent"
+            status_code=409, detail="Only approved or partially booked requests can be sent to a travel agent"
         )
-    if not await issue_agent_booking_link(req, sent_by_user_id=sent_by_user_id, db=db):
-        raise HTTPException(status_code=422, detail="Set a travel agent email in Company Profile first")
+    if not agent_segments(req, mode):
+        raise HTTPException(status_code=422, detail=f"This trip has no {mode.lower()} legs for the {AGENT_NAMES[mode]}")
+    result = await issue_agent_booking_links(req, sent_by_user_id=sent_by_user_id, db=db, modes=[mode])
+    if mode not in result["sent"]:
+        raise HTTPException(status_code=422, detail=f"Set a {AGENT_NAMES[mode]} email in Company Profile first")
 
     await db.commit()
     # Re-read with everything the response is built from: after the commit the request's
@@ -2865,6 +2957,7 @@ async def send_travel_request_to_agent(
                 selectinload(TravelRequest.legs),
                 selectinload(TravelRequest.tickets),
                 selectinload(TravelRequest.supporting_documents),
+                selectinload(TravelRequest.agent_links),
             )
             .where(TravelRequest.id == req.id)
             .execution_options(populate_existing=True)
@@ -2872,76 +2965,108 @@ async def send_travel_request_to_agent(
     ).scalar_one()
 
 
-async def issue_agent_booking_link(req: TravelRequest, *, sent_by_user_id: int, db: AsyncSession) -> bool:
-    """Issues a fresh agent_token for `req` (overwriting any previous one — see the model's
-    docstring) and emails the configured travel agent a /book/{token} link. Doesn't commit.
-    Returns False, changing nothing, when no travel agent email is configured. Used both when a
-    request is fully approved (it goes to the agent automatically) and by the desk's resend.
-    `req.legs` must already be loaded."""
+async def issue_agent_booking_links(
+    req: TravelRequest, *, sent_by_user_id: int, db: AsyncSession, modes: list[str] | None = None
+) -> dict:
+    """Emails each travel agent a fresh link to book their legs of `req` — the flight agent the
+    flight legs, the train agent the train legs — or only `modes` (the Travel Desk's send/resend).
+    A resend replaces that agent's link, so their older emailed one stops working; a link sent
+    before agents were split (ALL) is replaced once either agent gets theirs. Doesn't commit.
+    `req.legs` must already be loaded.
+
+    Returns {"sent": [modes emailed], "no_email": [modes with legs but no agent email],
+    "agents": [{mode, email, legs}] as emailed (for the admins' email)}."""
     from app.models.expense_category import CompanyProfile
+    from app.models.travel_request import TravelAgentLink
+    from app.services.agent_booking_email import build_agent_booking_email
     from app.services.audit_service import log_event
     from app.services.notification_service import send_email_async
+    from app.services.travel_id_proof_service import id_type_label, meal_label
 
     profile = (await db.execute(select(CompanyProfile))).scalar_one_or_none()
-    agent_email = (profile.travel_agent_email or "").strip() if profile else ""
-    if not agent_email:
-        return False
-
-    had_token_before = req.agent_token is not None
-    token = secrets.token_urlsafe(32)
-    req.agent_token = token
-    req.agent_sent_at = now_ist()
-    req.agent_sent_by_user_id = sent_by_user_id
-    await db.flush()
-
-    from app.services.agent_booking_email import build_agent_booking_email
-
+    company_name = ((profile.company_name if profile else None) or "").strip() or "Your client"
+    emails = await agent_emails(db)
+    links = {
+        link.mode: link
+        for link in (
+            await db.execute(select(TravelAgentLink).where(TravelAgentLink.travel_request_id == req.id))
+        ).scalars().all()
+    }
     owner = await db.get(User, req.employee_user_id)
     employee_name = (owner.full_name or owner.email) if owner else "An employee"
     entitlement = await travel_entitlement(req.employee_user_id, db)
-    segments = _segments_for_request(req)
-    legs = [
-        {
-            "label": _leg_position(i, len(segments)),
-            "mode": seg["mode"] or req.travel_mode,
-            "from_city": seg["from_city"],
-            "to_city": seg["to_city"],
-            "travel_date": seg["travel_date"],
-            "pick": agent_leg_pick(req, seg["seq"]),
-        }
-        for i, seg in enumerate(segments)
+    result: dict = {"sent": [], "no_email": [], "agents": []}
+
+    for mode in AGENT_MODES:
+        if modes is not None and mode not in modes:
+            continue
+        segments = agent_segments(req, mode)
+        if not segments:
+            continue
+        address = emails[mode]
+        if not address:
+            result["no_email"].append(mode)
+            continue
+        link = links.get(mode)
+        resend = link is not None
+        token = secrets.token_urlsafe(32)
+        if link is None:
+            link = TravelAgentLink(travel_request_id=req.id, mode=mode)
+            db.add(link)
+        link.token = token
+        link.agent_email = address
+        link.sent_at = now_ist()
+        link.sent_by_user_id = sent_by_user_id
+        await db.flush()
+
+        legs = _agent_email_legs(req, segments)
+        subject, body, html = build_agent_booking_email(
+            company_name=company_name,
+            reference=f"TR-{req.id:04d}",
+            traveller=employee_name,
+            id_name=req.id_name,
+            id_type=id_type_label(req.id_type),
+            meal=meal_label(req.meal_preference),
+            has_passport=bool(req.passport_number),
+            trip_type=req.trip_type,
+            legs=legs,
+            eligibility=entitlement_note_text(entitlement, mode=mode),
+            notes=req.notes,
+            link=f"{settings.app_url}/book/{token}",
+            mode=mode,
+        )
+        try:
+            await send_email_async(to_email=address, subject=f"[Travora] {subject}", body_text=body, body_html=html)
+        except Exception as e:  # noqa: BLE001 — the link is already saved; a mail failure shouldn't undo it
+            logger.exception("Failed to email the %s for TR-%s: %s", AGENT_NAMES[mode], req.id, e)
+        await log_event(
+            entity_type="travel_request",
+            entity_id=str(req.id),
+            action="travel_request_sent_to_agent",
+            actor_id=sent_by_user_id,
+            old={"agent_link_sent_before": resend},
+            new={"agent_link_sent_before": True, "agent": mode, "agent_email": address},
+            db=db,
+        )
+        result["sent"].append(mode)
+        result["agents"].append({"mode": mode, "email": address, "legs": legs})
+
+    legacy = links.get(LEGACY_ALL_LEGS)
+    if result["sent"] and legacy is not None:
+        await db.delete(legacy)
+        await db.flush()
+    return result
+
+
+def desk_booking_legs(req: TravelRequest, *, no_email: list[str]) -> list[dict]:
+    """The legs the Travel Desk books after approval: bus legs (no agent), and the legs of an agent
+    whose email isn't set — as the admins' email lists them."""
+    segments = [
+        s
+        for s in _segments_for_request(req)
+        if segment_mode(req, s) not in AGENT_MODES or segment_mode(req, s) in no_email
     ]
-    from app.services.travel_id_proof_service import id_type_label, meal_label
-
-    subject, body, html = build_agent_booking_email(
-        company_name=(profile.company_name or "").strip() or "Your client",
-        reference=f"TR-{req.id:04d}",
-        traveller=employee_name,
-        id_name=req.id_name,
-        id_type=id_type_label(req.id_type),
-        meal=meal_label(req.meal_preference),
-        has_passport=bool(req.passport_number),
-        trip_type=req.trip_type,
-        legs=legs,
-        eligibility=entitlement_note_text(entitlement),
-        notes=req.notes,
-        link=f"{settings.app_url}/book/{token}",
-    )
-    try:
-        await send_email_async(to_email=agent_email, subject=f"[Travora] {subject}", body_text=body, body_html=html)
-    except Exception as e:  # noqa: BLE001 — the token is already saved; a mail failure shouldn't undo it
-        logger.exception("Failed to email travel agent for TR-%s: %s", req.id, e)
-
-    await log_event(
-        entity_type="travel_request",
-        entity_id=str(req.id),
-        action="travel_request_sent_to_agent",
-        actor_id=sent_by_user_id,
-        old={"agent_link_sent_before": had_token_before},
-        new={"agent_link_sent_before": True, "agent_email": agent_email},
-        db=db,
-    )
-    return True
+    return _agent_email_legs(req, segments)
 
 
 async def assert_can_view_id_proof(req: TravelRequest, viewer_user_id: int, viewer_role: Role, db: AsyncSession) -> None:
@@ -2992,40 +3117,61 @@ async def assert_can_view_id_proof(req: TravelRequest, viewer_user_id: int, view
     raise HTTPException(status_code=403, detail="You can't view this traveller's ID")
 
 
-async def resolve_agent_booking_request(token: str, db: AsyncSession) -> TravelRequest:
+async def resolve_agent_link(token: str, db: AsyncSession):
     """The single gate every public /book/{token} endpoint goes through: resolves a token to its
-    travel request, loaded with legs/tickets. Raises a plain, generic 404 — same shape whether the
-    token is unknown, was superseded by a resend (agent_token is overwritten, not appended, so a
-    stale token simply matches no row), or the request is no longer bookable (already fully
+    agent link and travel request (loaded with legs/tickets). Raises a plain, generic 404 — same
+    shape whether the token is unknown, was superseded by a resend (the link's token is replaced,
+    so a stale one simply matches no row), or the request is no longer bookable (already fully
     BOOKED, cancelled, or rejected) — so the response never reveals which case it is."""
-    row = None
+    from app.models.travel_request import TravelAgentLink
+
+    link = req = None
     if token and token.strip():
-        row = (
-            await db.execute(
-                select(TravelRequest)
-                .options(selectinload(TravelRequest.legs), selectinload(TravelRequest.tickets))
-                .where(TravelRequest.agent_token == token.strip())
-            )
+        link = (
+            await db.execute(select(TravelAgentLink).where(TravelAgentLink.token == token.strip()))
         ).scalar_one_or_none()
-    if row is None or row.status not in _AGENT_BOOKABLE_STATUSES:
+        if link is not None:
+            req = (
+                await db.execute(
+                    select(TravelRequest)
+                    .options(selectinload(TravelRequest.legs), selectinload(TravelRequest.tickets))
+                    .where(TravelRequest.id == link.travel_request_id)
+                )
+            ).scalar_one_or_none()
+    if link is None or req is None or req.status not in _AGENT_BOOKABLE_STATUSES:
         raise HTTPException(status_code=404, detail="This link is no longer valid")
-    return row
+    return req, link
+
+
+async def resolve_agent_booking_request(token: str, db: AsyncSession) -> TravelRequest:
+    """The travel request behind an agent's link (see resolve_agent_link)."""
+    req, _link = await resolve_agent_link(token, db)
+    return req
+
+
+def _assert_agents_leg(req: TravelRequest, link, leg_sequence: int) -> None:
+    """An agent only books the legs on their link (the flight agent the flight legs, ...)."""
+    if leg_sequence not in {s["seq"] for s in agent_segments(req, link.mode)}:
+        raise HTTPException(status_code=404, detail="That leg isn't on this booking link")
 
 
 async def agent_booking_summary(token: str, db: AsyncSession) -> dict:
-    """Exactly what the agent's public page may show: the route/dates/notes for each leg, which
-    legs are already ticketed, and the traveller's entitlement — nothing else (no employee id, no
-    other requests, no claims or pay data). Reuses travel_entitlement/entitlement_note_text, the
-    same policy-in-effect helpers the Travel Desk's own detail panel is built from."""
-    req = await resolve_agent_booking_request(token, db)
+    """Exactly what the agent's public page may show: the route/dates/notes for each of THEIR legs
+    (the flight agent sees only the flight legs, ...), which are already ticketed, and the
+    traveller's entitlement for that mode — nothing else (no employee id, no other requests, no
+    claims or pay data). Reuses travel_entitlement/entitlement_note_text, the same policy-in-effect
+    helpers the Travel Desk's own detail panel is built from."""
+    req, link = await resolve_agent_link(token, db)
     owner = await db.get(User, req.employee_user_id)
     employee_name = (owner.full_name or owner.email) if owner else "Traveller"
     entitlement = await travel_entitlement(req.employee_user_id, db)
-    segments = build_segments_out(req)
+    mine = {s["seq"] for s in agent_segments(req, link.mode)}
+    segments = [s for s in build_segments_out(req) if s["seq"] in mine]
     from app.services.travel_id_proof_service import id_type_label, meal_label
 
     return {
         "reference": f"TR-{req.id:04d}",
+        "agent_mode": link.mode,
         "employee_name": employee_name,
         # Tickets are issued in the name on the traveller's ID.
         "id_name": req.id_name,
@@ -3038,7 +3184,9 @@ async def agent_booking_summary(token: str, db: AsyncSession) -> dict:
         "trip_type": req.trip_type,
         "notes": req.notes,
         "impact_level": entitlement["impact_level"],
-        "entitlement_text": entitlement_note_text(entitlement),
+        "entitlement_text": entitlement_note_text(
+            entitlement, mode=None if link.mode == LEGACY_ALL_LEGS else link.mode
+        ),
         "segments": [
             {
                 "seq": s["seq"],
@@ -3057,9 +3205,10 @@ async def agent_booking_summary(token: str, db: AsyncSession) -> dict:
 
 async def read_ticket_via_agent(*, token: str, leg_sequence: int, file: UploadFile, db: AsyncSession) -> dict:
     """Same as read_ticket_for_leg, reached through the agent's token instead of an authenticated
-    request id — see resolve_agent_booking_request for why the request id is never taken from the
-    caller here."""
-    req = await resolve_agent_booking_request(token, db)
+    request id — see resolve_agent_link for why the request id is never taken from the caller
+    here. Only for a leg on the agent's link."""
+    req, link = await resolve_agent_link(token, db)
+    _assert_agents_leg(req, link, leg_sequence)
     return await read_ticket_for_leg(request_id=req.id, leg_sequence=leg_sequence, file=file, db=db)
 
 
@@ -3067,22 +3216,27 @@ async def upload_ticket_via_agent(
     *, token: str, file: UploadFile, payload: dict, leg_sequence: int, db: AsyncSession
 ) -> tuple[TravelRequest, TravelRequestTicket, TravelTrip]:
     """Same upload_ticket_for_request the Travel Desk itself uses, reached through the agent's
-    token. Attributed to the HRBP who sent the link (there's no account for the agent) and marked
-    external_booking_source="agent" so a desk-booked ticket can later be told apart from one the
-    agent booked. Notifies that HRBP afterwards, same pattern as other travel notifications."""
-    req = await resolve_agent_booking_request(token, db)
-    sender_id = req.agent_sent_by_user_id
+    token, for a leg on their link. Attributed to whoever sent the link (there's no account for the
+    agent) and marked external_booking_source="agent" so a desk-booked ticket can later be told
+    apart from one the agent booked. Notifies that person afterwards, same pattern as other travel
+    notifications."""
+    req, link = await resolve_agent_link(token, db)
+    _assert_agents_leg(req, link, leg_sequence)
+    sender_id = link.sent_by_user_id
     if sender_id is None:
-        # Shouldn't happen (agent_token is only ever set alongside agent_sent_by_user_id), but
-        # never attribute an agent upload to nobody.
+        # Only a link sent before agents were split can lack a sender; never attribute an agent
+        # upload to nobody.
         raise HTTPException(status_code=404, detail="This link is no longer valid")
 
     updated_req, ticket, trip = await upload_ticket_for_request(
-        request_id=req.id, uploader_user_id=sender_id, file=file, payload=payload, leg_sequence=leg_sequence, db=db
+        request_id=req.id,
+        uploader_user_id=sender_id,
+        file=file,
+        payload=payload,
+        leg_sequence=leg_sequence,
+        db=db,
+        booking_source="agent",
     )
-    ticket.external_booking_source = "agent"
-    await db.commit()
-    await db.refresh(ticket)
 
     try:
         from app.services.notification_service import create_notification
@@ -3092,14 +3246,14 @@ async def upload_ticket_via_agent(
         await create_notification(
             user_id=sender_id,
             title=f"Agent booked {leg_label} on TR-{updated_req.id:04d}",
-            body=f"The travel agent uploaded a ticket for {leg_label} on TR-{updated_req.id:04d}.",
+            body=f"The {AGENT_NAMES.get(link.mode, 'travel agent')} uploaded a ticket for {leg_label} on TR-{updated_req.id:04d}.",
             link="/travel-desk",
             category="CLAIM_UPDATE",
             db=db,
         )
         await db.commit()
     except Exception as e:  # noqa: BLE001 — a notification failure must never undo the upload
-        logger.exception("Failed to notify HRBP %s of agent booking on TR-%s: %s", sender_id, updated_req.id, e)
+        logger.exception("Failed to notify %s of agent booking on TR-%s: %s", sender_id, updated_req.id, e)
 
     return updated_req, ticket, trip
 

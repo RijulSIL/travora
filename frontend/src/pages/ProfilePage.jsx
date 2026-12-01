@@ -724,7 +724,9 @@ export default function ProfilePage() {
   left.push(<TravelDetailsCard key="travel" profile={profile} onSaved={setProfile} />);
   if (showOutOfOffice) left.push(<OutOfOfficeCard key="ooo" />);
   right.push(<PasswordCard key="pw" email={email} />);
-  right.push(<AdvanceCard key="adv" amount={profile?.outstanding_advance} />);
+  // Not shown at all while advances are turned off (Admin → Company Profile).
+  const showAdvance = profile?.advances_enabled !== false;
+  if (showAdvance) right.push(<AdvanceCard key="adv" amount={profile?.outstanding_advance} />);
   if (showAutoApprove) right.push(<AutoApproveCard key="auto" threshold={profile.auto_approve_threshold} ceiling={profile.org_auto_approve_ceiling} onSaved={setProfile} />);
   // Nothing for the left column (employees): password on the left, the rest on the right.
   if (!left.length) left.push(right.shift());
@@ -734,7 +736,8 @@ export default function ProfilePage() {
       <div>
         <h1 className="text-xl font-extrabold text-ink">My profile</h1>
         <p className="mt-0.5 text-[13px] text-slate-500">
-          Your details, travel details, password and advance{showOutOfOffice ? ', and who covers your approvals when you’re away' : ''}.
+          Your details, travel details, password{showAdvance ? ' and advance' : ''}
+          {showOutOfOffice ? ', and who covers your approvals when you’re away' : ''}.
         </p>
       </div>
 
