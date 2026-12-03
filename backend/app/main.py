@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import tempfile
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -47,6 +49,34 @@ async def validation_exception_handler(
 async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
     logger.exception("Unhandled API error", exc_info=exc)
     return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+
+
+# Held open for the life of the worker that runs the background jobs (see _claim_background_jobs).
+_background_jobs_lock = None
+
+
+def _claim_background_jobs() -> bool:
+    """Whether this process should run the background jobs.
+
+    Every uvicorn worker runs startup, so with --workers 2 each started its own copy of the jobs
+    and every reminder / report / release email went out twice. The workers share a lock file:
+    the first to start takes it and runs the jobs, the others only serve requests. The OS drops
+    the lock when that worker exits, so the worker uvicorn starts in its place takes over.
+    """
+    global _background_jobs_lock
+    try:
+        import fcntl
+    except ImportError:  # Windows (local dev): a single process, nothing to share the jobs with.
+        return True
+    path = Path(tempfile.gettempdir()) / f"travora-background-jobs-{settings.db_name}.lock"
+    handle = open(path, "w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return False
+    _background_jobs_lock = handle
+    return True
 
 
 async def _run_monitors():
@@ -132,8 +162,11 @@ async def on_startup() -> None:
     await ensure_admin_user()
     if not settings.login_otp_enabled:
         logger.warning("LOGIN_OTP_ENABLED is false: signing in skips the emailed OTP. For testing only.")
-    import asyncio
-    asyncio.create_task(_run_monitors())
+    if _claim_background_jobs():
+        logger.info("Background jobs run in this worker")
+        asyncio.create_task(_run_monitors())
+    else:
+        logger.info("Background jobs already run in another worker; this one only serves requests")
 
 
 @app.on_event("shutdown")
