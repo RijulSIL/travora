@@ -16,6 +16,7 @@ from fastapi import HTTPException, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import storage as file_storage
 from app.core.config import settings
 from app.core.timezone import now_ist
 from app.models.auth import Role, User
@@ -314,10 +315,9 @@ async def create_prior_approval(user_id: int, payload: dict, file: UploadFile, d
     if len(content) > _MAX_EVIDENCE_BYTES:
         raise HTTPException(status_code=413, detail="The approval file can be up to 10 MB")
 
-    folder = Path(settings.relocation_evidence_storage_dir) / str(user_id)
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{hashlib.sha256(content).hexdigest()}{suffix}"
-    path.write_bytes(content)
+    digest = hashlib.sha256(content).hexdigest()
+    path = Path(settings.relocation_evidence_storage_dir) / str(user_id) / f"{digest}{suffix}"
+    await file_storage.save(path, content, file.content_type or None)
 
     row = RelocationRequest(
         employee_user_id=user_id,
@@ -627,6 +627,9 @@ _EVIDENCE_VIEWER_ROLES = {
 }
 
 
+EVIDENCE_MISSING = "The evidence file is missing from storage"
+
+
 async def evidence_file_for(request_id: int, user_id: int, db: AsyncSession) -> RelocationRequest:
     """The employee themselves, and the roles that review relocations/claims, can open the evidence.
     (Claim reviewers outside these roles — e.g. the reporting manager — open it through the claim,
@@ -648,6 +651,6 @@ async def evidence_file_for(request_id: int, user_id: int, db: AsyncSession) -> 
                 break
         if not on_route:
             raise HTTPException(status_code=403, detail="You can't view this relocation's evidence")
-    if not Path(row.evidence_path).exists():
-        raise HTTPException(status_code=404, detail="The evidence file is missing from storage")
+    if not await file_storage.exists(row.evidence_path):
+        raise HTTPException(status_code=404, detail=EVIDENCE_MISSING)
     return row

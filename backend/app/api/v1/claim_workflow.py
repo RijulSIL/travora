@@ -1,11 +1,10 @@
-from pathlib import Path
-
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import storage as file_storage
 from app.core.database import get_db
 from app.core.rbac import get_current_claims, require_any_permission, require_permission
 from app.models.auth import User
@@ -56,6 +55,13 @@ async def get_claim_detail(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     claim = await assert_user_can_view_claim_workflow(claim_id, int(claims["sub"]), db)
+    return await claim_detail_payload(claim, db)
+
+
+async def claim_detail_payload(claim, db: AsyncSession) -> dict:
+    """A claim as its approvers see it: the claim with its expenses, linked invoices and trips, the
+    relocation summary behind a relocation claim, and the employee's name. Also what an admin
+    sees in Stuck items (admin/overrides.py). The caller checks who may see it."""
     _claim, expenses, invoice_ids, trip_ids = await get_claim_bundle(claim.id, claim.employee_user_id, db)
     bundle = claim_workflow_bundle_dict(_claim, expenses, invoice_ids, trip_ids)
 
@@ -106,13 +112,14 @@ async def claim_relocation_evidence(
     claim_id: int,
     claims: dict = Depends(get_current_claims),
     db: AsyncSession = Depends(get_db),
-) -> FileResponse:
+) -> Response:
     """The prior-approval evidence behind a relocation claim, for anyone who can view the claim."""
     claim = await assert_user_can_view_claim_workflow(claim_id, int(claims["sub"]), db)
     row = await db.get(RelocationRequest, claim.relocation_request_id) if claim.relocation_request_id else None
-    if row is None or not row.evidence_path or not Path(row.evidence_path).exists():
+    content = await file_storage.read(row.evidence_path) if row is not None else None
+    if content is None:
         raise HTTPException(status_code=404, detail="No approval evidence on this claim")
-    return FileResponse(row.evidence_path, media_type=row.evidence_content_type, filename=row.evidence_filename)
+    return file_storage.file_response(content, media_type=row.evidence_content_type, filename=row.evidence_filename)
 
 
 @router.get("/{claim_id}/approval-chain")

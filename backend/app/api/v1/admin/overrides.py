@@ -39,6 +39,73 @@ async def waiting_item(kind: str, item_id: int, db: AsyncSession = Depends(get_d
     return jsonable_encoder(waiting.out()) if waiting else None
 
 
+@router.get("/{kind}/{item_id}/details", dependencies=_READ)
+async def item_details(kind: str, item_id: int, db: AsyncSession = Depends(get_db)) -> dict:
+    """Everything about one item, as its approvers see it — so an admin overriding a step knows
+    what they're deciding. A travel request as in Pending approvals (the trip, the traveller's
+    picks and ID, notes, its exception), a claim as on its review page (amounts, expenses, trip,
+    exceptions), a relocation request as its approvers see it."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+
+    from app.models.auth import User
+    from app.models.reimbursement import ClaimDraft
+    from app.models.relocation import RelocationRequest
+    from app.models.travel_request import TravelRequest
+
+    kind = _kind(kind)
+    if kind == "travel":
+        from app.api.v1.travel_requests import _build_request_out
+        from app.schemas.travel_request import TravelExceptionSummaryOut
+        from app.services import travel_request_service as trs
+
+        req = (
+            await db.execute(
+                select(TravelRequest)
+                .options(selectinload(TravelRequest.legs), selectinload(TravelRequest.tickets))
+                .where(TravelRequest.id == item_id)
+            )
+        ).scalar_one_or_none()
+        if req is None:
+            raise HTTPException(status_code=404, detail="Travel request not found")
+        out = _build_request_out(req)
+        exception = (await trs.get_latest_exceptions_for_requests([req.id], db)).get(req.id)
+        if exception:
+            out.exception = TravelExceptionSummaryOut(**exception)
+        owner = await db.get(User, req.employee_user_id)
+        entitlement = await trs.travel_entitlement(req.employee_user_id, db)
+        return jsonable_encoder(
+            {
+                "kind": kind,
+                "request": out,
+                "employee_name": (owner.full_name or owner.email) if owner else None,
+                "entitlement_text": trs.entitlement_note_text(entitlement),
+            }
+        )
+    if kind == "claim":
+        from app.api.v1.claim_workflow import claim_detail_payload
+        from app.services.workflow_service import get_approval_chain
+
+        claim = await db.get(ClaimDraft, item_id)
+        if claim is None:
+            raise HTTPException(status_code=404, detail="Claim not found")
+        chain = await get_approval_chain(claim, db)
+        return jsonable_encoder(
+            {
+                "kind": kind,
+                "claim": await claim_detail_payload(claim, db),
+                "exceptions": chain.get("exceptions") or [],
+                "awaiting_exceptions": bool(chain.get("awaiting_exceptions")),
+            }
+        )
+    from app.services.relocation_service import relocation_summary
+
+    row = await db.get(RelocationRequest, item_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Relocation request not found")
+    return jsonable_encoder({"kind": kind, "row": await relocation_summary(row, db)})
+
+
 @router.post("/{kind}/{item_id}", dependencies=_ACT)
 async def override_item(
     kind: str,

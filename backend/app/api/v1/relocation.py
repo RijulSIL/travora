@@ -1,9 +1,10 @@
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import storage as file_storage
 from app.core.database import get_db
 from app.core.rbac import get_current_claims, require_permission
 from app.services import relocation_service as svc
@@ -108,6 +109,9 @@ async def evidence(
     request_id: int,
     claims: dict = Depends(get_current_claims),
     db: AsyncSession = Depends(get_db),
-) -> FileResponse:
+) -> Response:
     row = await svc.evidence_file_for(request_id, int(claims["sub"]), db)
-    return FileResponse(row.evidence_path, media_type=row.evidence_content_type, filename=row.evidence_filename)
+    content = await file_storage.read(row.evidence_path)
+    if content is None:
+        raise HTTPException(status_code=404, detail=svc.EVIDENCE_MISSING)
+    return file_storage.file_response(content, media_type=row.evidence_content_type, filename=row.evidence_filename)

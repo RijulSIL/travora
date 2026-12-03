@@ -130,6 +130,73 @@ export function travelRouteItems(request, chain, { employeeName, decided, now })
 }
 
 /**
+ * A travel request in full, as its approvers see it: the journey (each leg on a multi-city trip),
+ * dates and trip type, project and purpose, the traveller's ID, any tickets, their picks for each
+ * leg and their notes. Pending approvals → Travel requests, and Admin → Stuck items.
+ * `entitlementText`: what their policy level allows ("Impact level L4B; Eligible flight cabins: …").
+ */
+export function TravelTripDetails({ request, employeeName, entitlementText = null }) {
+  const name = firstName(employeeName);
+  const isMultiCity = request.trip_type === 'MULTI_CITY' && request.legs?.length > 0;
+  const firstDate = isMultiCity ? request.legs[0].travel_date : request.travel_date;
+  const ModeIcon = MODE_ICONS[request.travel_mode] || Plane;
+  return (
+    <>
+      {isMultiCity ? (
+        <div className="space-y-1.5">
+          {request.legs.map((leg, i) => {
+            const LegIcon = MODE_ICONS[leg.travel_mode || request.travel_mode] || Plane;
+            return (
+              <div key={i} className="flex items-center gap-2.5 rounded-[10px] bg-slate-50 px-3 py-2">
+                <LegIcon size={15} className="shrink-0 text-brand" />
+                <span className="min-w-0 flex-1 text-[13px] font-bold text-ink">
+                  {leg.from_city} <span className="font-medium text-slate-400">→</span> {leg.to_city}
+                </span>
+                <span className="shrink-0 text-[11.5px] text-slate-500">{leg.travel_date ? formatDate(leg.travel_date) : ''}</span>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <Journey from={request.from_city} to={request.to_city} icon={ModeIcon} />
+      )}
+      <FactGrid
+        facts={[
+          { label: 'Travel date', value: firstDate ? formatDate(firstDate) : null, hint: daysFromToday(firstDate) },
+          { label: 'Return date', value: request.return_date ? formatDate(request.return_date) : null },
+          { label: 'Trip type', value: request.trip_type ? titleCase(request.trip_type) : null },
+          { label: 'Mode', value: isMultiCity ? null : request.travel_mode ? titleCase(request.travel_mode) : null },
+          { label: 'Travel type', value: request.travel_type === 'PROJECT' ? 'Project' : 'Non-project' },
+          { label: 'Project code', value: request.project_code },
+          { label: 'Purpose', value: request.purpose },
+        ]}
+      />
+      <TravellerId request={request} />
+      <RequestTickets request={request} name={name} />
+      <TravelPicksSummary request={request} name={name} />
+      <Quote title={`Notes from ${name}`} text={request.notes} />
+      {entitlementText ? (
+        <div>
+          <p className={EYEBROW}>Eligible for</p>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {entitlementText
+              .replace(/\.$/, '')
+              .split(';')
+              .map((part) => part.trim().replace('Eligible flight cabins:', 'Flights:').replace('Eligible train classes:', 'Trains:'))
+              .filter(Boolean)
+              .map((part) => (
+                <span key={part} className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
+                  {part}
+                </span>
+              ))}
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/**
  * Pending Approvals → Travel Requests: the opened row. The trip, the approval route, and this
  * approver's decision — same layout as the relocation and exception views.
  */
@@ -165,10 +232,6 @@ export default function TravelApprovalPanel({
     };
   }, [request.id, decided]);
 
-  const isMultiCity = request.trip_type === 'MULTI_CITY' && request.legs?.length > 0;
-  const firstDate = isMultiCity ? request.legs[0].travel_date : request.travel_date;
-  const ModeIcon = MODE_ICONS[request.travel_mode] || Plane;
-
   const stages = chain?.stages || [];
   const current = stages.find((s) => s.status === 'PENDING');
   const next = stages.find((s) => current && s.stage_number > current.stage_number && s.status === 'NOT_STARTED');
@@ -176,39 +239,7 @@ export default function TravelApprovalPanel({
   return (
     <ApprovalDetailGrid>
       <DetailColumn first title="The trip" label="Trip details">
-        {isMultiCity ? (
-          <div className="space-y-1.5">
-            {request.legs.map((leg, i) => {
-              const LegIcon = MODE_ICONS[leg.travel_mode || request.travel_mode] || Plane;
-              return (
-                <div key={i} className="flex items-center gap-2.5 rounded-[10px] bg-slate-50 px-3 py-2">
-                  <LegIcon size={15} className="shrink-0 text-brand" />
-                  <span className="min-w-0 flex-1 text-[13px] font-bold text-ink">
-                    {leg.from_city} <span className="font-medium text-slate-400">→</span> {leg.to_city}
-                  </span>
-                  <span className="shrink-0 text-[11.5px] text-slate-500">{leg.travel_date ? formatDate(leg.travel_date) : ''}</span>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <Journey from={request.from_city} to={request.to_city} icon={ModeIcon} />
-        )}
-        <FactGrid
-          facts={[
-            { label: 'Travel date', value: firstDate ? formatDate(firstDate) : null, hint: daysFromToday(firstDate) },
-            { label: 'Return date', value: request.return_date ? formatDate(request.return_date) : null },
-            { label: 'Trip type', value: request.trip_type ? titleCase(request.trip_type) : null },
-            { label: 'Mode', value: isMultiCity ? null : request.travel_mode ? titleCase(request.travel_mode) : null },
-            { label: 'Travel type', value: request.travel_type === 'PROJECT' ? 'Project' : 'Non-project' },
-            { label: 'Project code', value: request.project_code },
-            { label: 'Purpose', value: request.purpose },
-          ]}
-        />
-        <TravellerId request={request} />
-        <RequestTickets request={request} name={name} />
-        <TravelPicksSummary request={request} name={name} />
-        <Quote title={`Notes from ${name}`} text={request.notes} />
+        <TravelTripDetails request={request} employeeName={employeeName} />
       </DetailColumn>
 
       <DetailColumn title="Approval route">

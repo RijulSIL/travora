@@ -213,6 +213,81 @@ class TravelAgentLink(Base):
     sent_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
 
 
+class TravelAdminLink(Base):
+    """One admin's private link to talk to the travel agents about one trip (see
+    agent_conversation_service) — no sign-in, like the agent's own link. It only works while that
+    user is an active admin; it never changes, so every email about the trip carries the same one."""
+
+    __tablename__ = "travel_admin_links"
+    __table_args__ = (UniqueConstraint("travel_request_id", "user_id", name="uq_travel_admin_links_request_user"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    travel_request_id: Mapped[int] = mapped_column(ForeignKey("travel_requests.id"), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    token: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
+class TravelAgentMessage(Base):
+    """One message in the conversation between the admins and one travel agent about one trip.
+    `mode` is whose conversation it is (FLIGHT / TRAIN agent, or ALL for a link sent before agents
+    were split). kind MESSAGE: text and/or files. OPTIONS: the agent offering tickets for one of
+    their legs (`options`, `leg_sequence`). CHOICE: an admin picking one of them (`reply_to_id`,
+    `option_index`)."""
+
+    __tablename__ = "travel_agent_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    travel_request_id: Mapped[int] = mapped_column(ForeignKey("travel_requests.id"), nullable=False, index=True)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    sender: Mapped[str] = mapped_column(String(16), nullable=False)  # AGENT / ADMIN
+    sender_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))  # the admin
+    sender_email: Mapped[str | None] = mapped_column(String(255))  # the agent's address when sent
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="MESSAGE")
+    body: Mapped[str | None] = mapped_column(Text)
+    leg_sequence: Mapped[int | None] = mapped_column(Integer)
+    options: Mapped[list | None] = mapped_column(JSON)
+    reply_to_id: Mapped[int | None] = mapped_column(ForeignKey("travel_agent_messages.id"))
+    option_index: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
+class TravelAgentMessageFile(Base):
+    """A file sent with a TravelAgentMessage (a fare screenshot, a quote PDF, ...)."""
+
+    __tablename__ = "travel_agent_message_files"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    message_id: Mapped[int] = mapped_column(ForeignKey("travel_agent_messages.id"), nullable=False, index=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    storage_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
+class TravelTravellerShare(Base):
+    """An agent's message (text, files or ticket options) an admin sent on to the traveller — the
+    trip's employee, who sees it in Travora — with the admin's optional note, and the traveller's
+    one reply (text and/or the option they'd prefer). The reply is seen only by the admins; when
+    an admin passes it on to the agent, `forwarded_message_id` is the message it went as. The
+    agent never sees this row (see agent_conversation_service)."""
+
+    __tablename__ = "travel_traveller_shares"
+    __table_args__ = (UniqueConstraint("message_id", name="uq_travel_traveller_shares_message"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    travel_request_id: Mapped[int] = mapped_column(ForeignKey("travel_requests.id"), nullable=False, index=True)
+    message_id: Mapped[int] = mapped_column(ForeignKey("travel_agent_messages.id"), nullable=False)
+    shared_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    reply_body: Mapped[str | None] = mapped_column(Text)
+    reply_option_index: Mapped[int | None] = mapped_column(Integer)
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime)
+    forwarded_message_id: Mapped[int | None] = mapped_column(ForeignKey("travel_agent_messages.id"))
+
+
 class TravelRequestLeg(Base):
     __tablename__ = "travel_request_legs"
 

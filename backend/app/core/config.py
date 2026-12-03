@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     encryption_key: str | None = None
     cors_origins: str | list[str] = "http://localhost:3000"
 
+    # Uploaded files are kept on this server's disk, in the *_storage_dir folders below. Keeping them
+    # in S3 is switched off for now (2026-12-03, app/core/storage.S3_ENABLED): STORAGE_BACKEND and
+    # the s3_* settings are read but do nothing, and can't stop the app from starting.
+    storage_backend: str = "local"
     s3_bucket: str | None = None
     s3_region: str | None = None
     s3_access_key_id: str | None = None
@@ -42,6 +46,7 @@ class Settings(BaseSettings):
     travel_ticket_storage_dir: str = "storage/travel_tickets"
     relocation_evidence_storage_dir: str = "storage/relocation_evidence"
     travel_id_proof_storage_dir: str = "storage/travel_id_proofs"
+    boarding_pass_storage_dir: str = "storage/boarding_passes"
     # Claim auto-approve (the Approval Matrix's "Auto-approve up to" amount and each manager's own
     # amount on My profile) is hidden for now (2026-11-19): while off, no claim is auto-approved and
     # the settings aren't shown. Their saved values are kept, so turning this on brings it back.

@@ -50,6 +50,7 @@ async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSON
 async def _run_monitors():
     from app.core.database import AsyncSessionLocal
     from app.services.finance_reporting_service import run_scheduled_reports
+    from app.services.no_manager_release import release_steps_without_manager
     from app.services.policy_engine import archive_replaced_policy_versions_job
     from app.services.self_booked_travel_service import remind_pending_ticket_uploads
     from app.services.workflow_service import process_auto_approvals, release_travel_requests_from_admin_steps
@@ -78,6 +79,13 @@ async def _run_monitors():
                     await release_travel_requests_from_admin_steps(db)
             except Exception as e:
                 logger.exception(f"Error releasing travel requests from Admin steps: {e}")
+            # Requests waiting on a Manager step for someone with no manager move on: to the next
+            # step, or to HRBP when it's the last (no_manager_release).
+            try:
+                async with AsyncSessionLocal() as db:
+                    await release_steps_without_manager(db)
+            except Exception as e:
+                logger.exception(f"Error moving Manager steps of people with no manager: {e}")
             await asyncio.sleep(3600)  # Run every hour
 
     async def run_sla_monitor():

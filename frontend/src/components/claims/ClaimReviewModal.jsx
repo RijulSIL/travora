@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertTriangle,
   ChevronDown,
   CreditCard,
   FileText,
   History as HistoryIcon,
   Plane,
   ReceiptIndianRupee,
-  ShieldCheck,
   Undo2,
   Wallet,
   X,
@@ -16,9 +14,8 @@ import {
 
 import ClaimStatusBadge from '../ui/ClaimStatusBadge';
 import ReimbursementCategoryBadge from '../ui/ReimbursementCategoryBadge';
-import ClaimExceptionList from './ClaimExceptionList';
+import ClaimSummaryDetails from './ClaimSummaryDetails';
 import ClaimTimeline from './ClaimTimeline';
-import { RelocationClaimPanel } from './ClaimRelocationSteps';
 import { claimRouteItems } from './claimRoute';
 import InvoicePreviewDrawer from '../ui/InvoicePreviewDrawer';
 import Skeleton from '../ui/Skeleton';
@@ -41,11 +38,6 @@ import { hasAnyPermission, hasPermission } from '../../services/permissions';
 import { reimbursementApi } from '../../services/reimbursementApi';
 import { useAuthStore } from '../../store/authStore';
 
-const POLICY_STYLES = {
-  OK: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
-  SOFT_FLAG: 'bg-amber-50 text-amber-700 ring-amber-600/20',
-  HARD_BLOCK: 'bg-red-50 text-red-700 ring-red-600/20',
-};
 
 const money = (v) =>
   Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -63,14 +55,6 @@ const TABS = [
   { key: 'history', label: 'History', icon: HistoryIcon },
 ];
 
-function PolicyPill({ status }) {
-  const style = POLICY_STYLES[status] || POLICY_STYLES.OK;
-  return (
-    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ring-inset ${style}`}>
-      {status === 'HARD_BLOCK' ? 'Hard Block' : status === 'SOFT_FLAG' ? 'Soft Flag' : 'OK'}
-    </span>
-  );
-}
 
 /**
  * Renders the claim-approval workspace as a modal overlay rather than a standalone route,
@@ -339,100 +323,12 @@ export default function ClaimReviewModal({ claimId, onClose }) {
               </div>
 
               {activeTab === 'summary' ? (
-                <div className="space-y-4">
-                  {(() => {
-                    const gst = claim.compliance_report?.gst_summary || {};
-                    const baseAmount = Number(gst.taxable_value ?? gst.total_taxable_value ?? 0);
-                    const totalTax =
-                      Number(gst.cgst || 0) + Number(gst.sgst || 0) + Number(gst.igst || 0) + Number(gst.other_tax || 0);
-                    const totalPayable = baseAmount + totalTax;
-                    return (
-                      <>
-                        <div className="grid gap-3 sm:grid-cols-2">
-                          <div className="flex items-start justify-between rounded-xl border border-line bg-slate-50/60 p-3.5">
-                            <div>
-                              <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">Total Base Amount</p>
-                              <p className="mt-1 font-mono text-lg font-bold text-ink">
-                                ₹{baseAmount.toLocaleString('en-IN')}
-                              </p>
-                            </div>
-                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-200/70 text-slate-500">
-                              <ReceiptIndianRupee size={15} />
-                            </div>
-                          </div>
-                          <div className="flex items-start justify-between rounded-xl border border-line bg-slate-50/60 p-3.5">
-                            <div>
-                              <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">Total Tax</p>
-                              <p className="mt-1 font-mono text-lg font-bold text-ink">
-                                ₹{totalTax.toLocaleString('en-IN')}
-                              </p>
-                            </div>
-                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-200/70 text-slate-500">
-                              <ReceiptIndianRupee size={15} />
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex items-start justify-between rounded-xl border border-brand/20 bg-brand/5 p-3.5">
-                          <div>
-                            <p className="text-[11px] font-bold uppercase tracking-wide text-brand/70">Total Payable</p>
-                            <p className="mt-1 font-mono text-lg font-bold text-brand">
-                              ₹{totalPayable.toLocaleString('en-IN')}
-                            </p>
-                          </div>
-                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand/15 text-brand">
-                            <Wallet size={15} />
-                          </div>
-                        </div>
-                      </>
-                    );
-                  })()}
-
-                  <div className="overflow-hidden rounded-xl border border-line">
-                    <div className="border-b border-line bg-slate-50/60 px-3.5 py-2.5">
-                      <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">Expense Breakdown</h3>
-                    </div>
-                    <div className="divide-y divide-line bg-white">
-                      {(claim.expenses || []).map((expense) => (
-                        <div key={expense.id} className="flex items-center justify-between px-3.5 py-2.5">
-                          <span className="text-sm font-medium text-slate-700">{expense.category_name}</span>
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-sm text-ink">₹{Number(expense.amount || 0).toLocaleString('en-IN')}</span>
-                            <PolicyPill status={expense.policy_status} />
-                          </div>
-                        </div>
-                      ))}
-                      {!(claim.expenses || []).length ? (
-                        <p className="px-3.5 py-3 text-sm text-slate-500">No expense lines on this claim.</p>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  {claim.relocation ? (
-                    <RelocationClaimPanel relocation={claim.relocation} onPreviewEvidence={previewRelocationEvidence} />
-                  ) : null}
-
-                  {claimExceptions.items.length ? (
-                    <div className="overflow-hidden rounded-xl border border-amber-200">
-                      <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-3.5 py-2.5">
-                        <AlertTriangle size={14} className="shrink-0 text-amber-600" />
-                        <h3 className="text-xs font-bold uppercase tracking-wide text-amber-800">
-                          Policy exceptions ({claimExceptions.items.length})
-                        </h3>
-                      </div>
-                      {claimExceptions.awaiting ? (
-                        <p className="border-b border-amber-100 bg-amber-50/40 px-3.5 py-2 text-[11px] font-medium text-amber-800">
-                          This claim goes to Finance once the last exception approver accepts every exception below.
-                        </p>
-                      ) : null}
-                      <ClaimExceptionList exceptions={claimExceptions.items} />
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-700">
-                      <ShieldCheck size={14} className="shrink-0" />
-                      <span>No policy exceptions on this claim</span>
-                    </div>
-                  )}
-                </div>
+                <ClaimSummaryDetails
+                  claim={claim}
+                  exceptions={claimExceptions.items}
+                  awaitingExceptions={claimExceptions.awaiting}
+                  onPreviewEvidence={previewRelocationEvidence}
+                />
               ) : null}
 
               {activeTab === 'invoices' ? (

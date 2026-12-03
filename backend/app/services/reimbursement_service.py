@@ -16,6 +16,7 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import storage as file_storage
 from app.core.config import settings
 from app.core.policy_defaults import CATEGORY_DAY_VISIT, CONVEYANCE_MODES
 from app.core.timezone import now_ist
@@ -81,20 +82,15 @@ logger = logging.getLogger(__name__)
 
 MAX_INVOICE_SIZE_BYTES = 10 * 1024 * 1024
 MAX_INVOICES_PER_CLAIM = 30
-SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".heic", ".pdf"}
-SUPPORTED_CONTENT_TYPES = {
-    "image/jpeg",
-    "image/png",
-    "image/heic",
-    "application/pdf",
-}
 
 # Not every valid invoice carries a GSTIN (unregistered vendors, cash memos, foreign
 # expenses) — must match frontend's InvoiceReview.jsx OPTIONAL_FIELD_KEYS exactly, or
 # review can look complete in the UI while the backend still refuses to mark it REVIEWED.
 # Never block review. expense_category only labels the line items at extraction (claims are built
 # from line items), and review shows it as optional — so it mustn't hold the invoice back either.
-OPTIONAL_INVOICE_FIELD_KEYS = {"supplier_gstin", "company_gstin", "expense_category", "nights"}
+# Nor does a missing invoice number (since 02/12/2026): cash memos, kaccha bills, toll and parking
+# slips often have none.
+OPTIONAL_INVOICE_FIELD_KEYS = {"invoice_number", "supplier_gstin", "company_gstin", "expense_category", "nights"}
 GSTIN_PATTERN = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 
 # A claim in any of these states moves its invoices to the Archived Invoices view
@@ -157,24 +153,35 @@ def user_may_attach_trip_to_claim(trip: TravelTrip, user: User) -> bool:
     return False
 
 
-def _decimal_from_hash(file_hash: str, minimum: int = 250, span: int = 9000) -> Decimal:
-    amount = minimum + (int(file_hash[:8], 16) % span)
-    return Decimal(amount).quantize(Decimal("0.01"))
+# What a bill really is (travel_booking_service._file_kind) -> the extension and type it's kept as.
+_BILL_KINDS = {
+    "pdf": (".pdf", "application/pdf"),
+    "jpeg": (".jpg", "image/jpeg"),
+    "png": (".png", "image/png"),
+    "heic": (".heic", "image/heic"),
+}
 
 
-def _validate_upload(filename: str, content_type: str, content: bytes) -> None:
-    suffix = Path(filename).suffix.lower()
-    if suffix not in SUPPORTED_EXTENSIONS or content_type not in SUPPORTED_CONTENT_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail="Supported invoice formats are JPEG, PNG, HEIC and PDF",
-        )
+def _validate_upload(filename: str, content_type: str, content: bytes) -> tuple[str, str]:
+    """A bill's (extension, content type), from what the file really is — a PDF, JPEG, PNG or HEIC
+    up to 10 MB. Its bytes decide, never the name or the type the browser reports: browsers
+    report these inconsistently ("image/jpg", "image/pjpeg", or nothing for a HEIC photo on
+    Windows) and phones send photos without an extension, so neither may turn a real bill away."""
+    from app.services.travel_booking_service import _file_kind
+
     if not content:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The file is empty"
         )
     if len(content) > MAX_INVOICE_SIZE_BYTES:
-        raise HTTPException(status_code=413, detail="Invoice file exceeds 10 MB")
+        raise HTTPException(status_code=413, detail="The file is over 10 MB — make it smaller and upload it again")
+    kind = _file_kind(content)
+    if kind is None:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="This isn't a PDF, JPG, PNG or HEIC file — upload the bill as one of those",
+        )
+    return _BILL_KINDS[kind]
 
 
 def _ensure_invoice_owner(invoice: Invoice | None, user_id: int) -> Invoice:
@@ -353,7 +360,7 @@ async def store_invoice_upload(
     db: AsyncSession,
     reimbursement_category: ReimbursementCategory = ReimbursementCategory.TRAVEL,
 ) -> Invoice:
-    _validate_upload(filename, content_type, content)
+    safe_suffix, content_type = _validate_upload(filename, content_type, content)
     file_hash = hashlib.sha256(content).hexdigest()
     existing = (
         await db.execute(
@@ -366,11 +373,8 @@ async def store_invoice_upload(
     if existing:
         return await _reclaim_existing_invoice_upload(existing, db, reimbursement_category=reimbursement_category)
 
-    storage_root = Path(settings.invoice_storage_dir) / str(user_id)
-    storage_root.mkdir(parents=True, exist_ok=True)
-    safe_suffix = Path(filename).suffix.lower()
-    storage_path = storage_root / f"{file_hash}{safe_suffix}"
-    storage_path.write_bytes(content)
+    storage_path = Path(settings.invoice_storage_dir) / str(user_id) / f"{file_hash}{safe_suffix}"
+    await file_storage.save(storage_path, content, content_type)
     
     # Compute perceptual hash if it is an image
     im_hash_str = None
@@ -898,10 +902,9 @@ async def _persist_parsed_extraction(invoice: Invoice, parsed: dict, db: AsyncSe
 
 async def run_invoice_extraction(invoice: Invoice, db: AsyncSession) -> None:
     invoice.extraction_error = None
-    path = Path(invoice.storage_path)
-    if settings.gemini_api_key and path.is_file():
+    file_bytes = await file_storage.read(invoice.storage_path) if settings.gemini_api_key else None
+    if file_bytes is not None:
         try:
-            file_bytes = path.read_bytes()
             parsed = await asyncio.to_thread(
                 extract_invoice_with_gemini_sync,
                 file_bytes,
@@ -913,67 +916,56 @@ async def run_invoice_extraction(invoice: Invoice, db: AsyncSession) -> None:
             await _persist_parsed_extraction(invoice, parsed, db)
             return
         except Exception as e:
-            logger.warning("Invoice extraction: Gemini failed, using deterministic fallback: %s", e)
-            invoice.extraction_error = str(e)[:2000]
+            # The reason stays in the log; the employee is told plainly what to do.
+            logger.warning("Invoice extraction: Gemini failed, leaving the fields to type in: %s", e)
+            invoice.extraction_error = UNREAD_BILL_NOTE
             await db.execute(delete(InvoiceField).where(InvoiceField.invoice_id == invoice.id))
             await db.execute(
                 delete(InvoiceLineItem).where(InvoiceLineItem.invoice_id == invoice.id)
             )
-    if not path.is_file():
+    present = file_bytes is not None or (
+        not settings.gemini_api_key and await file_storage.exists(invoice.storage_path)
+    )
+    if not present:
         invoice.extraction_error = (
             f"{invoice.extraction_error}; stored file missing"
             if invoice.extraction_error
             else "Stored invoice file missing"
         )
-    elif not settings.gemini_api_key and not invoice.extraction_error:
-        invoice.extraction_error = (
-            "Demo extraction: fields use sample GSTINs and amounts derived from the file hash. "
-            "Set GEMINI_API_KEY for AI extraction from the uploaded document."
-        )
-    await run_mock_extraction(invoice, db)
+    elif not invoice.extraction_error:  # no Gemini key set up
+        invoice.extraction_error = UNREAD_BILL_NOTE
+    await run_unread_extraction(invoice, db)
 
 
-async def run_mock_extraction(invoice: Invoice, db: AsyncSession) -> None:
-    stem = Path(invoice.original_filename).stem.replace("_", " ").replace("-", " ").title()
+# What the review page says about a bill that couldn't be read automatically.
+UNREAD_BILL_NOTE = "This bill couldn't be read automatically — type each value in from the bill."
+# The fields of a bill that couldn't be read: left blank (confidence 0, so review won't pass until
+# they're typed in from the bill) — never made up. Only a few defaults that aren't read off the bill
+# start filled, and each still needs a click to confirm (60): no tax, INR, not tatkal.
+_UNREAD_BLANK = (
+    "vendor_name", "supplier_gstin", "company_gstin", "invoice_number", "invoice_date",
+    "place_of_supply", "payment_mode", "grand_total", "total_taxable_value",
+)
+_UNREAD_DEFAULTS = {
+    "currency": "INR", "cgst": "0.00", "sgst": "0.00", "igst": "0.00", "other_tax": "0.00", "is_tatkal": "false",
+}
+
+
+async def run_unread_extraction(invoice: Invoice, db: AsyncSession) -> None:
+    """A bill Gemini couldn't read (it failed, or isn't set up): its fields are left for the
+    employee to type in from the bill — they used to be filled with made-up values (an amount
+    worked out from the file, sample GSTINs) that one click confirmed. Its one line item starts at
+    ₹0 and takes the reviewed amounts when the review is saved (_rescale_line_items_to_total); its
+    category is guessed from the file name, as before."""
     line_category = classify_line(filename=invoice.original_filename)
     category_name = line_category.name
     category = await _find_category(line_category.lookup_names, db, travel_date=date.today())
-    total = _decimal_from_hash(invoice.file_sha256)
-    taxable = (total / Decimal("1.18")).quantize(Decimal("0.01"))
-    tax = (total - taxable).quantize(Decimal("0.01"))
-    today = date.today().isoformat()
-    gstin = "27AABCO1234F1Z5"
-    invoice_number = f"INV-{invoice.file_sha256[:8].upper()}"
-
-    # Every value here is fabricated (hash-derived total, a vendor name guessed from the
-    # filename, hardcoded GSTINs, today's date, ...) — never actually read off the
-    # document. Confidence is kept low across the board so InvoiceReview.jsx treats every
-    # field as needing a real correction instead of silently auto-confirming made-up
-    # numbers as if Gemini had genuinely extracted them.
-    FABRICATED_CONFIDENCE = Decimal("20.00")
-    # is_tatkal is a checkbox — the "must differ from the guessed value" rule that low
-    # confidence otherwise forces doesn't fit a boolean (false is a legitimate, common
-    # answer), so it only needs an explicit confirm, not a forced flip.
-    BOOLEAN_FIELD_CONFIDENCE = Decimal("65.00")
-
+    taxable = tax = total = Decimal("0.00")
     extracted_fields = {
-        "vendor_name": (stem or "Uploaded Vendor", FABRICATED_CONFIDENCE),
-        "supplier_gstin": (gstin, FABRICATED_CONFIDENCE),
-        "company_gstin": ("06AAACC4175D1Z0", FABRICATED_CONFIDENCE),
-        "invoice_number": (invoice_number, FABRICATED_CONFIDENCE),
-        "invoice_date": (today, FABRICATED_CONFIDENCE),
-        "place_of_supply": ("27", FABRICATED_CONFIDENCE),
-        "payment_mode": ("Card", FABRICATED_CONFIDENCE),
-        "currency": ("INR", FABRICATED_CONFIDENCE),
-        "grand_total": (str(total), FABRICATED_CONFIDENCE),
-        "total_taxable_value": (str(taxable), FABRICATED_CONFIDENCE),
-        "cgst": (str((tax / 2).quantize(Decimal("0.01"))), FABRICATED_CONFIDENCE),
-        "sgst": (str((tax / 2).quantize(Decimal("0.01"))), FABRICATED_CONFIDENCE),
-        "igst": ("0.00", FABRICATED_CONFIDENCE),
-        # Mock extraction is always a plain domestic INR invoice — genuinely 0, not a guess.
-        "other_tax": ("0.00", Decimal("99.00")),
-        "is_tatkal": ("false", BOOLEAN_FIELD_CONFIDENCE),
-        "expense_category": (line_category.bill_label, FABRICATED_CONFIDENCE),
+        **{key: ("", Decimal("0.00")) for key in _UNREAD_BLANK},
+        **{key: (value, Decimal("60.00")) for key, value in _UNREAD_DEFAULTS.items()},
+        # Optional on review; only labels the bill.
+        "expense_category": (line_category.bill_label, Decimal("20.00")),
     }
     for key, (value, confidence) in extracted_fields.items():
         db.add(
@@ -1002,10 +994,10 @@ async def run_mock_extraction(invoice: Invoice, db: AsyncSession) -> None:
             unit="EA",
             unit_price=taxable,
             taxable_value=taxable,
-            tax_rate=Decimal("18.00"),
-            cgst=(tax / 2).quantize(Decimal("0.01")),
-            sgst=(tax / 2).quantize(Decimal("0.01")),
-            igst=Decimal("0.00"),
+            tax_rate=Decimal("0.00"),
+            cgst=tax,
+            sgst=tax,
+            igst=tax,
             total_amount=total,
             category_id=category.id if category else None,
             category_name=category.name if category else category_name,
@@ -1013,9 +1005,9 @@ async def run_mock_extraction(invoice: Invoice, db: AsyncSession) -> None:
         )
     )
 
-    gstin_validation = await validate_gstin(gstin, db)
-    invoice.gstin_validation_status = gstin_validation.cache.status
-    invoice.gstin_validation_checked_at = gstin_validation.cache.checked_at
+    # No GSTIN to check yet: it's typed in on review.
+    invoice.gstin_validation_status = None
+    invoice.gstin_validation_checked_at = None
     invoice.status = InvoiceStatus.READY_FOR_REVIEW
     invoice.duplicate_invoice_id = await find_duplicate_invoice(invoice.id, db)
 
@@ -1054,6 +1046,37 @@ async def get_invoice_for_view(invoice_id: int, user_id: int, db: AsyncSession) 
 
 
 _LINE_MONEY_FIELDS = ("unit_price", "taxable_value", "cgst", "sgst", "igst", "other_tax", "total_amount")
+_LINE_TAX_FIELDS = ("cgst", "sgst", "igst", "other_tax")
+
+
+def _reviewed_money(fields: dict, key: str) -> Decimal | None:
+    """A money field as reviewed (its corrected value, else what was read), or None."""
+    field = fields.get(key)
+    if field is None:
+        return None
+    raw = field.final_value if field.final_value not in (None, "") else field.original_value
+    try:
+        value = Decimal(str(raw).replace(",", "").strip()).quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
+def _fill_line_from_review(line, total: Decimal, fields: dict, *, foreign: bool) -> None:
+    """The one line of a bill typed in on review: its taxes as entered, and its taxable value
+    whatever makes the line add up to the total exactly (a foreign bill has no GST, so it's all
+    taxable)."""
+    taxes = {name: Decimal("0.00") if foreign else (_reviewed_money(fields, name) or Decimal("0.00")) for name in _LINE_TAX_FIELDS}
+    tax_total = sum(taxes.values(), Decimal("0.00"))
+    if tax_total > total:  # taxes that don't fit the total can't be right: the total stands
+        taxes = dict.fromkeys(_LINE_TAX_FIELDS, Decimal("0.00"))
+        tax_total = Decimal("0.00")
+    taxable = total - tax_total
+    for name, value in taxes.items():
+        setattr(line, name, value)
+    line.taxable_value = line.unit_price = taxable
+    line.total_amount = total
+    line.tax_rate = (tax_total / taxable * 100).quantize(Decimal("0.01")) if taxable > 0 else Decimal("0.00")
 
 
 async def _rescale_line_items_to_total(invoice_id: int, fields: dict, db: AsyncSession) -> None:
@@ -1078,7 +1101,12 @@ async def _rescale_line_items_to_total(invoice_id: int, fields: dict, db: AsyncS
         await db.execute(select(InvoiceLineItem).where(InvoiceLineItem.invoice_id == invoice_id).order_by(InvoiceLineItem.id))
     ).scalars().all()
     current = sum((line.total_amount or Decimal("0") for line in lines), Decimal("0"))
-    if not lines or current <= 0 or abs(current - target) < Decimal("0.01"):
+    if not lines or abs(current - target) < Decimal("0.01"):
+        return
+    if current <= 0:
+        # A bill that couldn't be read starts with one ₹0 line (run_unread_extraction) — nothing to
+        # scale — so it takes the amounts typed in on review.
+        _fill_line_from_review(lines[0], target, fields, foreign=_is_non_inr_currency(currency or ""))
         return
     ratio = target / current
     for line in lines:
@@ -1286,15 +1314,14 @@ async def delete_invoice(invoice_id: int, user_id: int, db: AsyncSession) -> Non
     await db.execute(delete(InvoiceField).where(InvoiceField.invoice_id == invoice_id))
     await db.execute(delete(InvoiceLineItem).where(InvoiceLineItem.invoice_id == invoice_id))
 
-    storage_path = Path(invoice.storage_path)
+    storage_path = invoice.storage_path
     await db.delete(invoice)
     await db.commit()
 
     try:
-        if storage_path.is_file():
-            storage_path.unlink()
-    except OSError:
-        logger.warning("Could not remove invoice file %s from disk", storage_path)
+        await file_storage.delete(storage_path)
+    except Exception:  # noqa: BLE001 — the invoice is gone either way; an orphaned file is only logged
+        logger.warning("Could not remove invoice file %s from storage", storage_path, exc_info=True)
 
 
 async def find_duplicate_invoice(invoice_id: int, db: AsyncSession) -> int | None:

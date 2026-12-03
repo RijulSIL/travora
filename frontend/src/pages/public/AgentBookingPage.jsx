@@ -1,11 +1,12 @@
 import axios from 'axios';
-import { AlertTriangle, ArrowRight, CalendarDays, CheckCircle2, Clock, FileText, IdCard, ShieldCheck } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { AlertTriangle, ArrowRight, CalendarDays, CheckCircle2, Clock, FileText, IdCard, Lock, MessageSquare, ShieldCheck, Ticket, Upload } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useParams, useSearchParams } from 'react-router-dom';
 
+import { MessageComposer, MessageThread, OptionsComposer, legHeading, optionParts } from '../../components/agentChat/Conversation';
 import SegmentUploadForm, { EMPTY_UPLOAD_FIELDS, ModeIcon, TravelerPick } from '../../components/travel/SegmentUploadForm';
 import useToast from '../../hooks/useToast';
-import { formatDate, formatWeekdayDate } from '../../utils/formatters';
+import { formatDate, formatDatetime, formatWeekdayDate } from '../../utils/formatters';
 
 /**
  * The travel agent's public, unauthenticated booking page: /book/:token. No login, no sidebar, no
@@ -61,9 +62,71 @@ function Shell({ children, wide = false }) {
   );
 }
 
+// How often an open Messages tab checks for replies.
+const THREAD_POLL_MS = 30000;
+
+/** Above a leg's upload form: the ticket the company chose for it ("Book this one"). */
+function ChosenTicket({ agreed }) {
+  const o = optionParts(agreed.option);
+  return (
+    <p className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-[13px] leading-relaxed text-emerald-950">
+      <CheckCircle2 size={15} className="mt-0.5 flex-none text-emerald-600" />
+      <span>
+        {agreed.chosen_by} chose option {agreed.option_index + 1}: <b>{o.name}</b>
+        {o.details ? ` · ${o.details}` : ''}
+        {o.fare ? ` · ${o.fare}` : ''}. Book this one.
+      </span>
+    </p>
+  );
+}
+
+/**
+ * A leg the company hasn't chosen a ticket for yet: it can't be booked or uploaded until they do
+ * (the server refuses it too — travel_request_service._assert_admin_chose).
+ */
+function WaitingForChoice({ seg, offered, onSendOptions }) {
+  const last = offered[offered.length - 1];
+  return (
+    <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-5">
+      <div className="flex items-start gap-3">
+        <span className="grid h-9 w-9 flex-none place-items-center rounded-full bg-slate-100 text-slate-500" aria-hidden="true">
+          <Lock size={16} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700">
+            <ModeIcon mode={seg.mode} className="text-slate-400" />
+            {seg.label}
+          </p>
+          <p className="mt-1 text-sm font-bold text-ink">
+            {last ? 'Waiting for the company to choose' : 'Send the company options for this leg'}
+          </p>
+          <p className="mt-0.5 text-[13px] text-slate-500">
+            {last
+              ? `You sent ${last.options.length} ${last.options.length === 1 ? 'option' : 'options'} on ${formatDatetime(last.created_at)}. You can book and upload this ticket once they choose one — you’ll be emailed.`
+              : 'You can book and upload this ticket once they choose one of your options.'}
+          </p>
+          <button
+            type="button"
+            onClick={onSendOptions}
+            className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-brand/30 bg-white px-3 py-1.5 text-sm font-bold text-brand hover:bg-brand/5"
+          >
+            <Ticket size={14} /> {last ? 'Send more options' : 'Send options'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function AgentBookingPage() {
   const { token } = useParams();
+  const [searchParams] = useSearchParams();
   const { showToast } = useToast();
+  // The message emails link here with ?tab=messages.
+  const [tab, setTab] = useState(searchParams.get('tab') === 'messages' ? 'messages' : 'upload');
+  const [thread, setThread] = useState(null); // {messages, admins_reachable}
+  const [sending, setSending] = useState(false);
+  const [offering, setOffering] = useState(false);
   const [state, setState] = useState('loading'); // 'loading' | 'ready' | 'invalid'
   const [trip, setTrip] = useState(null);
   const [uploadsBySeq, setUploadsBySeq] = useState({});
@@ -87,6 +150,83 @@ export default function AgentBookingPage() {
     loadTrip();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
+
+  // How many of the company's choices ("Book this one") the page has seen: a new one unlocks a leg.
+  const choicesSeen = useRef(null);
+  const loadThread = useCallback(async () => {
+    try {
+      const { data } = await axios.get(`${PUBLIC_API_BASE}/${token}/messages`);
+      setThread(data);
+      const choices = data.messages.filter((m) => m.kind === 'CHOICE').length;
+      if (choicesSeen.current !== null && choices !== choicesSeen.current) loadTrip();
+      choicesSeen.current = choices;
+    } catch {
+      /* the trip itself says whether the link still works */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loadTrip only reads the token
+  }, [token]);
+
+  useEffect(() => {
+    if (state !== 'ready') return undefined;
+    loadThread();
+    if (tab !== 'messages') return undefined;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') loadThread();
+    }, THREAD_POLL_MS);
+    return () => clearInterval(timer);
+  }, [state, tab, loadThread]);
+
+  async function sendMessage(body, files) {
+    const fd = new FormData();
+    fd.append('body', body);
+    files.forEach((f) => fd.append('files', f));
+    setSending(true);
+    try {
+      const { data } = await axios.post(`${PUBLIC_API_BASE}/${token}/messages`, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+      setThread(data);
+      showToast('Sent — the company has been emailed', 'success');
+    } catch (err) {
+      showToast(errorText(err, 'Couldn’t send the message'), 'error');
+      throw err;
+    } finally {
+      setSending(false);
+    }
+  }
+
+  const closeOptions = useCallback(() => setOffering(false), []);
+
+  /** Gemini reads pasted options (or a screenshot of them) the page couldn't read itself. */
+  async function readOptions({ seq, text, file }) {
+    const fd = new FormData();
+    fd.append('leg_sequence', String(seq));
+    if (text) fd.append('text', text);
+    if (file) fd.append('file', file);
+    const { data } = await axios.post(`${PUBLIC_API_BASE}/${token}/read-options`, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+    return data.options;
+  }
+
+  /** An options spreadsheet (.xlsx / .csv), opened on the server: {rows, sheet, sheets}. */
+  async function readSheet(file) {
+    const fd = new FormData();
+    fd.append('file', file);
+    const { data } = await axios.post(`${PUBLIC_API_BASE}/${token}/read-sheet`, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+    return data;
+  }
+
+  async function sendOptions(legSequence, options, body) {
+    setSending(true);
+    try {
+      const { data } = await axios.post(`${PUBLIC_API_BASE}/${token}/options`, { leg_sequence: legSequence, options, body: body || null });
+      setThread(data);
+      setOffering(false);
+      showToast('Options sent — you’ll be emailed which one they choose', 'success');
+    } catch (err) {
+      showToast(errorText(err, 'Couldn’t send the options'), 'error');
+      throw err;
+    } finally {
+      setSending(false);
+    }
+  }
 
   function getUploadFields(seq) {
     return uploadsBySeq[seq] || EMPTY_UPLOAD_FIELDS;
@@ -387,13 +527,89 @@ export default function AgentBookingPage() {
           </p>
         </aside>
 
-        {/* Right: the tickets to submit, one form per leg still to book. */}
+        <div className="space-y-4">
+          {/* Right: uploading tickets, or talking to the company about which to book. */}
+          <div role="tablist" aria-label="Booking" className="flex gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+            {[
+              ['upload', Upload, 'Upload tickets', toBook.length],
+              ['messages', MessageSquare, 'Messages', thread?.messages?.length || 0],
+            ].map(([key, Icon, label, count]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={tab === key}
+                onClick={() => {
+                  setTab(key);
+                  if (key === 'upload') loadTrip(); // the company may have chosen a ticket since
+                }}
+                className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-bold transition-colors ${
+                  tab === key ? 'bg-brand text-white' : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Icon size={15} /> {label}
+                {count ? (
+                  <span className={`rounded-full px-1.5 text-[11px] tabular-nums ${tab === key ? 'bg-white/20' : 'bg-slate-100 text-slate-600'}`}>{count}</span>
+                ) : null}
+              </button>
+            ))}
+          </div>
+
+        {tab === 'messages' ? (
+          <section aria-label="Messages" className="space-y-3">
+            <div>
+              <h2 className="text-lg font-extrabold text-ink">Messages with the company</h2>
+              <p className="mt-0.5 max-w-[62ch] text-sm text-slate-500">
+                Send ticket options for each leg; once the company chooses one, book it and upload the ticket. They’re emailed when you write,
+                and you’re emailed when they reply.
+              </p>
+            </div>
+            {thread && !thread.admins_reachable ? (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-800">
+                Nobody at the company is set up to get these messages yet — contact the Travel Desk directly.
+              </p>
+            ) : null}
+            <MessageThread
+              messages={thread?.messages || []}
+              fileUrl={(id) => `${PUBLIC_API_BASE}/${encodeURIComponent(token)}/messages/files/${id}`}
+              emptyText="No messages yet."
+            />
+            {offering ? (
+              <OptionsComposer
+                legs={toBook.map((seg) => ({
+                  seq: seg.seq,
+                  heading: legHeading(trip.trip_type, seg.seq, seg.from_city, seg.to_city),
+                  from_city: seg.from_city,
+                  to_city: seg.to_city,
+                  travel_date: seg.travel_date,
+                  mode: seg.mode,
+                }))}
+                onSend={sendOptions}
+                onRead={readOptions}
+                onReadSheet={readSheet}
+                onCancel={closeOptions}
+                busy={sending}
+              />
+            ) : null}
+            {toBook.length ? (
+              <button
+                type="button"
+                onClick={() => setOffering(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-brand/30 bg-white px-3 py-2 text-sm font-bold text-brand hover:bg-brand/5"
+              >
+                <Ticket size={15} /> Send ticket options to choose from
+              </button>
+            ) : null}
+            <MessageComposer onSend={sendMessage} busy={sending} placeholder="Write to the company…" />
+          </section>
+        ) : (
         <section aria-label="Upload tickets" className="space-y-3">
           <div className="flex flex-wrap items-end justify-between gap-2">
             <div>
               <h2 className="text-lg font-extrabold text-ink">Upload tickets</h2>
               <p className="mt-0.5 max-w-[60ch] text-sm text-slate-500">
-                Book each leg, then upload its ticket here. Choosing the file fills in what it can read from it — check it before saving.
+                Once the company has chosen a ticket for a leg, book that one and upload it here. Choosing the file fills in what it can read from
+                it — check it before saving.
               </p>
             </div>
             <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-800">
@@ -409,22 +625,37 @@ export default function AgentBookingPage() {
             </div>
           ))}
 
-          {toBook.map((seg) => (
-            <SegmentUploadForm
-              key={seg.seq}
-              seg={seg}
-              pick={null}
-              fields={getUploadFields(seg.seq)}
-              onChange={(patch) => patchUploadFields(seg.seq, patch)}
-              onFile={(file) => onTicketFile(seg.seq, file)}
-              read={ticketReads[seg.seq]}
-              onSubmit={(e) => onUpload(e, seg.seq)}
-              busy={busySeq === seg.seq}
-              isOnlySegment={total === 1}
-              solid
-            />
-          ))}
+          {toBook.map((seg) =>
+            seg.agreed ? (
+              <SegmentUploadForm
+                key={seg.seq}
+                seg={seg}
+                pick={null}
+                note={<ChosenTicket agreed={seg.agreed} />}
+                fields={getUploadFields(seg.seq)}
+                onChange={(patch) => patchUploadFields(seg.seq, patch)}
+                onFile={(file) => onTicketFile(seg.seq, file)}
+                read={ticketReads[seg.seq]}
+                onSubmit={(e) => onUpload(e, seg.seq)}
+                busy={busySeq === seg.seq}
+                isOnlySegment={total === 1}
+                solid
+              />
+            ) : (
+              <WaitingForChoice
+                key={seg.seq}
+                seg={seg}
+                offered={(thread?.messages || []).filter((m) => m.kind === 'OPTIONS' && m.leg_sequence === seg.seq)}
+                onSendOptions={() => {
+                  setTab('messages');
+                  setOffering(true);
+                }}
+              />
+            ),
+          )}
         </section>
+        )}
+        </div>
       </div>
     </Shell>
   );

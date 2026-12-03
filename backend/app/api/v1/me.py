@@ -2,7 +2,7 @@ from datetime import date, datetime, time
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -58,18 +58,18 @@ async def upload_my_id_proof(
 async def download_my_id_proof(
     claims: dict = Depends(get_current_claims),
     db: AsyncSession = Depends(get_db),
-) -> FileResponse:
+) -> Response:
     """The ID copy saved on your own profile."""
-    from app.services.travel_id_proof_service import id_proof_path
+    from app.services.travel_id_proof_service import read_id_proof
 
     user = await db.get(User, int(claims["sub"]))
-    path = id_proof_path(user.id, user.id_proof_ref) if user else None
-    if path is None:
+    content = await read_id_proof(user.id, user.id_proof_ref) if user else None
+    if content is None:
         raise HTTPException(status_code=404, detail="No ID is saved on your profile")
-    return FileResponse(
-        path,
+    return Response(
+        content=content,
         media_type=user.id_proof_content_type or "application/octet-stream",
-        headers={"Content-Disposition": f'inline; filename="{user.id_proof_filename or path.name}"'},
+        headers={"Content-Disposition": f'inline; filename="{user.id_proof_filename or user.id_proof_ref}"'},
     )
 
 
@@ -92,7 +92,7 @@ async def save_traveller_profile(
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
     meal = clean_meal_preference(payload.meal_preference)
-    ident = clean_traveller_id(
+    ident = await clean_traveller_id(
         user_id, payload.id_name, payload.id_type, payload.id_proof_ref, payload.id_proof_filename
     )
     old = {"meal_preference": user.meal_preference, "id_name": user.id_name, "id_type": user.id_type}

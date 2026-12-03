@@ -123,7 +123,8 @@ function AdminOverride({ claimId, onDone }) {
       </button>
       {open ? (
         <div className="border-t border-slate-100 bg-slate-50/60 p-3">
-          <OverridePanel item={item} onDone={onDone} />
+          {/* The claim's own details are already on this page. */}
+          <OverridePanel item={item} onDone={onDone} showDetails={false} />
         </div>
       ) : null}
     </section>

@@ -355,6 +355,9 @@ class PublicAgentBookingSegmentOut(BaseModel):
     ticketed: bool = False
     # What the traveller asked for on this leg (see travel_request_service.agent_leg_pick).
     pick: dict | None = None
+    # The option an admin chose for this leg ("Book this one": option_index, option, chosen_by,
+    # chosen_at — agent_conversation_service.agreed_choices). None: the agent can't book it yet.
+    agreed: dict | None = None
 
 
 class PublicAgentBookingOut(BaseModel):

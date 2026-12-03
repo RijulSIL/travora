@@ -12,6 +12,13 @@ export const reimbursementApi = {
   deleteDelegation: (id) => api.delete(`me/delegations/${id}`),
   bookingTripsMy: (params) => api.get('booking/trips/my', { params }),
   travelRequestsMy: () => api.get('travel-requests/my'),
+  // The travel agent's messages an admin sent the signed-in person about their own trips, waiting
+  // for their reply (the pop-up: components/travel/TravellerMessagesPopup), and replying.
+  travellerMessages: () => api.get('traveller-messages', { suppressErrorToast: true }),
+  travellerReply: (shareId, payload) =>
+    api.post(`traveller-messages/${shareId}/reply`, payload, { suppressErrorToast: true }),
+  travellerMessageFileBlob: (shareId, fileId) =>
+    api.get(`traveller-messages/${shareId}/files/${fileId}`, { responseType: 'blob' }),
   // The traveller's ID on a travel request: upload a copy (returns its ref), last time's details
   // to fill the form, and a request's copy to view.
   uploadTravelIdProof: (formData) =>

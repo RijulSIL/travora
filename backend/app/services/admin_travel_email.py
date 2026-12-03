@@ -15,12 +15,12 @@ import unicodedata
 from datetime import datetime
 from decimal import Decimal
 from html import escape
-from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core import storage as file_storage
 from app.core.timezone import format_datetime
 from app.models.auth import Role, User
 from app.services.agent_booking_email import (
@@ -41,7 +41,8 @@ logger = logging.getLogger(__name__)
 
 # Attachments stop here (the whole email): encoding adds about a third, which keeps the email
 # inside common mail-server limits (~25 MB). Files past it are listed by name instead. Admins
-# read these in their own inbox and needn't sign in to Travora, so nothing here links to it.
+# read these in their own inbox and needn't sign in to Travora: the only link is each admin's own
+# private one to talk to the agents (agent_conversation_service), which needs no sign-in either.
 MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
 
 ROLE_LABELS = {
@@ -134,6 +135,23 @@ def _notes_block(title: str, notes: str) -> str:
 AGENT_TITLES = {"FLIGHT": "Flight agent", "TRAIN": "Train agent"}
 
 
+def _talk_block(link: str) -> str:
+    """The admin's way into the booking conversation with the agents."""
+    return f"""
+    <tr><td style="padding:18px 32px 4px 32px;">
+      <div style="padding:16px;border:1px solid {LINE};border-radius:10px;">
+        <div style="font-size:14px;line-height:21px;font-weight:700;color:{INK};">Talk to the agent about the tickets</div>
+        <div style="font-size:13px;line-height:19px;color:{MUTED};margin-top:4px;">The agent sends you ticket options, and books a leg only once one of you chooses its ticket (&ldquo;Book this one&rdquo;). You'll get an email whenever they write.</div>
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:12px;"><tr>
+          <td bgcolor="{BRAND}" style="border-radius:8px;">
+            <a href="{escape(link, quote=True)}" style="display:inline-block;padding:11px 22px;font-size:14px;line-height:18px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:8px;">Open the conversation &rarr;</a>
+          </td>
+        </tr></table>
+        <div style="font-size:11px;line-height:16px;color:{MUTED};margin-top:10px;">This link is yours alone and needs no sign-in &mdash; don't forward it.</div>
+      </div>
+    </td></tr>"""
+
+
 def build_sent_to_agent_email(
     *,
     reference: str,
@@ -145,17 +163,19 @@ def build_sent_to_agent_email(
     approved_by: list[str],
     sent_at: datetime,
     notes: str | None,
+    talk_link: str | None = None,
 ) -> tuple[str, str, str]:
     """(subject, plain text, html): who books which leg of an approved trip. `agents`: [{mode,
     email, legs}] — each agent's legs as emailed to them; `desk_legs`: the legs the Travel Desk
     books (bus legs, or an agent's while their email isn't set). Legs as for the agent's email:
-    [{label, mode, from_city, to_city, travel_date, pick}]. `approved_by`: "Name (Role)" in order."""
+    [{label, mode, from_city, to_city, travel_date, pick}]. `approved_by`: "Name (Role)" in order.
+    `talk_link`: this admin's private link to talk to the agents about the trip (no sign-in)."""
     subject = f"Sent for booking: {traveller}, {route} — {reference}"
     when = format_datetime(sent_at)
     approvals = " → ".join(approved_by) or "—"
     intro = (
         f"{escape(reference)} was approved and sent for booking. You'll get another email with the "
-        "tickets once it's booked. There's nothing for you to do."
+        "tickets once it's booked. There's nothing you have to do."
     )
 
     def leg_line(leg: dict) -> str:
@@ -181,6 +201,13 @@ def build_sent_to_agent_email(
         text_lines += [leg_line(leg) for leg in desk_legs]
     if notes:
         text_lines += ["", f"Traveller's notes: {notes}"]
+    if talk_link:
+        text_lines += [
+            "",
+            "The agent sends you ticket options and books a leg only once one of you chooses its ticket:",
+            talk_link,
+            "This link is yours alone and needs no sign-in — don't forward it.",
+        ]
 
     body = _facts_block(
         [
@@ -196,6 +223,8 @@ def build_sent_to_agent_email(
         body += _section("The Travel Desk books", _leg_rows(desk_legs))
     if notes:
         body += _notes_block("Notes from the traveller", notes)
+    if talk_link:
+        body += _talk_block(talk_link)
     body += '<tr><td style="height:22px;line-height:22px;font-size:0;">&nbsp;</td></tr>'
     html = _shell(
         subject=subject,
@@ -412,7 +441,7 @@ async def email_admins_sent_to_agent(
             return 0
         owner = await db.get(User, req.employee_user_id)
         from_city, to_city, _start, _end = _trip_route_and_dates(req)
-        subject, text, html = build_sent_to_agent_email(
+        fields = dict(
             reference=f"TR-{req.id:04d}",
             traveller=(owner.full_name or owner.email) if owner else "An employee",
             route=f"{from_city or '—'} → {to_city or '—'}",
@@ -423,7 +452,31 @@ async def email_admins_sent_to_agent(
             sent_at=sent_at,
             notes=req.notes,
         )
-        return await _send_to_admins(db, subject, text, html)
+        if not agents:  # the Travel Desk books it all: nobody to talk to
+            return await _send_to_admins(db, *build_sent_to_agent_email(**fields))
+        # With an agent: each admin gets their own private link to talk to them.
+        from app.services.agent_conversation_service import admin_link_token, admin_link_url
+        from app.services.notification_service import send_email_async
+
+        sent = 0
+        admins = (
+            await db.execute(select(User).where(User.role == Role.ADMIN, User.is_active.is_(True)).order_by(User.id))
+        ).scalars().all()
+        for user in admins:
+            address = (user.email or "").strip()
+            if not address:
+                continue
+            subject, text, html = build_sent_to_agent_email(
+                **fields, talk_link=admin_link_url(await admin_link_token(req.id, user.id, db))
+            )
+            try:
+                if await send_email_async(
+                    to_email=address, subject=f"[Travora] {subject}", body_text=text, body_html=html
+                ):
+                    sent += 1
+            except Exception as e:  # noqa: BLE001 — one admin's mail failing never stops the others
+                logger.exception("Failed to email admin %s: %s", address, e)
+        return sent
     except Exception as e:  # noqa: BLE001 — never undo or block sending the trip for booking
         logger.exception("Failed to email admins that TR-%s was sent for booking: %s", req.id, e)
         return 0
@@ -481,18 +534,18 @@ async def email_admins_trip_booked(request_id: int, db: AsyncSession) -> int:
         taken: set[str] = set()
         budget = MAX_ATTACHMENT_BYTES
 
-        def attach(path: str, filename: str, prefix: str) -> str | None:
+        async def attach(path: str, filename: str, prefix: str) -> str | None:
             nonlocal budget
-            file = Path(path or "")
-            if not file.is_file():
+            content = await file_storage.read(path)
+            if content is None:
                 left_out.append(f"{filename} (missing on the server)")
                 return None
-            size = file.stat().st_size
+            size = len(content)
             if size > budget:
                 left_out.append(f"{filename} (too large to attach)")
                 return None
             name = _attachment_name(reference, prefix, filename, taken)
-            attachments.append({"filename": name, "content": file.read_bytes()})
+            attachments.append({"filename": name, "content": content})
             budget -= size
             return name
 
@@ -513,13 +566,13 @@ async def email_admins_trip_booked(request_id: int, db: AsyncSession) -> int:
                     "travel_class": getattr(ticket, "ticket_travel_class", None),
                     "amount": getattr(ticket, "ticket_amount", None),
                     "notes": (getattr(ticket, "notes_for_employee", None) or "").strip() or None,
-                    "filename": attach(ticket.storage_path, ticket.original_filename, prefix) if ticket else None,
+                    "filename": await attach(ticket.storage_path, ticket.original_filename, prefix) if ticket else None,
                 }
             )
         documents = [
             {
                 "description": (doc.description or "").strip() or doc.original_filename,
-                "filename": attach(doc.storage_path, doc.original_filename, "Booking"),
+                "filename": await attach(doc.storage_path, doc.original_filename, "Booking"),
             }
             for doc in sorted(req.supporting_documents or [], key=lambda d: (d.uploaded_at or datetime.min, d.id))
         ]

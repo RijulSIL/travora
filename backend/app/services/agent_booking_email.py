@@ -166,7 +166,9 @@ def build_agent_booking_email(
         text_lines += ["", f"Traveller's notes: {notes}"]
     text_lines += [
         "",
-        f"Book the tickets and upload them here (no login needed): {link}",
+        "Send the company ticket options for each leg through the link below. Once they choose one, "
+        "book it and upload the ticket there.",
+        f"Booking page (no login needed): {link}",
         "",
         "This link is for this trip only. If the Travel Desk sends a new one, this link stops working.",
     ]
@@ -208,7 +210,7 @@ def build_agent_booking_email(
     <tr><td style="padding:30px 32px 6px 32px;">
       <div style="display:inline-block;padding:4px 10px;border-radius:999px;background:#e7f3ee;color:{BRAND};font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.5px;text-transform:uppercase;">Booking request · {escape(reference)}</div>
       <h1 style="margin:14px 0 0 0;font-size:24px;line-height:31px;font-weight:800;color:{INK};letter-spacing:-0.4px;">{escape(kind)} needed for {escape(traveller)}</h1>
-      <p style="margin:8px 0 0 0;font-size:15px;line-height:23px;color:{MUTED};">Please book the trip below and upload each ticket through the secure link. No login or password is needed.{" Issue the tickets in the name as per ID; a copy of the ID is on the booking page." if id_name else ""}</p>
+      <p style="margin:8px 0 0 0;font-size:15px;line-height:23px;color:{MUTED};">Please send ticket options for the trip below through the secure link. Once the company chooses one, book it and upload the ticket there. No login or password is needed.{" Issue the tickets in the name as per ID; a copy of the ID is on the booking page." if id_name else ""}</p>
     </td></tr>
 
     <tr><td style="padding:20px 32px 8px 32px;">

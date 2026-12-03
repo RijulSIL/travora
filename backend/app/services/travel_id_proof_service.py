@@ -22,6 +22,7 @@ from fastapi import HTTPException, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import storage as file_storage
 from app.core.config import settings
 from app.core.timezone import format_date, now_ist
 from app.models.auth import User
@@ -47,7 +48,8 @@ _CONTENT_TYPES = {
     ".png": "image/png",
     ".heic": "image/heic",
 }
-_UPLOAD_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/heic", "image/heif"}
+# What an uploaded ID really is (travel_booking_service._file_kind) -> the extension it's kept under.
+_KIND_SUFFIX = {"pdf": ".pdf", "jpeg": ".jpg", "png": ".png", "heic": ".heic"}
 _MAX_BYTES = 10 * 1024 * 1024
 _REF = re.compile(r"^[0-9a-f]{64}\.(pdf|jpg|jpeg|png|heic)$")
 
@@ -57,31 +59,52 @@ def _folder(user_id: int) -> Path:
 
 
 def id_proof_path(user_id: int, ref: str | None) -> Path | None:
-    """Where a user's stored ID file is, or None for a ref that isn't one of their files."""
+    """Where a user's ID file with this ref is kept (app/core/storage.py), or None for a ref that
+    can't be one of their files. Whether it's really there: has_id_proof."""
     if not ref or not _REF.match(ref):
         return None
-    path = _folder(user_id) / ref
-    return path if path.is_file() else None
+    return _folder(user_id) / ref
+
+
+async def has_id_proof(user_id: int, ref: str | None) -> bool:
+    path = id_proof_path(user_id, ref)
+    return path is not None and await file_storage.exists(path)
+
+
+async def read_id_proof(user_id: int, ref: str | None) -> bytes | None:
+    """The ID file's bytes, or None when there's no such file of theirs."""
+    path = id_proof_path(user_id, ref)
+    return await file_storage.read(path) if path is not None else None
 
 
 async def store_id_proof(user_id: int, file: UploadFile) -> dict:
-    """Saves an uploaded ID (PDF, JPG, PNG or HEIC, up to 10 MB) for this user."""
+    """Saves an uploaded ID — a PDF, PNG or JPG/JPEG (or an iPhone HEIC photo), up to 10 MB — for
+    this user. What the file is comes from its bytes alone: browsers report these types
+    inconsistently ("image/jpg", "image/pjpeg", "application/x-pdf", or nothing at all) and phones
+    send photos without an extension, so neither the reported type nor the name may turn a real
+    PDF or photo away. It's stored, and later served, as what it really is."""
+    from app.services.travel_booking_service import _file_kind
+
     content = await file.read()
-    suffix = Path(file.filename or "").suffix.lower()
-    if suffix not in _CONTENT_TYPES or (file.content_type or "") not in _UPLOAD_TYPES:
-        raise HTTPException(status_code=415, detail="Upload the ID as a PDF, JPG, PNG or HEIC file")
     if not content:
         raise HTTPException(status_code=422, detail="The uploaded file is empty")
     if len(content) > _MAX_BYTES:
         raise HTTPException(status_code=413, detail="The ID file can be up to 10 MB")
-    folder = _folder(user_id)
-    folder.mkdir(parents=True, exist_ok=True)
+    kind = _file_kind(content)
+    if kind is None:
+        raise HTTPException(status_code=415, detail="Upload the ID as a PDF, PNG, JPG or JPEG file")
+    suffix = _KIND_SUFFIX[kind]
     ref = f"{hashlib.sha256(content).hexdigest()}{suffix}"
-    (folder / ref).write_bytes(content)
-    return {"ref": ref, "filename": (file.filename or f"id{suffix}")[:255], "content_type": _CONTENT_TYPES[suffix]}
+    await file_storage.save(_folder(user_id) / ref, content, _CONTENT_TYPES[suffix])
+    filename = Path(file.filename or "").name.strip() or "id"
+    if Path(filename).suffix.lower() not in _CONTENT_TYPES:
+        filename += suffix  # so a download opens as what it is
+    return {"ref": ref, "filename": filename[:255], "content_type": _CONTENT_TYPES[suffix]}
 
 
-def clean_traveller_id(user_id: int, name: str | None, id_type: str | None, ref: str | None, filename: str | None) -> dict:
+async def clean_traveller_id(
+    user_id: int, name: str | None, id_type: str | None, ref: str | None, filename: str | None
+) -> dict:
     """The traveller ID fields for a new request — all required."""
     name = " ".join((name or "").split())
     if len(name) < 2:
@@ -91,7 +114,7 @@ def clean_traveller_id(user_id: int, name: str | None, id_type: str | None, ref:
     id_type = (id_type or "").strip().upper()
     if id_type not in ID_TYPES:
         raise HTTPException(status_code=422, detail="Choose which ID you're attaching")
-    if id_proof_path(user_id, ref) is None:
+    if not await has_id_proof(user_id, ref):
         raise HTTPException(status_code=422, detail="Attach a copy of your ID")
     suffix = Path(ref).suffix
     return {
@@ -125,9 +148,9 @@ def clean_passport(number: str | None, expiry: date | None) -> dict:
     return {"passport_number": number, "passport_expiry": expiry}
 
 
-def saved_traveller_id(user: User) -> dict | None:
+async def saved_traveller_id(user: User) -> dict | None:
     """The ID on this person's profile, or None if they haven't given one (or its file is gone)."""
-    if not user.id_name or id_proof_path(user.id, user.id_proof_ref) is None:
+    if not user.id_name or not await has_id_proof(user.id, user.id_proof_ref):
         return None
     return {
         "id_name": user.id_name,
@@ -137,9 +160,12 @@ def saved_traveller_id(user: User) -> dict | None:
     }
 
 
-def needs_traveller_profile(user: User) -> bool:
-    """Whether the app asks for their meal preference and ID before anything else."""
-    return not user.meal_preference or saved_traveller_id(user) is None
+async def needs_traveller_profile(user: User, saved: dict | None = None) -> bool:
+    """Whether the app asks for their meal preference and ID before anything else. `saved`: their
+    saved_traveller_id when the caller already has it (saves looking for the file again)."""
+    if not user.meal_preference:
+        return True
+    return (saved if saved is not None else await saved_traveller_id(user)) is None
 
 
 def save_traveller_id_to_profile(user: User, ident: dict) -> None:
@@ -168,12 +194,12 @@ async def form_defaults(user_id: int, db: AsyncSession) -> dict:
     request that had one, and the profile's own ID as `saved_id` — so the form can offer to save
     a changed ID as the profile's."""
     user = await db.get(User, user_id)
-    saved = saved_traveller_id(user) if user else None
+    saved = await saved_traveller_id(user) if user else None
     ident = saved
     if ident is None:
         row = await _latest_request(user_id, db, TravelRequest.id_name.is_not(None))
         if row is not None:
-            has_file = id_proof_path(user_id, row.id_proof_ref) is not None
+            has_file = await has_id_proof(user_id, row.id_proof_ref)
             ident = {
                 "id_name": row.id_name,
                 "id_type": row.id_type,

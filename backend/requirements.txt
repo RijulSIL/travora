@@ -16,3 +16,5 @@ xlsxwriter
 fpdf2
 Pillow
 ImageHash
+openpyxl
+defusedxml

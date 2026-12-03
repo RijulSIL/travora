@@ -13,6 +13,7 @@ import PublicIndex from './pages/PublicIndex';
 const LoginPage = lazy(() => import('./pages/auth/LoginPage'));
 const ForgotPasswordPage = lazy(() => import('./pages/auth/ForgotPasswordPage'));
 const AgentBookingPage = lazy(() => import('./pages/public/AgentBookingPage'));
+const AdminConversationPage = lazy(() => import('./pages/public/AdminConversationPage'));
 const AccessDenied = lazy(() => import('./pages/AccessDenied'));
 const ProfilePage = lazy(() => import('./pages/ProfilePage'));
 const ClaimReview = lazy(() => import('./pages/ClaimReview'));
@@ -68,6 +69,9 @@ export default function App() {
         {/* Public, unauthenticated travel-agent booking link — no app shell, no login; the token
             in the URL is the only credential (see public_travel_booking.py). */}
         <Route path="/book/:token" element={<AgentBookingPage />} />
+        {/* An admin's private, no-sign-in link to talk to the travel agents about one trip
+            (see public_agent_messages.py). */}
+        <Route path="/agent-messages/:token" element={<AdminConversationPage />} />
         <Route path="/reset-password" element={<Navigate to="/forgot-password" replace />} />
         <Route path="/access-denied" element={<AccessDenied />} />
         <Route element={<ProtectedRoute />}>

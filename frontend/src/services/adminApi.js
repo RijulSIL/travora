@@ -79,6 +79,8 @@ export const adminApi = {
   // Admin override of stuck approvals (Stuck items page; override_approvals permission).
   overrideItems: () => api.get('/admin/overrides'),
   overrideItem: (kind, id) => api.get(`/admin/overrides/${kind}/${id}`),
+  // Everything about the item, as its approvers see it (the trip / claim / move).
+  overrideDetails: (kind, id) => api.get(`/admin/overrides/${kind}/${id}/details`),
   overrideAct: (kind, id, payload) => api.post(`/admin/overrides/${kind}/${id}`, payload),
   holidays: () => api.get('/admin/holidays'),
   createHoliday: (payload) => api.post('/admin/holidays', payload),

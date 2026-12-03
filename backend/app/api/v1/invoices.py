@@ -1,13 +1,13 @@
 from datetime import date
 from decimal import Decimal
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.core import storage as file_storage
 from app.core.database import get_db
 from app.core.rbac import get_current_claims, require_any_permission, require_permission
 from app.models.reimbursement import ClaimStatus, Invoice, InvoiceField, ReimbursementCategory
@@ -363,13 +363,15 @@ async def invoice_file(
     invoice_id: int,
     claims: dict = Depends(get_current_claims),
     db: AsyncSession = Depends(get_db),
-) -> FileResponse:
+) -> Response:
     invoice = await get_invoice_for_view(invoice_id, int(claims["sub"]), db)
-    filename = invoice.original_filename or f"invoice-{invoice.id}"
-    return FileResponse(
-        path=Path(invoice.storage_path),
+    content = await file_storage.read(invoice.storage_path)
+    if content is None:
+        raise HTTPException(status_code=404, detail="The invoice file is missing from storage")
+    return file_storage.file_response(
+        content,
         media_type=invoice.content_type or "application/octet-stream",
-        filename=filename,
+        filename=invoice.original_filename or f"invoice-{invoice.id}",
     )
 
 

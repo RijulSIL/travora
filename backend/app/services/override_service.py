@@ -250,6 +250,26 @@ async def _claim_waiting(claim: ClaimDraft, db: AsyncSession) -> Waiting | None:
     )
 
 
+async def _trip_summary(req: TravelRequest, db: AsyncSession) -> str:
+    """'Delhi → Mumbai · 18/12/2026'; a multi-city trip's whole route ('Delhi → Paradeep → Gaya →
+    Delhi · 07/01/2027'), whose own from/to are empty."""
+    from app.models.travel_request import TravelRequestLeg
+
+    if req.to_city:
+        return " · ".join(p for p in (f"{req.from_city} → {req.to_city}", format_date(req.travel_date)) if p)
+    legs = (
+        await db.execute(
+            select(TravelRequestLeg)
+            .where(TravelRequestLeg.travel_request_id == req.id)
+            .order_by(TravelRequestLeg.leg_sequence)
+        )
+    ).scalars().all()
+    if not legs:
+        return "Travel request"
+    cities = [legs[0].from_city] + [leg.to_city for leg in legs]
+    return f"{' → '.join(cities)} · {format_date(legs[0].travel_date)}"
+
+
 async def _travel_waiting(req: TravelRequest, db: AsyncSession) -> Waiting | None:
     ref = f"TR-{req.id:04d}"
     base = dict(
@@ -258,14 +278,7 @@ async def _travel_waiting(req: TravelRequest, db: AsyncSession) -> Waiting | Non
         reference=ref,
         employee_user_id=req.employee_user_id,
         employee_name=await _name(req.employee_user_id, db),
-        summary=" · ".join(
-            p
-            for p in (
-                f"{req.from_city} → {req.to_city}" if req.to_city else "Travel request",
-                format_date(req.travel_date),
-            )
-            if p
-        ),
+        summary=await _trip_summary(req, db),
         link=None,
     )
     if req.status == TravelRequestStatus.PENDING_EXCEPTION.value:

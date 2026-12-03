@@ -3,6 +3,7 @@ import { Outlet } from 'react-router-dom';
 
 import { PageTitleProvider } from '../../context/PageTitleContext';
 import WelcomeTour from '../tour/WelcomeTour';
+import TravellerMessagesPopup from '../travel/TravellerMessagesPopup';
 import AppNavbar from './AppNavbar';
 import AppSidebar from './AppSidebar';
 
@@ -35,6 +36,8 @@ export default function AppLayout() {
       </div>
       {/* The welcome tours on Home; opens the phone menu for sidebar stops. */}
       <WelcomeTour setMenuOpen={setMobileOpen} />
+      {/* What the travel desk sent the traveller from the travel agent, waiting for their reply. */}
+      <TravellerMessagesPopup />
     </PageTitleProvider>
   );
 }

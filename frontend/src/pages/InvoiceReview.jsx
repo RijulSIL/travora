@@ -38,7 +38,9 @@ const FIELD_HINTS = { other_tax: 'e.g. foreign VAT or sales tax', expense_catego
 // non-INR invoice (see backend's _persist_parsed_extraction) and must always be confirmed.
 // Informational/analytics-only fields — never block review completion, since a low-confidence
 // guess here just means "confirm the category if you like," not "this invoice can't be trusted."
-const OPTIONAL_FIELD_KEYS = new Set(['supplier_gstin', 'company_gstin', 'expense_category', 'nights']);
+// Never block the review (kept the same as the backend's OPTIONAL_INVOICE_FIELD_KEYS). Many bills —
+// cash memos, kaccha bills, toll and parking slips — have no invoice number.
+const OPTIONAL_FIELD_KEYS = new Set(['invoice_number', 'supplier_gstin', 'company_gstin', 'expense_category', 'nights']);
 
 const MONEY_FIELD_KEYS = new Set([
   'grand_total',

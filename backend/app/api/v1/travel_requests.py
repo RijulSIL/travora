@@ -1,13 +1,13 @@
 """Authenticated travel-request + Travel Desk endpoints (Phase 1)."""
 
 from datetime import date
-from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import storage as file_storage
 from app.core.database import get_db
 from app.core.rbac import (
     get_current_claims,
@@ -431,7 +431,7 @@ async def download_ticket_file(
     if ticket is None:
         raise HTTPException(status_code=404, detail="Ticket not found")
     await svc.assert_can_download_ticket(int(claims["sub"]), _role(claims), ticket, db)
-    content, ctype = svc.read_ticket_bytes(ticket)
+    content, ctype = await svc.read_ticket_bytes(ticket)
     return Response(
         content=content,
         media_type=ctype,
@@ -458,11 +458,11 @@ async def download_supporting_document(
     if doc is None:
         raise HTTPException(status_code=404, detail="Document not found")
     await svc.assert_can_download_supporting_document(int(claims["sub"]), _role(claims), doc, db)
-    path = Path(doc.storage_path)
-    if not path.is_file():
+    content = await file_storage.read(doc.storage_path)
+    if content is None:
         raise HTTPException(status_code=404, detail="Document file missing on server")
     return Response(
-        content=path.read_bytes(),
+        content=content,
         media_type=doc.content_type,
         headers={"Content-Disposition": f'inline; filename="{doc.original_filename}"'},
     )
@@ -477,19 +477,19 @@ async def download_id_proof(
     """The traveller's ID on a request — for them, its approvers, the Travel Desk and admins
     (svc.assert_can_view_id_proof)."""
     from app.models.travel_request import TravelRequest
-    from app.services.travel_id_proof_service import id_proof_path
+    from app.services.travel_id_proof_service import read_id_proof
 
     req = await db.get(TravelRequest, request_id)
     if req is None:
         raise HTTPException(status_code=404, detail="Travel request not found")
     await svc.assert_can_view_id_proof(req, int(claims["sub"]), _role(claims), db)
-    path = id_proof_path(req.employee_user_id, req.id_proof_ref)
-    if path is None:
+    content = await read_id_proof(req.employee_user_id, req.id_proof_ref)
+    if content is None:
         raise HTTPException(status_code=404, detail="No ID is attached to this request")
     return Response(
-        content=path.read_bytes(),
+        content=content,
         media_type=req.id_proof_content_type or "application/octet-stream",
-        headers={"Content-Disposition": f'inline; filename="{req.id_proof_filename or path.name}"'},
+        headers={"Content-Disposition": f'inline; filename="{req.id_proof_filename or req.id_proof_ref}"'},
     )
 
 

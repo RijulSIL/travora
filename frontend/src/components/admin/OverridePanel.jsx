@@ -1,14 +1,61 @@
-import { useState } from 'react';
+import { ArrowUpRight } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 
-import { ApprovalDetailGrid, DetailColumn, FactGrid, NoticeBox, OutcomeBox, RouteTimeline } from '../approvals/ApprovalDetail';
+import { ApprovalDetailGrid, DetailColumn, EYEBROW, FactGrid, NoticeBox, OutcomeBox, RouteTimeline } from '../approvals/ApprovalDetail';
+import ClaimSummaryDetails from '../claims/ClaimSummaryDetails';
+import { RelocationMoveDetails } from '../claims/RelocationApprovalPanel';
+import { TravelTripDetails } from '../travel/TravelApprovalPanel';
 import { adminApi } from '../../services/adminApi';
+import { reimbursementApi } from '../../services/reimbursementApi';
 import { formatDate, formatDatetime, formatRole } from '../../utils/formatters';
 
 /*
  * An admin override of one stuck item (override_service on the server): what it is and where it's
  * waiting, its route, and the override itself — decide the step in place of its approver, skip it,
- * or approve every remaining step. Same three columns as every approval detail view.
+ * or approve every remaining step. Same three columns as every approval detail view. The first
+ * also shows the item in full, as its approvers see it (the trip / the claim / the move), unless
+ * the page already does (`showDetails={false}`, the claim page).
  */
+
+const DETAIL_TITLE = { claim: 'The claim', travel: 'The trip', relocation: 'The move' };
+
+/** The item in full, as its approvers see it. */
+function ItemDetails({ item, details }) {
+  if (details === null) return <p className="m-0 text-[12.5px] text-slate-500">Loading the details…</p>;
+  if (details === 'error') {
+    return <NoticeBox tone="amber">Couldn&apos;t load the details. {item.summary}</NoticeBox>;
+  }
+  if (details.kind === 'travel') {
+    return <TravelTripDetails request={details.request} employeeName={details.employee_name} entitlementText={details.entitlement_text} />;
+  }
+  if (details.kind === 'relocation') return <RelocationMoveDetails row={details.row} />;
+  const previewEvidence = async () => {
+    try {
+      const res = await reimbursementApi.claimRelocationEvidenceBlob(item.item_id);
+      window.open(URL.createObjectURL(res.data), '_blank', 'noopener');
+    } catch {
+      /* the full claim page has it too */
+    }
+  };
+  return (
+    <>
+      <ClaimSummaryDetails
+        claim={details.claim}
+        exceptions={details.exceptions}
+        awaitingExceptions={details.awaiting_exceptions}
+        onPreviewEvidence={previewEvidence}
+        showTrip
+      />
+      <Link
+        to={`/claims/${item.item_id}`}
+        className="inline-flex w-fit items-center gap-1 text-[12.5px] font-bold text-brand hover:underline"
+      >
+        Open the full claim: bills and history <ArrowUpRight size={13} />
+      </Link>
+    </>
+  );
+}
 
 export const KIND_LABEL = { claim: 'Claim', travel: 'Travel request', relocation: 'Relocation' };
 const MIN_REASON = 10;
@@ -72,8 +119,21 @@ export function waitingFor(sinceIso) {
   return days === 1 ? '1 day' : `${days} days`;
 }
 
-export default function OverridePanel({ item, onDone }) {
+export default function OverridePanel({ item, onDone, showDetails = true }) {
   const [action, setAction] = useState(item.actions[0]);
+  const [details, setDetails] = useState(null); // null while loading, 'error', or the item
+  useEffect(() => {
+    if (!showDetails) return undefined;
+    let cancelled = false;
+    setDetails(null);
+    adminApi
+      .overrideDetails(item.kind, item.item_id)
+      .then((res) => !cancelled && setDetails(res.data))
+      .catch(() => !cancelled && setDetails('error'));
+    return () => {
+      cancelled = true;
+    };
+  }, [item.kind, item.item_id, showDetails]);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -101,9 +161,11 @@ export default function OverridePanel({ item, onDone }) {
   };
 
   return (
-    <ApprovalDetailGrid columns="grid-cols-1 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.1fr)]">
+    <ApprovalDetailGrid
+      columns={`grid-cols-1 ${showDetails ? 'lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1.1fr)]' : 'lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.1fr)]'}`}
+    >
       <DetailColumn first title={`${KIND_LABEL[item.kind]} ${item.reference}`} label="What's waiting">
-        <p className="m-0 text-[13px] font-semibold text-ink">{item.summary}</p>
+        {showDetails ? null : <p className="m-0 text-[13px] font-semibold text-ink">{item.summary}</p>}
         <FactGrid
           cols={2}
           facts={[
@@ -119,6 +181,12 @@ export default function OverridePanel({ item, onDone }) {
         />
         {item.route === 'exception' ? (
           <NoticeBox tone="amber">On its exception route: the exception approvers decide it instead of the normal approval steps.</NoticeBox>
+        ) : null}
+        {showDetails ? (
+          <div className="flex flex-col gap-3 border-t border-slate-100 pt-4">
+            <p className={EYEBROW}>{DETAIL_TITLE[item.kind]}</p>
+            <ItemDetails item={item} details={details} />
+          </div>
         ) : null}
       </DetailColumn>
 

@@ -121,7 +121,8 @@ export function TravelerPick({ pick }) {
 
 // `solid`: a plain white card (the agent's page, where the page background shows through the
 // Travel Desk's light tint); the Travel Desk keeps its tinted look.
-export default function SegmentUploadForm({ seg, pick, fields, onChange, onFile, read, onSubmit, busy, isOnlySegment, solid = false }) {
+// `note`: shown under the leg's name (the agent's page: the ticket the company chose for it).
+export default function SegmentUploadForm({ seg, pick, fields, onChange, onFile, read, onSubmit, busy, isOnlySegment, solid = false, note = null }) {
   const filled = read?.filled || [];
   // Everything marked * must be in before the ticket can be saved (the server checks the same).
   const missing = [
@@ -144,6 +145,7 @@ export default function SegmentUploadForm({ seg, pick, fields, onChange, onFile,
         <span>{seg.label}</span>
       </div>
 
+      {note}
       <TravelerPick pick={pick} />
 
       <div className="space-y-1">

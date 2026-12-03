@@ -83,6 +83,34 @@ function routeItems(row, slaLeft, decided) {
 }
 
 /**
+ * A relocation request as its approvers see it: the move, the amount to be approved, when and how
+ * they're travelling, family members and their notes. Pending approvals → Relocation, and
+ * Admin → Stuck items.
+ */
+export function RelocationMoveDetails({ row }) {
+  const details = row.details || {};
+  const name = firstName(row.employee_name);
+  return (
+    <>
+      <Journey from={row.origin_city} to={row.destination_city} icon={Truck} />
+      <FactGrid
+        facts={[
+          { label: 'Amount to be approved', value: row.estimated_amount ? `₹${formatInr(row.estimated_amount)}` : '—' },
+          {
+            label: 'Travel date',
+            value: details.travel_date ? formatDate(details.travel_date) : '—',
+            hint: daysFromToday(details.travel_date),
+          },
+          { label: 'Travel type', value: relocationTravelType(details) },
+          { label: 'Family members', value: details.family_members != null ? String(details.family_members) : '—' },
+        ]}
+      />
+      <Quote title={`Notes from ${name}`} text={details.notes} />
+    </>
+  );
+}
+
+/**
  * Pending Approvals → Relocation: the opened row. Three columns — the move, the approval route,
  * and this approver's decision (comment next to Approve; Reject asks for its reason inline).
  */
@@ -98,7 +126,6 @@ export default function RelocationApprovalPanel({
   onApprove,
   onReject,
 }) {
-  const details = row.details || {};
   const name = firstName(row.employee_name);
   const current = (row.stages || []).find((s) => s.stage_number === row.current_approval_stage);
   const next = (row.stages || []).find((s) => current && s.stage_number > current.stage_number);
@@ -106,20 +133,7 @@ export default function RelocationApprovalPanel({
   return (
     <ApprovalDetailGrid>
       <DetailColumn first title="The move" label="Relocation details">
-        <Journey from={row.origin_city} to={row.destination_city} icon={Truck} />
-        <FactGrid
-          facts={[
-            { label: 'Amount to be approved', value: row.estimated_amount ? `₹${formatInr(row.estimated_amount)}` : '—' },
-            {
-              label: 'Travel date',
-              value: details.travel_date ? formatDate(details.travel_date) : '—',
-              hint: daysFromToday(details.travel_date),
-            },
-            { label: 'Travel type', value: relocationTravelType(details) },
-            { label: 'Family members', value: details.family_members != null ? String(details.family_members) : '—' },
-          ]}
-        />
-        <Quote title={`Notes from ${name}`} text={details.notes} />
+        <RelocationMoveDetails row={row} />
       </DetailColumn>
 
       <DetailColumn title="Approval route">

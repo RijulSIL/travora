@@ -31,7 +31,10 @@ import { claimNewPath } from '../utils/claimRoutes';
 import { billDate, billMatches, billName } from '../utils/bills';
 import { formatDate } from '../utils/formatters';
 
-const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/heic', 'application/pdf'];
+// What the file pickers offer (extensions and types both: some pickers only match one). What a
+// file really is, the server reads from its contents (reimbursement_service._validate_upload) —
+// the type a browser reports is unreliable (none at all for an iPhone photo on Windows).
+const ACCEPT = '.jpg,.jpeg,.png,.heic,.heif,.pdf,image/jpeg,image/png,image/heic,image/heif,application/pdf';
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_INVOICES = 30;
 
@@ -105,10 +108,15 @@ function standing(invoice) {
     return { tone: 'sky', pill: 'Reading…', note: 'Pulling out the amount, GST and vendor' };
   }
   if (invoice.status === 'ERROR' && !isRealInvoiceId(invoice.id)) {
-    return { tone: 'rose', pill: 'Upload failed', note: 'It never reached us — try uploading it again' };
+    // The server's own reason when it turned the file away; otherwise it never got there.
+    return { tone: 'rose', pill: 'Not uploaded', note: invoice.upload_error || 'It never reached us. Check your connection and try again' };
   }
   if (invoice.status === 'ERROR') return { tone: 'rose', pill: "Couldn't read", note: 'Open it to fill in the details yourself' };
   if (invoice.status === 'READY_FOR_REVIEW') {
+    // A bill that couldn't be read is left blank to fill in (reimbursement_service.UNREAD_BILL_NOTE).
+    if (/^This bill couldn't be read/.test(invoice.extraction_error || '')) {
+      return { tone: 'amber', pill: 'Needs your review', note: "We couldn't read it. Type the details in from the bill" };
+    }
     return { tone: 'amber', pill: 'Needs your review', note: foreignAmount(invoice) ? 'Check the ₹ conversion' : 'Check what we read' };
   }
   if (invoice.linked_claim_id && invoice.linked_claim_status === 'DRAFT') {
@@ -188,8 +196,24 @@ export default function InvoiceUpload() {
   };
 
   const { run, error } = useAsyncAction(async (files, category) => {
-    const selected = Array.from(files).slice(0, MAX_INVOICES - activeInvoices.length);
-    if (selected.length === 0) return;
+    const all = Array.from(files);
+    const room = Math.max(0, MAX_INVOICES - activeInvoices.length);
+    const selected = all.slice(0, room);
+    const leftOut = all.slice(room);
+    // Files past the limit are named, never dropped silently.
+    const summary = (count) => {
+      const done = `${count} invoice${count === 1 ? '' : 's'} uploaded.`;
+      if (!leftOut.length) return count ? done : '';
+      return (
+        `${count ? `${count} of ${all.length} uploaded` : 'Nothing uploaded'}: you can keep up to ${MAX_INVOICES} invoices that aren't on a claim, ` +
+        `so ${leftOut.map((file) => file.name).join(', ')} ${leftOut.length === 1 ? 'was' : 'were'} left out. ` +
+        "Put some on a claim or delete ones you don't need, then add the rest."
+      );
+    };
+    if (selected.length === 0) {
+      setMessage(summary(0));
+      return;
+    }
 
     // Create unique placeholders for files in this batch
     const placeholders = selected.map((file, idx) => ({
@@ -214,10 +238,12 @@ export default function InvoiceUpload() {
       const file = selected[i];
       const placeholder = placeholders[i];
 
-      if (!ACCEPTED_TYPES.includes(file.type) || file.size > MAX_FILE_SIZE) {
-        setMessage(`${file.name} skipped. Use JPEG, PNG, HEIC or PDF under 10 MB.`);
-        // Remove placeholder from list
-        setInvoices((current) => current.filter((item) => item.id !== placeholder.id));
+      const fail = (reason) =>
+        setInvoices((current) => current.map((item) => (item.id === placeholder.id ? { ...item, status: 'ERROR', upload_error: reason } : item)));
+      // Too big is clear before sending it; whether it's a real bill (PDF, JPG, PNG, HEIC) the server
+      // reads from the file itself, and says why when it isn't.
+      if (file.size > MAX_FILE_SIZE) {
+        fail('It’s over 10 MB. Make it smaller and upload it again');
         continue;
       }
 
@@ -231,15 +257,22 @@ export default function InvoiceUpload() {
 
         // Replace placeholder with actual invoice
         setInvoices((current) => current.map((item) => (item.id === placeholder.id ? actualInvoice : item)));
-      } catch {
-        // Mark placeholder with error status
-        setInvoices((current) => current.map((item) => (item.id === placeholder.id ? { ...item, status: 'ERROR' } : item)));
+      } catch (err) {
+        // The server's reason for turning it away (not a bill, empty, too big ...), shown on its
+        // row; none when it never got there.
+        const detail = err?.response?.data?.detail;
+        const code = err?.response?.status;
+        fail(
+          code && code < 500 && typeof detail === 'string'
+            ? detail
+            : err?.response
+              ? 'Something went wrong on our side. Try uploading it again'
+              : null,
+        );
       }
     }
 
-    if (uploaded.length) {
-      setMessage(`${uploaded.length} invoice${uploaded.length > 1 ? 's' : ''} uploaded.`);
-    }
+    setMessage(summary(uploaded.length));
   });
 
   // Picked invoices go on a new claim together. A claim takes one type of invoice (each claim
@@ -272,7 +305,11 @@ export default function InvoiceUpload() {
   const handleDrop = (event) => {
     event.preventDefault();
     setDragActive(false);
-    if (isMobile || atCapacity) return;
+    if (isMobile) return;
+    if (atCapacity) {
+      setMessage(`Nothing uploaded: you already have ${MAX_INVOICES} invoices that aren't on a claim. Put some on a claim or delete ones you don't need.`);
+      return;
+    }
     if (event.dataTransfer?.files?.length) handleFilesSelected(event.dataTransfer.files);
   };
 
@@ -392,7 +429,12 @@ export default function InvoiceUpload() {
               <span className="whitespace-nowrap rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">Possible duplicate</span>
             ) : null}
           </div>
-          {s.note ? <span className="truncate text-[11.5px] text-slate-500">{s.note}</span> : null}
+          {/* Two lines, not cut off: a refused upload's reason is what to do about it. */}
+          {s.note ? (
+            <span className="line-clamp-2 text-[11.5px] leading-snug text-slate-500" title={s.note}>
+              {s.note}
+            </span>
+          ) : null}
         </div>
         <div className="order-last flex items-center justify-end gap-0.5 lg:order-7">
           {!isRealInvoiceId(invoice.id) && invoice.status === 'ERROR' ? (
@@ -526,7 +568,7 @@ export default function InvoiceUpload() {
                   className="hidden"
                   multiple
                   type="file"
-                  accept=".jpg,.jpeg,.png,.heic,.pdf"
+                  accept={ACCEPT}
                   disabled={atCapacity}
                   onChange={(event) => handleFilesSelected(event.target.files)}
                 />
@@ -539,7 +581,7 @@ export default function InvoiceUpload() {
                 className="hidden"
                 multiple
                 type="file"
-                accept=".jpg,.jpeg,.png,.heic,.pdf"
+                accept={ACCEPT}
                 disabled={atCapacity}
                 onChange={(event) => handleFilesSelected(event.target.files)}
               />

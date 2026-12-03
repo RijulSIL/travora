@@ -18,7 +18,6 @@ folder) and the submission then refers to it by `ref`, the same way as the trave
 """
 
 import re
-import shutil
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -27,6 +26,7 @@ from uuid import uuid4
 from fastapi import HTTPException, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import storage as file_storage
 from app.core.config import settings
 
 BOOKED_BY_COMPANY = "COMPANY"
@@ -46,29 +46,32 @@ def _pending_folder(user_id: int) -> Path:
 
 
 def pending_ticket_path(user_id: int, ref: str | None) -> Path | None:
-    """Where a user's uploaded-but-not-yet-attached ticket is, or None if `ref` isn't one of theirs."""
+    """Where a user's uploaded-but-not-yet-attached ticket with this ref is kept, or None if `ref`
+    can't be one of theirs. Whether it's really there: has_pending_ticket."""
     if not ref or not _REF.match(ref):
         return None
-    path = _pending_folder(user_id) / ref
-    return path if path.is_file() else None
+    return _pending_folder(user_id) / ref
 
 
-def _save_pending(user_id: int, filename: str | None, content_type: str | None, content: bytes) -> dict:
+async def has_pending_ticket(user_id: int, ref: str | None) -> bool:
+    path = pending_ticket_path(user_id, ref)
+    return path is not None and await file_storage.exists(path)
+
+
+async def _save_pending(user_id: int, filename: str | None, content_type: str | None, content: bytes) -> dict:
     from app.services.travel_request_service import _validate_ticket_file
 
     digest, suffix = _validate_ticket_file(
         filename or "ticket.pdf", content_type or "application/octet-stream", content
     )
-    folder = _pending_folder(user_id)
-    folder.mkdir(parents=True, exist_ok=True)
     ref = f"{digest}{suffix}"
-    (folder / ref).write_bytes(content)
+    await file_storage.save(_pending_folder(user_id) / ref, content, _CONTENT_TYPES[suffix])
     return {"ref": ref, "filename": (filename or f"ticket{suffix}")[:255], "content_type": _CONTENT_TYPES[suffix]}
 
 
 async def store_pending_ticket(user_id: int, file: UploadFile) -> dict:
     """Saves a ticket the employee is about to submit, without reading it."""
-    return _save_pending(user_id, file.filename, file.content_type, await file.read())
+    return await _save_pending(user_id, file.filename, file.content_type, await file.read())
 
 
 def expected_ticket_seqs(trip_type: str, legs: list | None) -> list[int]:
@@ -88,7 +91,7 @@ def clean_booked_by(value: str | None) -> str:
     return booked_by
 
 
-def clean_self_tickets(
+async def clean_self_tickets(
     user_id: int,
     trip_type: str,
     legs: list | None,
@@ -117,7 +120,7 @@ def clean_self_tickets(
     for seq in seqs:
         t = by_seq.get(seq)
         leg = names[seq - 1] if seq - 1 < len(names) else f"leg {seq}"
-        if t is None or pending_ticket_path(user_id, _field(t, "ref")) is None:
+        if t is None or not await has_pending_ticket(user_id, _field(t, "ref")):
             raise HTTPException(status_code=422, detail=f"Attach the ticket for {leg}")
         pnr = " ".join(str(_field(t, "pnr_or_booking_ref") or "").split())
         provider = " ".join(str(_field(t, "provider") or "").split())
@@ -154,13 +157,13 @@ async def attach_self_tickets(req, user_id: int, tickets: list[dict], db: AsyncS
     from app.models.travel_request import TravelRequestTicket
 
     folder = Path(settings.travel_ticket_storage_dir) / str(req.id)
-    folder.mkdir(parents=True, exist_ok=True)
     for t in tickets:
         source = pending_ticket_path(user_id, t["ref"])
-        if source is None:  # checked a moment ago; only defensive
+        content = await file_storage.read(source) if source is not None else None
+        if content is None:  # checked a moment ago; only defensive
             raise HTTPException(status_code=422, detail="A ticket file went missing — attach it again")
         target = folder / t["ref"]
-        shutil.copyfile(source, target)
+        await file_storage.save(target, content, _CONTENT_TYPES[Path(t["ref"]).suffix])
         db.add(
             TravelRequestTicket(
                 travel_request_id=req.id,
@@ -171,7 +174,7 @@ async def attach_self_tickets(req, user_id: int, tickets: list[dict], db: AsyncS
                 original_filename=t["filename"],
                 storage_path=str(target),
                 content_type=_CONTENT_TYPES[Path(t["ref"]).suffix],
-                file_size_bytes=target.stat().st_size,
+                file_size_bytes=len(content),
                 pnr_or_booking_ref=t["pnr"],
                 ticket_amount=t["amount"],
                 external_booking_source=t["provider"],
@@ -321,7 +324,7 @@ async def upload_and_read_ticket(
     if segment is None:
         raise HTTPException(status_code=422, detail="That leg isn't part of this request")
     content = await file.read()
-    stored = _save_pending(user_id, file.filename, file.content_type, content)
+    stored = await _save_pending(user_id, file.filename, file.content_type, content)
     read, problem = await _read_ticket(content, stored["content_type"], segment)
     return {**stored, "leg_sequence": leg_sequence, "read": read, "read_error": problem}
 
@@ -343,7 +346,7 @@ async def submit_self_tickets(
     )
 
     req = await _request_awaiting_tickets(request_id, user_id, db)
-    cleaned = clean_self_tickets(
+    cleaned = await clean_self_tickets(
         user_id, req.trip_type, list(req.legs or []), tickets,
         from_city=req.from_city, to_city=req.to_city, travel_date=req.travel_date, return_date=req.return_date,
     )
@@ -420,7 +423,11 @@ async def claim_ticket_fares(request_id: int, user_id: int, db: AsyncSession) ->
     # A ticket already uploaded as an invoice may already be on a claim: never claim it twice.
     files = []
     for seg, ticket in legs:
-        content = Path(ticket.storage_path).read_bytes()
+        content = await file_storage.read(ticket.storage_path)
+        if content is None:
+            return _claim_outcome(
+                "not_created", f"The ticket file for {seg['label']} is missing, so no claim was created."
+            )
         digest = hashlib.sha256(content).hexdigest()
         already = select(Invoice.id).where(Invoice.uploader_user_id == user_id, Invoice.file_sha256 == digest)
         if await db.scalar(already):
@@ -433,12 +440,11 @@ async def claim_ticket_fares(request_id: int, user_id: int, db: AsyncSession) ->
 
     now = now_ist()
     folder = Path(settings.invoice_storage_dir) / str(user_id)
-    folder.mkdir(parents=True, exist_ok=True)
     invoice_ids = []
     total = Decimal("0.00")
     for seg, ticket, content, digest in files:
         path = folder / f"{digest}{Path(ticket.storage_path).suffix.lower()}"
-        path.write_bytes(content)
+        await file_storage.save(path, content, ticket.content_type or None)
         invoice = Invoice(
             uploader_user_id=user_id,
             file_sha256=digest,

@@ -111,7 +111,9 @@ export function TravellerIdFields({ value, onChange, upload, showErrors = false,
   const pickFile = () => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.pdf,.jpg,.jpeg,.png,.heic';
+    // Extensions and types both: some phone pickers only offer files matching a type. The server
+    // checks what the file really is, whatever it's called.
+    input.accept = '.pdf,.png,.jpg,.jpeg,.heic,application/pdf,image/png,image/jpeg,image/heic';
     input.onchange = async () => {
       const file = input.files?.[0];
       if (!file) return;
@@ -199,7 +201,7 @@ export function TravellerIdFields({ value, onChange, upload, showErrors = false,
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5">
-              <UploadCloud size={15} className="shrink-0" /> Attach your ID: PDF, JPG, PNG or HEIC, up to 10 MB
+              <UploadCloud size={15} className="shrink-0" /> Attach your ID: PDF, PNG, JPG or JPEG, up to 10 MB
             </span>
           )}
         </button>

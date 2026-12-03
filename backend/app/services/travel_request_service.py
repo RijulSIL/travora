@@ -24,6 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core import storage as file_storage
 from app.core.config import settings
 from app.core.timezone import format_date, now_ist, today_ist
 from app.models.auth import Delegation, Role, User
@@ -1374,7 +1375,7 @@ async def _traveller_details(user_id: int, traveller_id: dict | None, db: AsyncS
     from app.services.travel_id_proof_service import clean_meal_preference, clean_passport, clean_traveller_id
 
     t = traveller_id or {}
-    ident = clean_traveller_id(
+    ident = await clean_traveller_id(
         user_id, t.get("id_name"), t.get("id_type"), t.get("id_proof_ref"), t.get("id_proof_filename")
     )
     meal = t.get("meal_preference")
@@ -2525,10 +2526,8 @@ async def upload_ticket_for_request(
     content = await file.read()
     digest, suffix = _validate_ticket_file(file.filename or "ticket.pdf", file.content_type or "application/octet-stream", content)
 
-    storage_root = Path(settings.travel_ticket_storage_dir) / str(request_id)
-    storage_root.mkdir(parents=True, exist_ok=True)
-    path = storage_root / f"{digest}{suffix}"
-    path.write_bytes(content)
+    path = Path(settings.travel_ticket_storage_dir) / str(request_id) / f"{digest}{suffix}"
+    await file_storage.save(path, content, file.content_type or None)
 
     pnr = payload.get("pnr_or_booking_ref")
     notes_emp = payload.get("notes_for_employee")
@@ -2746,10 +2745,8 @@ async def upload_supporting_document(
         file.filename or "document.pdf", file.content_type or "application/octet-stream", content, kind="Document"
     )
 
-    storage_root = Path(settings.travel_ticket_storage_dir) / str(request_id) / "supporting"
-    storage_root.mkdir(parents=True, exist_ok=True)
-    path = storage_root / f"{digest}{suffix}"
-    path.write_bytes(content)
+    path = Path(settings.travel_ticket_storage_dir) / str(request_id) / "supporting" / f"{digest}{suffix}"
+    await file_storage.save(path, content, file.content_type or None)
 
     note = description.strip()[:255] if isinstance(description, str) and description.strip() else None
     doc = TravelRequestSupportingDocument(
@@ -3155,15 +3152,36 @@ def _assert_agents_leg(req: TravelRequest, link, leg_sequence: int) -> None:
         raise HTTPException(status_code=404, detail="That leg isn't on this booking link")
 
 
+AGENT_WAIT_FOR_CHOICE = (
+    "The company hasn't chosen a ticket for this leg yet. Send them options from Messages, and book "
+    "and upload it once they choose one."
+)
+
+
+async def _assert_admin_chose(req: TravelRequest, link, leg_sequence: int, db: AsyncSession) -> None:
+    """The agent books a leg only after an admin has chosen one of their options for it ("Book this
+    one" in the conversation, agent_conversation_service.agreed_choices). A leg that already has a
+    ticket (booked before this rule) can still have it corrected."""
+    from app.services.agent_conversation_service import agreed_choices
+
+    if _ticket_for_leg(req, leg_sequence) is not None:
+        return
+    if leg_sequence not in await agreed_choices(req.id, link.mode, db):
+        raise HTTPException(status_code=409, detail=AGENT_WAIT_FOR_CHOICE)
+
+
 async def agent_booking_summary(token: str, db: AsyncSession) -> dict:
     """Exactly what the agent's public page may show: the route/dates/notes for each of THEIR legs
     (the flight agent sees only the flight legs, ...), which are already ticketed, and the
     traveller's entitlement for that mode — nothing else (no employee id, no other requests, no
     claims or pay data). Reuses travel_entitlement/entitlement_note_text, the same policy-in-effect
     helpers the Travel Desk's own detail panel is built from."""
+    from app.services.agent_conversation_service import agreed_choices
+
     req, link = await resolve_agent_link(token, db)
     owner = await db.get(User, req.employee_user_id)
     employee_name = (owner.full_name or owner.email) if owner else "Traveller"
+    agreed = await agreed_choices(req.id, link.mode, db)
     entitlement = await travel_entitlement(req.employee_user_id, db)
     mine = {s["seq"] for s in agent_segments(req, link.mode)}
     segments = [s for s in build_segments_out(req) if s["seq"] in mine]
@@ -3197,6 +3215,8 @@ async def agent_booking_summary(token: str, db: AsyncSession) -> dict:
                 "travel_date": s["travel_date"],
                 "ticketed": s["ticket"] is not None,
                 "pick": agent_leg_pick(req, s["seq"]),
+                # The option an admin chose for this leg; until then the agent can't book it.
+                "agreed": agreed.get(s["seq"]),
             }
             for s in segments
         ],
@@ -3209,6 +3229,7 @@ async def read_ticket_via_agent(*, token: str, leg_sequence: int, file: UploadFi
     here. Only for a leg on the agent's link."""
     req, link = await resolve_agent_link(token, db)
     _assert_agents_leg(req, link, leg_sequence)
+    await _assert_admin_chose(req, link, leg_sequence, db)
     return await read_ticket_for_leg(request_id=req.id, leg_sequence=leg_sequence, file=file, db=db)
 
 
@@ -3222,6 +3243,7 @@ async def upload_ticket_via_agent(
     notifications."""
     req, link = await resolve_agent_link(token, db)
     _assert_agents_leg(req, link, leg_sequence)
+    await _assert_admin_chose(req, link, leg_sequence, db)
     sender_id = link.sent_by_user_id
     if sender_id is None:
         # Only a link sent before agents were split can lack a sender; never attribute an agent
@@ -3258,11 +3280,11 @@ async def upload_ticket_via_agent(
     return updated_req, ticket, trip
 
 
-def read_ticket_bytes(ticket: TravelRequestTicket) -> tuple[bytes, str]:
-    path = Path(ticket.storage_path)
-    if not path.is_file():
+async def read_ticket_bytes(ticket: TravelRequestTicket) -> tuple[bytes, str]:
+    content = await file_storage.read(ticket.storage_path)
+    if content is None:
         raise HTTPException(status_code=404, detail="Ticket file missing on server")
-    return path.read_bytes(), ticket.content_type
+    return content, ticket.content_type
 
 
 async def list_trips_for_merged_employee_scope(user_id: int, db: AsyncSession) -> list[TravelTrip]:

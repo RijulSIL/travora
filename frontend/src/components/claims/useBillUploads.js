@@ -5,29 +5,21 @@ import { showToast } from '../../store/toastStore';
 
 /*
  * Uploading bills from a claim form: several at once, one after another (the server reads
- * each bill as it arrives, so they can't overlap usefully). Matches the server's rules
- * (reimbursement_service._validate_upload): PDF, JPG, PNG or HEIC, up to 10 MB.
+ * each bill as it arrives, so they can't overlap usefully). The server decides what a file is from
+ * its contents (reimbursement_service._validate_upload: PDF, JPG, PNG or HEIC, up to 10 MB), not
+ * from its name or the type the browser reports, so a phone photo with no extension, or an iPhone
+ * photo Windows reports no type for, goes through. Only empty and too-big files are stopped here,
+ * before they're sent.
  */
 
-export const BILL_ACCEPT = '.pdf,.jpg,.jpeg,.png,.heic';
+export const BILL_ACCEPT = '.pdf,.jpg,.jpeg,.png,.heic,.heif,application/pdf,image/jpeg,image/png,image/heic,image/heif';
 const MAX_BYTES = 10 * 1024 * 1024;
-const TYPE_BY_EXT = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', heic: 'image/heic' };
 
-const extOf = (name) => String(name || '').split('.').pop().toLowerCase();
-
-/** Why a file can't be uploaded, or null when it can. */
+/** Why a file can't be uploaded, or null when it can (whether it's a bill, the server says). */
 function fileProblem(file) {
-  if (!TYPE_BY_EXT[extOf(file.name)]) return 'use a PDF, JPG, PNG or HEIC file';
   if (!file.size) return 'the file is empty';
   if (file.size > MAX_BYTES) return 'it’s over 10 MB. Try a smaller scan or photo';
   return null;
-}
-
-/** Windows browsers often send an iPhone photo (.heic) with no type, which the server refuses,
- * so every file goes up labelled by its extension. */
-function labelled(file) {
-  const type = TYPE_BY_EXT[extOf(file.name)];
-  return file.type === type ? file : new File([file], file.name, { type });
 }
 
 /** Why an upload failed, in words: the server's own reason for a refusal, else a retry hint. */
@@ -59,7 +51,7 @@ export default function useBillUploads({ category, onUploaded }) {
       const file = files[i];
       setUploading({ name: file.name, pct: 0, index: i, count: files.length });
       const formData = new FormData();
-      formData.append('file', labelled(file));
+      formData.append('file', file);
       formData.append('reimbursement_category', category);
       try {
         const response = await reimbursementApi.uploadInvoice(formData, {

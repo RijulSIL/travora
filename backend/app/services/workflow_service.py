@@ -578,12 +578,27 @@ async def has_manager(employee_id: str | None, db: AsyncSession) -> bool:
     return bool(employee and employee.reporting_manager_id)
 
 
+# Someone with no manager skips the Manager step straight to the next one. When Manager is a
+# route's only step, HRBP takes it instead (since 01/12/2026 — before, it waited on nobody).
+NO_MANAGER_FALLBACK_ROLE = Role.HRBP_HR.value
+NO_MANAGER_FALLBACK_LABEL = "HRBP Approval"
+
+
+def with_no_manager_fallback(roles) -> set[str]:
+    """A route's roles plus HRBP when Manager is its only step — HRBP approves on it for people
+    with no manager (see without_manager_step), so their queue must show it."""
+    roles = set(roles)
+    return roles | {NO_MANAGER_FALLBACK_ROLE} if roles == {Role.REPORTING_MANAGER.value} else roles
+
+
 async def without_manager_step(defs: list, employee_id: str | None, db: AsyncSession) -> list:
     """Stage definitions (dicts with route_role) with the Reporting Manager step left out when the
-    subject has no manager. Never empties the route: it's kept when it's the only step."""
+    subject has no manager, so the request goes straight to the next step. Never empties the
+    route: when Manager is the only step, HRBP takes it."""
     if not any(d["route_role"] == Role.REPORTING_MANAGER.value for d in defs) or await has_manager(employee_id, db):
         return defs
-    return [d for d in defs if d["route_role"] != Role.REPORTING_MANAGER.value] or defs
+    kept = [d for d in defs if d["route_role"] != Role.REPORTING_MANAGER.value]
+    return kept or [{**defs[0], "route_role": NO_MANAGER_FALLBACK_ROLE, "label": NO_MANAGER_FALLBACK_LABEL}]
 
 
 async def _without_inapplicable_head(
@@ -596,7 +611,7 @@ async def _without_inapplicable_head(
     if DEPARTMENT_HEAD in kept and not await department_head_applies(employee_id, flow, cfg, db):
         kept = [r for r in kept if r != DEPARTMENT_HEAD] or ["HRBP_HR"]
     if Role.REPORTING_MANAGER.value in kept and not await has_manager(employee_id, db):
-        kept = [r for r in kept if r != Role.REPORTING_MANAGER.value] or kept
+        kept = [r for r in kept if r != Role.REPORTING_MANAGER.value] or [NO_MANAGER_FALLBACK_ROLE]
     return kept
 
 
@@ -1147,10 +1162,10 @@ async def get_approver_scope(role: Role, db: AsyncSession) -> dict:
     # request's chain actually resolves to (see init_travel_request_approval_chain) — reusing
     # it here instead of re-deriving the same fallback independently.
     base_cfg_for_travel = await get_workflow_config(db)
-    travel_roles = {
+    travel_roles = with_no_manager_fallback(
         str(s.get("route_role") or "")
         for s in _without_admin_step(_travel_request_stage_defs(base_cfg_for_travel), TRAVEL_REQUEST_DEFAULT_STAGES)
-    }
+    )
     travel_request = role_val in travel_roles
 
     base_cfg = await get_workflow_config(db)
@@ -1159,7 +1174,7 @@ async def get_approver_scope(role: Role, db: AsyncSession) -> dict:
         route = shared_exception_route(base_cfg, route_key)
         if route_key == TRAVEL_EXCEPTIONS_ROUTE:
             route = travel_exception_roles(route)
-        if role_val in route:
+        if role_val in with_no_manager_fallback(route):
             exceptions += list(types)
     if role_val in ((base_cfg.get("exception_chains") or {}).get("POLICY_APPROVAL") or []):
         exceptions.append("POLICY_APPROVAL")
@@ -1179,12 +1194,14 @@ async def get_approver_scope(role: Role, db: AsyncSession) -> dict:
     ).scalars().all()
     for types in legacy_waiting:
         exceptions += [t for t in (types or []) if t not in exceptions]
-    relocation_roles = {str(s.get("route_role") or "") for s in relocation_request_stage_defs(base_cfg)}
+    relocation_roles = with_no_manager_fallback(
+        str(s.get("route_role") or "") for s in relocation_request_stage_defs(base_cfg)
+    )
 
     # On the self-booked travel route: they approve travel requests.
-    if role_val in {
+    if role_val in with_no_manager_fallback(
         d["route_role"] for d in _without_admin_step(self_booked_stage_defs(base_cfg), SELF_BOOKED_DEFAULT_STAGES)
-    }:
+    ):
         travel_request = True
     # On the CEO's route: they approve the CEO's claims, travel requests and their exceptions (an
     # Admin step there covers the CEO's claims only — NO_ADMIN_TRAVEL_ROUTES).
@@ -2078,7 +2095,8 @@ async def assert_user_can_view_claim_workflow(claim_id: int, user_id: int, db: A
     from app.services.permission_config_service import get_effective_permission_matrix
 
     matrix = await get_effective_permission_matrix(db)
-    viewer_ok = matrix.get(user.role, set()) & {"view_reports", "process_payments"}
+    # Admins who can override a stuck claim (Admin -> Stuck items) can open what they'd decide.
+    viewer_ok = matrix.get(user.role, set()) & {"view_reports", "process_payments", "override_approvals"}
     if viewer_ok:
         return claim
     stages = await _load_stages(claim_id, db)

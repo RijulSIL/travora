@@ -7,6 +7,8 @@ from fastapi import HTTPException, UploadFile, status
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import storage as file_storage
+from app.core.config import settings
 from app.core.timezone import now_ist
 from app.models.auth import User
 from app.models.claim_workflow import ExceptionApproval, ExceptionRequest, ExceptionRequestStatus
@@ -554,10 +556,8 @@ async def upload_boarding_pass(trip_id: int, file: UploadFile, user_id: int, db:
 
     content = await file.read(MAX_BOARDING_PASS_BYTES + 1)
     extension = validate_boarding_pass_file(file.filename, content)
-    directory = Path("storage") / "boarding_passes" / str(user_id)
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"{trip_id}-{uuid4().hex}{extension}"
-    path.write_bytes(content)
+    path = Path(settings.boarding_pass_storage_dir) / str(user_id) / f"{trip_id}-{uuid4().hex}{extension}"
+    await file_storage.save(path, content)
     trip.boarding_pass_path = str(path).replace("\\", "/")
     await db.commit()
     return trip.boarding_pass_path
