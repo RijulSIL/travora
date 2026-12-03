@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from logging.config import fileConfig
 
 from alembic import context
@@ -13,8 +14,9 @@ from app.models import *  # noqa: F403
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
 
-if config.config_file_name is not None:
-    # Keep the app's/uvicorn's loggers alive: migrations run inside the API process on startup.
+# Only when run as `alembic ...`: inside the API (migrations on startup) the app has already set up
+# logging, and alembic.ini's root level (WARN) would silence every INFO line the app logs after it.
+if config.config_file_name is not None and not logging.getLogger().handlers:
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
