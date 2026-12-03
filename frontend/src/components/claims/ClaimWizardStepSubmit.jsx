@@ -6,6 +6,57 @@ import { Card, Note, StepActions, dateSpan, dayMonth, foreignAmount, inr } from 
 const MODE_ICON = { FLIGHT: Plane, TRAIN: Train, BUS: Bus };
 const TRAVEL_TYPE = { PROJECT: 'Project', NON_PROJECT: 'Non-project' };
 
+const DESCRIPTION_MAX = 500;
+const REMARKS_MAX = 1000;
+const FIELD =
+  'mt-1 w-full resize-y rounded-[10px] border border-slate-200 bg-white px-3 py-2 text-[13px] text-ink placeholder:text-slate-400 focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/15';
+
+/** General Reimbursement: what it's for (required) and remarks (optional), for the approvers. */
+function GeneralDetails({ details, onChange }) {
+  const description = details?.description || '';
+  const remarks = details?.remarks || '';
+  return (
+    <div className="space-y-3">
+      <label className="block">
+        <span className="flex items-baseline justify-between gap-2">
+          <span className="text-xs font-bold text-slate-700">
+            Purpose <span className="text-rose-600">*</span>
+          </span>
+          <span className="text-[11px] tabular-nums text-slate-400">
+            {description.length}/{DESCRIPTION_MAX}
+          </span>
+        </span>
+        <textarea
+          value={description}
+          maxLength={DESCRIPTION_MAX}
+          rows={2}
+          onChange={(e) => onChange({ description: e.target.value })}
+          placeholder="What is this reimbursement for? e.g. Client dinner with ACME team on 28/11"
+          className={FIELD}
+        />
+      </label>
+      <label className="block">
+        <span className="flex items-baseline justify-between gap-2">
+          <span className="text-xs font-bold text-slate-700">
+            Remarks <span className="font-medium text-slate-400">optional</span>
+          </span>
+          <span className="text-[11px] tabular-nums text-slate-400">
+            {remarks.length}/{REMARKS_MAX}
+          </span>
+        </span>
+        <textarea
+          value={remarks}
+          maxLength={REMARKS_MAX}
+          rows={2}
+          onChange={(e) => onChange({ remarks: e.target.value })}
+          placeholder="Anything else your approvers should know"
+          className={FIELD}
+        />
+      </label>
+    </div>
+  );
+}
+
 function Fact({ label, children }) {
   return (
     <div className="min-w-0">
@@ -27,6 +78,9 @@ export default function ClaimWizardStepSubmit({
   onBack,
   onSubmit,
   submitting,
+  // General Reimbursement only: {description, remarks} and onDetailsChange(patch).
+  details,
+  onDetailsChange,
 }) {
   const selectedTrips = trips
     .filter((trip) => selectedTripIds.includes(trip.id))
@@ -37,10 +91,14 @@ export default function ClaimWizardStepSubmit({
   // flagged expense) and only sends the claim once every reason is filled in.
   const flagged = (claim?.expenses || []).filter((expense) => expense.exception_reason_required);
   const exceptionCount = flagged.length;
+  const asksDetails = Boolean(isGeneral && onDetailsChange);
+  const missingDescription = asksDetails && !String(details?.description || '').trim();
 
   return (
     <>
       <Card title="Check and submit" sub="This is what goes to your approvers.">
+        {asksDetails ? <GeneralDetails details={details} onChange={onDetailsChange} /> : null}
+
         {!isGeneral ? (
           <div className="grid gap-3 sm:grid-cols-2">
             <Fact label="Trip">
@@ -147,10 +205,16 @@ export default function ClaimWizardStepSubmit({
         onNext={onSubmit}
         nextLabel="Submit claim"
         nextIcon={<Send size={14} />}
-        nextDisabled={!declarationChecked}
+        nextDisabled={!declarationChecked || missingDescription}
         busy={submitting}
         busyLabel="Submitting…"
-        title={exceptionCount ? `You'll give a reason for ${exceptionCount} policy exception${exceptionCount > 1 ? 's' : ''} next` : undefined}
+        title={
+          missingDescription
+            ? 'Add the purpose of this reimbursement'
+            : exceptionCount
+              ? `You'll give a reason for ${exceptionCount} policy exception${exceptionCount > 1 ? 's' : ''} next`
+              : undefined
+        }
       />
     </>
   );

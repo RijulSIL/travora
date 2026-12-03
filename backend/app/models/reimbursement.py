@@ -186,6 +186,10 @@ class ClaimDraft(Base):
     relocation_request_id: Mapped[int | None] = mapped_column(ForeignKey("relocation_requests.id"), index=True)
     undertaking_accepted_at: Mapped[datetime | None] = mapped_column(DateTime)
     undertaking_text: Mapped[str | None] = mapped_column(Text)
+    # General Reimbursement claims: given on the Submit step — what it's for (required to submit)
+    # and anything else the approvers should know (optional). Shown to the approvers.
+    description: Mapped[str | None] = mapped_column(Text)
+    remarks: Mapped[str | None] = mapped_column(Text)
     claim_reference: Mapped[str | None] = mapped_column(String(32), index=True)
     current_approval_stage: Mapped[int | None] = mapped_column(Integer)
     # "CEO_REQUESTS" on the CEO's own claims (they follow the Approval Matrix's CEO's requests

@@ -1,5 +1,6 @@
 import { Check } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { istToday } from '../../utils/formatters';
 
 /*
  * Shared building blocks for every approval detail view (Pending Approvals rows, Exception
@@ -17,8 +18,7 @@ export function firstName(name) {
 /** "in 7 days" / "tomorrow" / "today" / "3 days ago". */
 export function daysFromToday(isoDate) {
   if (!isoDate) return null;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  const today = istToday();
   const target = new Date(`${String(isoDate).slice(0, 10)}T00:00:00`);
   if (Number.isNaN(target.getTime())) return null;
   const days = Math.round((target - today) / 86400000);

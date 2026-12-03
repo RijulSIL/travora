@@ -364,6 +364,23 @@ export default function ClaimDetail() {
         <div className="flex min-w-0 flex-col gap-4 px-5 py-[18px]" aria-label="The claim">
           <div className={EYEBROW}>The claim</div>
 
+          {claim.description || claim.remarks ? (
+            <div className="space-y-2.5 rounded-[10px] border border-slate-200 px-3.5 py-3">
+              {claim.description ? (
+                <div>
+                  <div className={EYEBROW}>Purpose</div>
+                  <p className="mt-1 whitespace-pre-wrap break-words text-[13px] font-semibold text-ink">{claim.description}</p>
+                </div>
+              ) : null}
+              {claim.remarks ? (
+                <div>
+                  <div className={EYEBROW}>Remarks</div>
+                  <p className="mt-1 whitespace-pre-wrap break-words text-[13px] text-slate-700">{claim.remarks}</p>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           <div>
             <div className={`${EYEBROW} mb-1.5`}>Expenses ({expenses.length})</div>
             <div className="overflow-hidden rounded-[10px] border border-slate-200">

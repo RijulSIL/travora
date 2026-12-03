@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import storage as file_storage
 from app.core.config import settings
-from app.core.timezone import now_ist
+from app.core.timezone import now_ist, today_ist
 from app.models.auth import User
 from app.models.claim_workflow import ExceptionApproval, ExceptionRequest, ExceptionRequestStatus
 from app.models.employee import Employee
@@ -211,7 +211,7 @@ async def search_flights(from_city: str, to_city: str, travel_date: date, user_i
     impact_level = await _get_user_impact_level_code(user_id, db)
     allowed = FLIGHT_ALLOWED_CLASSES.get(impact_level, {"ECONOMY"})
     inventory = _mock_flight_inventory(from_city, to_city, travel_date)
-    days_in_advance = (travel_date - date.today()).days
+    days_in_advance = (travel_date - today_ist()).days
 
     if impact_level in LEVELS_REQUIRING_AIR_UNLOCK:
         has_unlock = await _has_completed_exception_chain(user_id, "AIR_TRAVEL_UNLOCK", db)

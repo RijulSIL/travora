@@ -26,7 +26,6 @@ const FIELD_LABELS = {
   sgst: 'SGST',
   igst: 'IGST',
   other_tax: 'Other tax',
-  is_tatkal: 'Tatkal ticket',
   expense_category: 'Expense category',
   nights: 'Nights (hotel bills)',
 };
@@ -395,20 +394,6 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
 
   const renderInput = (field, { large = false } = {}) => {
     const k = field.field_key;
-    if (k === 'is_tatkal') {
-      return (
-        <label className="flex cursor-pointer items-center gap-2 text-[13px] text-slate-700">
-          <input
-            type="checkbox"
-            checked={normalizeStr(values[k]).toLowerCase() === 'true'}
-            onChange={(event) => onFieldChange(k, event.target.checked ? 'true' : 'false', field)}
-            disabled={isLocked}
-            className="h-4 w-4 rounded border-slate-300 accent-brand disabled:opacity-60"
-          />
-          Booked under Tatkal
-        </label>
-      );
-    }
     if (k === 'invoice_date') {
       // Held as 'YYYY-MM-DD'; shown and typed as DD/MM/YYYY.
       return (

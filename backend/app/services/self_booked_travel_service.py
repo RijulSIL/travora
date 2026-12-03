@@ -474,7 +474,6 @@ async def claim_ticket_fares(request_id: int, user_id: int, db: AsyncSession) ->
             "igst": "0.00",
             "other_tax": "0.00",
             "payment_mode": "Online",
-            "is_tatkal": "false",
             "expense_category": category_name,
         }
         for key, value in values.items():

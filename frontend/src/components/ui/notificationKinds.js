@@ -1,6 +1,6 @@
 import { AlertTriangle, BadgeCheck, Flag, HandCoins, IndianRupee, Info, RefreshCcw } from 'lucide-react';
 
-import { formatDate, formatTime, formatWeekdayDate } from '../../utils/formatters';
+import { formatDate, formatTime, formatWeekdayDate, istParts } from '../../utils/formatters';
 
 // Label, colours and icon for each kind of notification (Notifications page and the bell panel).
 export const KIND = {
@@ -14,7 +14,11 @@ export const KIND = {
 };
 export const kindOf = (category) => KIND[category] || KIND.SYSTEM;
 
-const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+// The day on the IST calendar (as a UTC midnight, only to count days between two of them).
+const dayStart = (d) => {
+  const p = istParts(d);
+  return Date.UTC(p.y, p.mo - 1, p.d);
+};
 /** "Today", "Yesterday", "Thu, 15/10/2026", or "02/10/2026" once it's a week or more back. */
 export function dayLabel(date, now) {
   const diff = Math.round((dayStart(now) - dayStart(date)) / 86400000);

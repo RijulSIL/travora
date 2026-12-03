@@ -6,7 +6,7 @@ import DateInput from '../../components/ui/DateInput';
 import { TipBody, useFloatingTip } from '../../components/ui/FloatingTip';
 import { useSetPageTitle } from '../../context/PageTitleContext';
 import { reimbursementApi } from '../../services/reimbursementApi';
-import { formatDate } from '../../utils/formatters';
+import { formatDate, istToday } from '../../utils/formatters';
 
 /*
  * Team Spend: what a manager's team has claimed and where it goes. Everything is worked out from
@@ -204,7 +204,7 @@ export default function TeamSpend() {
     };
   }, []);
 
-  const now = useMemo(() => new Date(), []);
+  const now = useMemo(() => istToday(), []);
   const team = useMemo(
     () =>
       claims.map((c) => ({

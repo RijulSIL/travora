@@ -1,4 +1,3 @@
-from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
@@ -6,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.rbac import get_current_claims, require_any_permission, require_mfa, require_permission
+from app.core.timezone import today_ist
 from app.models.expense_category import ExpenseCategory
 from app.models.policy import PolicyStatus, PolicyVersion
 from app.schemas.common import BlacklistCheckRequest, ExpenseCategoryIn
@@ -123,7 +123,7 @@ async def list_expense_categories(
 ) -> list[dict]:
     resolved_policy_version_id = policy_version_id
     if resolved_policy_version_id is None:
-        active_version = await get_active_policy_version(date.today(), db)
+        active_version = await get_active_policy_version(today_ist(), db)
         resolved_policy_version_id = active_version.id
     categories = (
         await db.execute(

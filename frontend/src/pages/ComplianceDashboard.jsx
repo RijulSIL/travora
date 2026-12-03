@@ -11,7 +11,7 @@ import useBodyScrollLock from '../hooks/useBodyScrollLock';
 import { usePagination } from '../hooks/usePagination';
 import { useSetPageTitle } from '../context/PageTitleContext';
 import { reimbursementApi } from '../services/reimbursementApi';
-import { describeExceptionType, formatRole } from '../utils/formatters';
+import { describeExceptionType, formatRole, istToday } from '../utils/formatters';
 
 /*
  * Compliance: where claims go over policy (GET reports/policy-violations — over-cap expenses by
@@ -49,7 +49,7 @@ const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2,
 
 /** from_date / to_date for the chosen period (YYYY-MM-DD, or '' for open). */
 function periodDates(period, from, to) {
-  const now = new Date();
+  const now = istToday();
   const y = now.getFullYear();
   const m = now.getMonth();
   const start = { month: new Date(y, m, 1), '3m': new Date(y, m - 2, 1), '6m': new Date(y, m - 5, 1), year: new Date(y, 0, 1) }[period];

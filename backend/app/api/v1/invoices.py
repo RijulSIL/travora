@@ -32,6 +32,10 @@ from app.services.reimbursement_service import (
     validate_gstin,
 )
 
+# An invoice can be deleted when it isn't on a claim, or only on a rejected or sent-back one
+# (reimbursement_service.delete_invoice takes it off those first).
+_DELETABLE_WITH_CLAIM_STATUS = {None, ClaimStatus.REJECTED, ClaimStatus.SENT_BACK}
+
 router = APIRouter(
     prefix="/invoices",
     tags=["invoices"],
@@ -276,7 +280,7 @@ async def list_invoices(
             "is_locked": claim_status in INVOICE_LOCKING_CLAIM_STATUSES,
             # Matches delete_invoice: a rejected-only history doesn't block deletion,
             # only a still-active (non-rejected) claim link does.
-            "can_delete": claim_status is None or claim_status == ClaimStatus.REJECTED,
+            "can_delete": claim_status in _DELETABLE_WITH_CLAIM_STATUS,
         }
         invoices_list.append(inv_dict)
 
@@ -345,7 +349,7 @@ async def invoice_extraction(
     invoice_dict["linked_claim_status"] = claim_status.value if claim_status else None
     invoice_dict["is_archived"] = claim_status in INVOICE_ARCHIVING_CLAIM_STATUSES
     invoice_dict["is_locked"] = claim_status in INVOICE_LOCKING_CLAIM_STATUSES
-    invoice_dict["can_delete"] = claim_status is None or claim_status == ClaimStatus.REJECTED
+    invoice_dict["can_delete"] = claim_status in _DELETABLE_WITH_CLAIM_STATUS
     return {
         **invoice_dict,
         "fields": fields,
@@ -425,7 +429,7 @@ async def remove_invoice_from_draft(
     invoice_dict["linked_claim_status"] = claim_status.value if claim_status else None
     invoice_dict["is_archived"] = claim_status in INVOICE_ARCHIVING_CLAIM_STATUSES
     invoice_dict["is_locked"] = claim_status in INVOICE_LOCKING_CLAIM_STATUSES
-    invoice_dict["can_delete"] = claim_status is None or claim_status == ClaimStatus.REJECTED
+    invoice_dict["can_delete"] = claim_status in _DELETABLE_WITH_CLAIM_STATUS
     return invoice_dict
 
 

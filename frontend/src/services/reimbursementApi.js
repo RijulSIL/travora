@@ -41,6 +41,8 @@ export const reimbursementApi = {
   uploadMyIdProof: (formData) =>
     api.post('me/id-proof', formData, { headers: { 'Content-Type': 'multipart/form-data' }, suppressErrorToast: true }),
   saveTravellerProfile: (payload) => api.put('me/traveller-profile', payload, { suppressErrorToast: true }),
+  // "Skip for now" on the travel details screen after the first sign-in (added later on My profile).
+  skipTravellerProfile: () => api.post('me/traveller-profile/skip', {}, { suppressErrorToast: true }),
   myIdProofBlob: () => api.get('me/id-proof', { responseType: 'blob' }),
   // A welcome tour was finished or skipped; answers with the new pending_tours / available_tours.
   recordTour: (tour, outcome) => api.post(`me/tours/${tour}`, { outcome }, { suppressErrorToast: true }),

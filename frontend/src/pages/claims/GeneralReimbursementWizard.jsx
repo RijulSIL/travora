@@ -51,6 +51,9 @@ export default function GeneralReimbursementWizard() {
   const [saving, setSaving] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [declarationChecked, setDeclarationChecked] = useState(false);
+  // What it's for (required) and remarks (optional), given on the Submit step for the approvers.
+  const [details, setDetails] = useState({ description: '', remarks: '' });
+  const changeDetails = (patch) => setDetails((prev) => ({ ...prev, ...patch }));
   const [exceptionsOpen, setExceptionsOpen] = useState(false);
   const [submittedClaim, setSubmittedClaim] = useState(null);
 
@@ -81,6 +84,8 @@ export default function GeneralReimbursementWizard() {
         if (cancelled) return;
         setClaim(detail.data);
         setSelectedInvoiceIds(detail.data.invoice_ids || []);
+        // A sent-back claim opens with what it was submitted with.
+        setDetails({ description: detail.data.description || '', remarks: detail.data.remarks || '' });
       } catch {
         showToast('Could not load claim to edit', 'error');
       }
@@ -99,6 +104,7 @@ export default function GeneralReimbursementWizard() {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed.selectedInvoiceIds) setSelectedInvoiceIds(parsed.selectedInvoiceIds);
+        if (parsed.details) setDetails({ description: parsed.details.description || '', remarks: parsed.details.remarks || '' });
       }
     } catch {
       // ignore parse errors
@@ -109,11 +115,11 @@ export default function GeneralReimbursementWizard() {
   useEffect(() => {
     if (effectiveEditId) return; // Don't auto-save if editing a backend claim
     try {
-      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ selectedInvoiceIds }));
+      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ selectedInvoiceIds, details }));
     } catch {
       // storage unavailable (private window) — the draft just isn't kept
     }
-  }, [selectedInvoiceIds, effectiveEditId]);
+  }, [selectedInvoiceIds, details, effectiveEditId]);
 
   // Enforced server-side too (assert_invoices_eligible_for_claim) — filter here so it never
   // offers a Travel or Relocation invoice that would fail validation on save.
@@ -157,7 +163,11 @@ export default function GeneralReimbursementWizard() {
     if (!claim?.id) return;
     setSubmitting(true);
     try {
-      const response = await reimbursementApi.submitClaim(claim.id, { exceptions });
+      const response = await reimbursementApi.submitClaim(claim.id, {
+        exceptions,
+        description: details.description.trim(),
+        remarks: details.remarks.trim() || null,
+      });
       const submitted = response?.data || claim;
       localStorage.removeItem(DRAFT_STORAGE_KEY);
       showToast(`Reimbursement submitted successfully. Claim ID: ${submitted.claim_reference || `CLM-${submitted.id}`}`, 'success');
@@ -242,6 +252,8 @@ export default function GeneralReimbursementWizard() {
           onBack={() => setCurrentStep(1)}
           onSubmit={submit}
           submitting={submitting || saving || Boolean(uploadingInvoice)}
+          details={details}
+          onDetailsChange={changeDetails}
         />
       ) : null}
 

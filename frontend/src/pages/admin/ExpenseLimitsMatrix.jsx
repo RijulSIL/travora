@@ -5,6 +5,7 @@ import { BTN_GHOST, BTN_MAIN, CARD, ErrorNote, PolicyHead, Seg, VersionBar, useC
 import { useSetPageTitle } from '../../context/PageTitleContext';
 import { useAsyncAction } from '../../hooks/useAsyncAction';
 import { adminApi } from '../../services/adminApi';
+import { todayIst } from '../../utils/formatters';
 
 const FIELDS = [
   ['hotel', 'Hotel'],
@@ -134,7 +135,7 @@ export default function ExpenseLimitsMatrix() {
     const url = URL.createObjectURL(res.data);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `expense-limits-v${version?.version_number || versionId}-${new Date().toLocaleDateString('en-CA')}.xlsx`;
+    a.download = `expense-limits-v${version?.version_number || versionId}-${todayIst()}.xlsx`;
     document.body.appendChild(a);
     a.click();
     a.remove();

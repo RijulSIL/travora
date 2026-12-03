@@ -2,7 +2,7 @@ import { ArrowRight, Check, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 
-import { formatDate, formatTime, formatWeekdayDate } from '../../utils/formatters';
+import { formatDate, formatTime, formatWeekdayDate, istHour, istToday } from '../../utils/formatters';
 import { TipBody, useFloatingTip } from '../ui/FloatingTip';
 
 /*
@@ -28,9 +28,9 @@ export function dayOf(value) {
   return new Date(y, m - 1, d);
 }
 
+/** Today on the IST calendar (a Date at local midnight). */
 export function today() {
-  const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return istToday();
 }
 
 export const daysBetween = (a, b) => Math.round((b - a) / DAY);
@@ -68,7 +68,7 @@ export function slaText(deadline, now = Date.now()) {
 }
 
 function greeting() {
-  const h = new Date().getHours();
+  const h = istHour();
   return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
 }
 

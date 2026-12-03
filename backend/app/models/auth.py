@@ -62,6 +62,9 @@ class User(Base):
     id_proof_ref: Mapped[str | None] = mapped_column(String(80), nullable=True)
     id_proof_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     id_proof_content_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # When they chose "Skip for now" on that setup screen (2026-12-03): it doesn't stop them again,
+    # and they add the details on My profile whenever they like. NULL = never skipped.
+    traveller_setup_skipped_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # The welcome tours on Home they've seen: {tour key: "finished" | "skipped" | "existing"}.
     # A tour for their role that isn't in here starts by itself (onboarding_tour_service).
     tours_seen: Mapped[dict | None] = mapped_column(JSON, nullable=True)

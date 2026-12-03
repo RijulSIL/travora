@@ -7,18 +7,19 @@ import DateInput from '../../components/ui/DateInput';
 import { TipBody, useFloatingTip } from '../../components/ui/FloatingTip';
 import { useSetPageTitle } from '../../context/PageTitleContext';
 import { reimbursementApi } from '../../services/reimbursementApi';
+import { istToday } from '../../utils/formatters';
 
 const pad = (n) => String(n).padStart(2, '0');
 const toISO = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const monthBounds = (shift = 0) => {
-  const now = new Date();
+  const now = istToday();
   const start = new Date(now.getFullYear(), now.getMonth() + shift, 1);
   const end = new Date(now.getFullYear(), now.getMonth() + shift + 1, 0);
   return { from_date: toISO(start), to_date: toISO(end), label: start.toLocaleString('en-IN', { month: 'short' }), long: start.toLocaleString('en-IN', { month: 'long', year: 'numeric' }) };
 };
 // Indian financial year: 1 April to 31 March.
 const financialYear = () => {
-  const now = new Date();
+  const now = istToday();
   const startYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
   return { from_date: `${startYear}-04-01`, to_date: `${startYear + 1}-03-31` };
 };

@@ -10,47 +10,96 @@ export const formatCurrency = (amount) =>
  * Dates are shown as DD/MM/YYYY everywhere (04/11/2026), with the time as "04/11/2026, 2:05 pm".
  * Always format through these helpers — never toLocaleDateString / toLocaleString, whose output
  * depends on the viewer's browser language (a US browser shows 11/04/2026).
+ *
+ * Every time is shown in IST, whatever timezone the viewer's computer is set to. The API labels
+ * its times "+05:30" (backend app/core/ist_json.py); one without a zone is read as IST too.
  */
 const pad2 = (n) => String(n).padStart(2, '0');
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
+const CALENDAR_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+// A date-time with no zone ("2026-11-04T14:05:00"): IST, as every time from the API is.
+const NO_ZONE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/;
 
 /**
  * A Date from an API value (or a Date). A plain 'YYYY-MM-DD' is a calendar day, so it's read as
  * that day locally — new Date('2026-11-04') is UTC midnight, which is the 3rd west of Greenwich.
- * null when there's no valid date.
+ * A date-time with no zone is IST. null when there's no valid date.
  */
 export const toDate = (value) => {
   if (value == null || value === '') return null;
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
-  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value).trim());
-  const d = day ? new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])) : new Date(value);
+  const text = String(value).trim();
+  const day = CALENDAR_DAY.exec(text);
+  const d = day
+    ? new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3]))
+    : new Date(NO_ZONE.test(text) ? `${text.replace(' ', 'T')}+05:30` : text);
   return Number.isNaN(d.getTime()) ? null : d;
+};
+
+/**
+ * What the date and clock read in IST for an API value or a Date: {y, mo (1–12), d, h, mi, s, wd}.
+ * A calendar day ('YYYY-MM-DD', or a Date at local midnight, as date fields make) is that same day.
+ */
+export const istParts = (value) => {
+  if (value == null || value === '') return null;
+  const day = typeof value === 'string' ? CALENDAR_DAY.exec(value.trim()) : null;
+  const local = value instanceof Date && !value.getHours() && !value.getMinutes() && !value.getSeconds() && !value.getMilliseconds();
+  if (day || local) {
+    const [y, mo, d] = day ? [Number(day[1]), Number(day[2]), Number(day[3])] : [value.getFullYear(), value.getMonth() + 1, value.getDate()];
+    return { y, mo, d, h: 0, mi: 0, s: 0, wd: new Date(Date.UTC(y, mo - 1, d)).getUTCDay() };
+  }
+  const instant = toDate(value);
+  if (!instant) return null;
+  const ist = new Date(instant.getTime() + IST_OFFSET_MS);
+  return {
+    y: ist.getUTCFullYear(),
+    mo: ist.getUTCMonth() + 1,
+    d: ist.getUTCDate(),
+    h: ist.getUTCHours(),
+    mi: ist.getUTCMinutes(),
+    s: ist.getUTCSeconds(),
+    wd: ist.getUTCDay(),
+  };
+};
+
+/** Today's date in IST as 'YYYY-MM-DD' (what date fields and the API take). */
+export const todayIst = () => {
+  const p = istParts(new Date(Date.now() + 1)); // never exactly local midnight, so read as a moment
+  return `${p.y}-${pad2(p.mo)}-${pad2(p.d)}`;
+};
+
+/** The hour (0–23) on the IST clock now. */
+export const istHour = () => istParts(new Date(Date.now() + 1)).h;
+
+/** Today in IST as a Date at local midnight — for working out days and months as on an IST calendar. */
+export const istToday = () => {
+  const [y, mo, d] = todayIst().split('-').map(Number);
+  return new Date(y, mo - 1, d);
 };
 
 /** DD/MM/YYYY. '' when there's no date. */
 export const formatDate = (value) => {
-  const d = toDate(value);
-  return d ? `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()}` : '';
+  const p = istParts(value);
+  return p ? `${pad2(p.d)}/${pad2(p.mo)}/${p.y}` : '';
 };
 
 /** 12-hour time: "2:05 pm". */
 export const formatTime = (value) => {
-  const d = toDate(value);
-  if (!d) return '';
-  const h = d.getHours();
-  return `${h % 12 || 12}:${pad2(d.getMinutes())} ${h < 12 ? 'am' : 'pm'}`;
+  const p = istParts(value);
+  return p ? `${p.h % 12 || 12}:${pad2(p.mi)} ${p.h < 12 ? 'am' : 'pm'}` : '';
 };
 
 /** DD/MM/YYYY, h:mm am|pm — "04/11/2026, 2:05 pm". */
 export const formatDatetime = (value) => {
-  const d = toDate(value);
-  return d ? `${formatDate(d)}, ${formatTime(d)}` : '';
+  const p = istParts(value);
+  return p ? `${pad2(p.d)}/${pad2(p.mo)}/${p.y}, ${p.h % 12 || 12}:${pad2(p.mi)} ${p.h < 12 ? 'am' : 'pm'}` : '';
 };
 
 /** "Wed, 04/11/2026" — where the day of the week helps (travel legs, trips). */
 export const formatWeekdayDate = (value) => {
-  const d = toDate(value);
-  return d ? `${WEEKDAYS[d.getDay()]}, ${formatDate(d)}` : '';
+  const p = istParts(value);
+  return p ? `${WEEKDAYS[p.wd]}, ${formatDate(value)}` : '';
 };
 
 /** Text from the API with ISO days in it ("Delhi → Mumbai · 2026-10-02–2026-10-18") with each shown as DD/MM/YYYY. */
@@ -152,7 +201,9 @@ export const describeExceptionType = (type) =>
   EXCEPTION_TYPE_DESCRIPTIONS[type] || 'No further detail is available for this exception type.';
 
 export const formatRelative = (dateString) => {
-  const diff = Date.now() - new Date(dateString).getTime();
+  const d = toDate(dateString);
+  if (!d) return '';
+  const diff = Date.now() - d.getTime();
   const sec = Math.floor(diff / 1000);
   if (sec < 30) return 'just now';
   if (sec < 3600) return `${Math.floor(sec / 60)} minutes ago`;

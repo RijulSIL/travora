@@ -9,7 +9,7 @@ import { useSetPageTitle } from '../../context/PageTitleContext';
 import useBodyScrollLock from '../../hooks/useBodyScrollLock';
 import useToast from '../../hooks/useToast';
 import { reimbursementApi } from '../../services/reimbursementApi';
-import { formatDate, formatDatetime } from '../../utils/formatters';
+import { formatDate, formatDatetime, istToday } from '../../utils/formatters';
 
 /*
  * Compliance reports: run one of the four server reports (GET reports/{type}), download it, or
@@ -76,7 +76,7 @@ function slaLength(seconds) {
 function reportParams(reportKey, period, from, to, level) {
   const params = {};
   if (REPORTS[reportKey].dateField) {
-    const now = new Date();
+    const now = istToday();
     const y = now.getFullYear();
     const m = now.getMonth();
     const start = { month: new Date(y, m, 1), '3m': new Date(y, m - 2, 1), year: new Date(y, 0, 1) }[period];

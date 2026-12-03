@@ -8,7 +8,7 @@ import Skeleton from '../../components/ui/Skeleton';
 import { useSetPageTitle } from '../../context/PageTitleContext';
 import useToast from '../../hooks/useToast';
 import { adminApi } from '../../services/adminApi';
-import { formatDate } from '../../utils/formatters';
+import { formatDate, istToday } from '../../utils/formatters';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const SHORT = MONTHS.map((m) => m.slice(0, 3));
@@ -83,10 +83,7 @@ function Month({ year, month, byDate, todayIso, selected, onPick }) {
 export default function HolidayCalendar() {
   useSetPageTitle('Holiday Calendar');
   const { showToast } = useToast();
-  const today = useMemo(() => {
-    const d = new Date();
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  }, []);
+  const today = useMemo(() => istToday(), []);
   const todayIso = isoOf(today);
 
   const [rows, setRows] = useState(null);

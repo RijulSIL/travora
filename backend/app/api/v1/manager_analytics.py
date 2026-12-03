@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.rbac import get_current_claims, require_permission
+from app.core.timezone import today_ist
 from app.models.auth import User
 from app.models.employee import Employee
 from app.models.reimbursement import ClaimDraft, ClaimExpense
@@ -56,7 +57,7 @@ async def get_team_spend(
         team_monthly_budget = float(effective_budget) if effective_budget is not None else None
 
     # Aggregate spend by month for the last 6 months
-    today = date.today()
+    today = today_ist()
     six_months_ago = today - relativedelta(months=5)
     start_date = date(six_months_ago.year, six_months_ago.month, 1)
 

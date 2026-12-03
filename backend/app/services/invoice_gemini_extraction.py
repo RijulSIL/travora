@@ -34,7 +34,6 @@ Return JSON with this exact structure:
     "sgst": {"value": "decimal string", "confidence": 0-100},
     "igst": {"value": "decimal string", "confidence": 0-100},
     "other_tax": {"value": "see other_tax rule below", "confidence": 0-100},
-    "is_tatkal": {"value": "true or false", "confidence": 0-100},
     "expense_category": {"value": "see expense_category rule below", "confidence": 0-100},
     "nights": {"value": "see nights rule below", "confidence": 0-100},
     "is_kaccha_bill": {"value": "see is_kaccha_bill rule below", "confidence": 0-100}

@@ -6,7 +6,7 @@ import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer,
 import { useSetPageTitle } from '../../context/PageTitleContext';
 import { reimbursementApi } from '../../services/reimbursementApi';
 import { useAuthStore } from '../../store/authStore';
-import { formatDate } from '../../utils/formatters';
+import { formatDate, istToday } from '../../utils/formatters';
 
 // Deeper/more saturated than the old palette (which read flat) — brand green always lands on
 // whichever category is largest, since the backend already returns rows sorted by amount desc.
@@ -33,7 +33,7 @@ function renderCategorySliceLabel({ cx, cy, midAngle, innerRadius, outerRadius, 
 }
 
 function boundsThisMonth() {
-  const now = new Date();
+  const now = istToday();
   const y = now.getFullYear();
   const m = now.getMonth();
   const pad = (n) => String(n).padStart(2, '0');

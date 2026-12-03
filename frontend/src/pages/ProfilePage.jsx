@@ -11,7 +11,7 @@ import useToast from '../hooks/useToast';
 import api, { currentRefreshToken } from '../services/api';
 import { reimbursementApi } from '../services/reimbursementApi';
 import { useAuthStore } from '../store/authStore';
-import { formatRole, showsManager } from '../utils/formatters';
+import { formatDate, formatRole, showsManager } from '../utils/formatters';
 
 const SPECIAL = /[!@#$%^&*()_+={}[\]|\\:;"'<>,.?/~`-]/;
 const PASSWORD_RULES = [
@@ -24,7 +24,7 @@ const PASSWORD_RULES = [
   ['Not the temporary password', (v) => v !== 'Welcome@123', 'Choose a password other than the temporary one'],
 ];
 const inr = (v) => `₹${Number(v || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
-const fmtDay = (v) => new Date(v).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+const fmtDay = (v) => formatDate(v); // DD/MM/YYYY, on the IST calendar
 const errorText = (err, fallback) => err?.response?.data?.detail || fallback;
 const EYEBROW = 'text-[10.5px] font-extrabold uppercase tracking-[0.07em] text-slate-400';
 
@@ -296,6 +296,8 @@ function PasswordCard({ email }) {
 function TravelDetailsCard({ profile, onSaved }) {
   const { showToast } = useToast();
   const saved = profile?.traveller_id;
+  // Skipped after the first sign-in (or never given): added here whenever they like.
+  const missing = !saved || !profile?.meal_preference;
   const [editing, setEditing] = useState(false);
   const [meal, setMeal] = useState('');
   const [ident, setIdent] = useState(EMPTY_TRAVELLER_ID);
@@ -362,11 +364,16 @@ function TravelDetailsCard({ profile, onSaved }) {
     <section aria-label="Travel details" className={CARD}>
       <CardHead title="Travel details" sub="New travel requests are filled in from these">
         {!editing ? (
-          <button type="button" className={BTN_GHOST} onClick={startEdit}>
-            Edit
+          <button type="button" className={missing ? BTN_MAIN : BTN_GHOST} onClick={startEdit}>
+            {missing ? 'Add' : 'Edit'}
           </button>
         ) : null}
       </CardHead>
+      {!editing && missing ? (
+        <p className="mx-4 mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+          Not added yet. Add your meal preference and ID once, and every travel request is filled in from them.
+        </p>
+      ) : null}
       {editing ? (
         <form className="flex flex-col gap-3 px-4 py-3.5" onSubmit={save} noValidate>
           <Problem>{error}</Problem>

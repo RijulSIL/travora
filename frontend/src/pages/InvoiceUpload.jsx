@@ -66,6 +66,9 @@ const UPLOAD_CATEGORIES = [
 ];
 const CATEGORY = Object.fromEntries(UPLOAD_CATEGORIES.map((c) => [c.value, c]));
 
+// Claims whose bills can be taken off them (reimbursement_service.INVOICE_REMOVABLE_CLAIM_STATUSES).
+const REMOVABLE_FROM = new Set(['DRAFT', 'SENT_BACK', 'REJECTED']);
+
 const CLAIM_STATE = {
   SUBMITTED: 'Submitted',
   IN_APPROVAL: 'In approval',
@@ -370,6 +373,9 @@ export default function InvoiceUpload() {
     const cat = CATEGORY[invoice.reimbursement_category];
     const foreign = foreignAmount(invoice);
     const isInDraft = invoice.linked_claim_id && invoice.linked_claim_status === 'DRAFT';
+    // Bills on a draft, a sent-back or a rejected claim can be taken off it (and, except on a
+    // draft, deleted outright: the server takes them off the claim first).
+    const canRemove = Boolean(invoice.linked_claim_id) && REMOVABLE_FROM.has(invoice.linked_claim_status);
     const canDelete = isRealInvoiceId(invoice.id) && !reading && invoice.can_delete !== false;
     const total = invoice.total_amount != null && invoice.total_amount !== '' ? Number(invoice.total_amount) : null;
     const pickTitle = !claimable
@@ -458,16 +464,18 @@ export default function InvoiceUpload() {
               {invoice.status === 'READY_FOR_REVIEW' ? 'Review' : 'Open'}
             </Link>
           )}
-          {isInDraft ? (
+          {canRemove ? (
             <button
               type="button"
               onClick={() => releaseFromDraft(invoice)}
               disabled={releasingId === invoice.id}
               className="whitespace-nowrap px-1.5 text-[11.5px] font-bold text-amber-700 hover:underline disabled:opacity-50"
+              title={isInDraft ? undefined : `Take it off ${invoice.linked_claim_reference || 'the claim'} so you can put it on another claim`}
             >
-              {releasingId === invoice.id ? 'Removing…' : 'Remove from draft'}
+              {releasingId === invoice.id ? 'Removing…' : isInDraft ? 'Remove from draft' : 'Remove from claim'}
             </button>
-          ) : (
+          ) : null}
+          {isInDraft ? null : (
             <button
               type="button"
               onClick={() => {
@@ -760,7 +768,15 @@ export default function InvoiceUpload() {
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title="Delete this invoice?"
-        description={deleteTarget ? `"${deleteTarget.original_filename}" will be permanently removed. This can't be undone.` : ''}
+        description={
+          deleteTarget
+            ? `"${deleteTarget.original_filename}" will be permanently removed${
+                deleteTarget.linked_claim_id && deleteTarget.linked_claim_status === 'SENT_BACK'
+                  ? `, and taken off ${deleteTarget.linked_claim_reference || 'its claim'}`
+                  : ''
+              }. This can't be undone.`
+            : ''
+        }
         confirmLabel={deleting ? 'Deleting…' : 'Delete'}
         confirmVariant="danger"
         onConfirm={confirmDelete}

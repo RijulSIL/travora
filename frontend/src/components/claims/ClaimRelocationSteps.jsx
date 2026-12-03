@@ -1,7 +1,7 @@
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Eye, FileCheck2, Send, Truck, UploadCloud } from 'lucide-react';
 import { useState } from 'react';
 
-import { formatDate, formatDatetime, formatRole } from '../../utils/formatters';
+import { formatDate, formatDatetime, formatRole, todayIst } from '../../utils/formatters';
 import DateInput from '../ui/DateInput';
 
 /** The trip purpose every relocation claim carries — seeded by backend migration f4c1a7e2b905, see
@@ -148,7 +148,7 @@ function RelocationForm({ hasApproval, travelOptions, routeText, busy, onSubmit 
   const [file, setFile] = useState(null);
   const [errors, setErrors] = useState({});
   const set = (key) => (e) => setValues((prev) => ({ ...prev, [key]: e.target.value }));
-  const today = new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD, local
+  const today = todayIst(); // YYYY-MM-DD, IST
   const projectCodes = travelOptions?.project_codes || [];
 
   const pickFile = () => {

@@ -12,10 +12,12 @@ import { clearSession, useAuthStore } from '../../store/authStore';
 const LABEL = 'mb-1.5 block text-sm font-semibold text-slate-700';
 
 /*
- * After the first sign-in (and the new password), everyone gives their meal preference and their
- * ID before they can use the app — ProtectedRoute shows this instead of any page until both are
- * saved (/me needs_traveller_profile). Travel requests are filled in from it; it can be changed
- * on My profile. Someone who already raised travel requests starts with the ID from their last one.
+ * After the first sign-in (and the new password), everyone is asked for their meal preference and
+ * their ID — ProtectedRoute shows this instead of any page until both are saved or they choose
+ * "Skip for now" (/me needs_traveller_profile). Skipped, it doesn't come back: they add them on My
+ * profile whenever they like, and until then each travel request asks for the ID. Travel requests
+ * are filled in from it. Someone who already raised travel requests starts with the ID from their
+ * last one.
  */
 export default function TravellerSetupPage() {
   const navigate = useNavigate();
@@ -26,6 +28,7 @@ export default function TravellerSetupPage() {
   const [uploading, setUploading] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [skipping, setSkipping] = useState(false);
   const [error, setError] = useState(null);
 
   const firstName = String(profile?.full_name || '').trim().split(/\s+/)[0];
@@ -77,6 +80,20 @@ export default function TravellerSetupPage() {
     }
   };
 
+  const skip = async () => {
+    setError(null);
+    setSkipping(true);
+    try {
+      const res = await reimbursementApi.skipTravellerProfile();
+      showToast('You can add your meal preference and ID any time on My profile.', 'info');
+      // needs_traveller_profile is now false, so ProtectedRoute shows the page that was asked for.
+      useAuthStore.getState().setProfile(res.data);
+    } catch {
+      setError('Couldn’t skip this just now. Try again, or fill in your details.');
+      setSkipping(false);
+    }
+  };
+
   const signOut = async () => {
     try {
       const token = currentRefreshToken();
@@ -103,8 +120,8 @@ export default function TravellerSetupPage() {
             <AuthMobileLogo />
             <h1 className="text-3xl font-extrabold tracking-tight text-slate-900">Your Travel Details</h1>
             <p className="mt-2 text-sm font-medium text-slate-500">
-              Welcome{firstName ? `, ${firstName}` : ''}. One last step before you start: your travel requests are filled in from these, and you can change
-              them any time on My profile.
+              Welcome{firstName ? `, ${firstName}` : ''}. Your travel requests are filled in from these. You can skip this for now and add them any time
+              on My profile.
             </p>
           </div>
 
@@ -146,13 +163,23 @@ export default function TravellerSetupPage() {
               />
             </section>
 
-            <button
-              type="submit"
-              disabled={saving || uploading}
-              className="btn-primary h-12 w-full text-[15px] shadow-lg shadow-brand/25 transition-all hover:-translate-y-0.5 hover:shadow-xl hover:shadow-brand/40"
-            >
-              {saving ? 'Saving…' : 'Save and Continue'}
-            </button>
+            <div className="space-y-2.5">
+              <button
+                type="submit"
+                disabled={saving || uploading || skipping}
+                className="btn-primary h-12 w-full text-[15px] shadow-lg shadow-brand/25 transition-all hover:-translate-y-0.5 hover:shadow-xl hover:shadow-brand/40"
+              >
+                {saving ? 'Saving…' : 'Save and Continue'}
+              </button>
+              <button
+                type="button"
+                onClick={skip}
+                disabled={saving || skipping}
+                className="h-11 w-full rounded-xl border border-slate-200 bg-white text-sm font-bold text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-800 disabled:opacity-50"
+              >
+                {skipping ? 'One moment…' : 'Skip for now'}
+              </button>
+            </div>
           </form>
 
           <div className="mt-6 text-center lg:text-left">

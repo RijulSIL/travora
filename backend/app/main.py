@@ -17,11 +17,13 @@ from app.core.db_bootstrap import (
     run_migrations_to_head,
     run_seed,
 )
+from app.core.ist_json import ISTJSONResponse
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Travora API", version="0.1.0")
+# Every time in the API's JSON is labelled IST ("+05:30"), so browsers anywhere read it right.
+app = FastAPI(title="Travora API", version="0.1.0", default_response_class=ISTJSONResponse)
 
 
 

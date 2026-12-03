@@ -204,6 +204,10 @@ class ClaimSubmitIn(BaseModel):
     exceptions: list[ClaimSubmitExceptionIn] = Field(default_factory=list)
     # Relocation claims only: the employee ticked "I accept" on the relocation undertaking.
     undertaking_accepted: bool = False
+    # General Reimbursement claims only: what it's for (required) and remarks (optional). Left
+    # out, a resubmitted claim keeps what it had (reimbursement_service.clean_general_details).
+    description: str | None = Field(None, max_length=2000)
+    remarks: str | None = Field(None, max_length=4000)
 
 
 class ClaimDraftOut(BaseModel):
@@ -231,6 +235,8 @@ class ClaimDraftOut(BaseModel):
     relocation_request_id: int | None = None
     undertaking_accepted_at: datetime | None = None
     undertaking_text: str | None = None
+    description: str | None = None
+    remarks: str | None = None
     approved_amount: Decimal | None = None
     payment_utr: str | None = None
     payment_amount: Decimal | None = None

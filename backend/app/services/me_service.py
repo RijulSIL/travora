@@ -299,7 +299,9 @@ async def build_me_profile(user_id: int, db: AsyncSession) -> MeOut:
         or (user_is_a_manager and bool(delegatable_matrix.get(Role.REPORTING_MANAGER, set()))),
         is_manager=user_is_a_manager,
         must_change_password=bool(user.must_change_password),
-        needs_traveller_profile=await needs_traveller_profile(user, saved_id),
+        # The setup screen after the first sign-in, unless they chose "Skip for now" on it.
+        needs_traveller_profile=user.traveller_setup_skipped_at is None
+        and await needs_traveller_profile(user, saved_id),
         meal_preference=user.meal_preference,
         traveller_id=TravellerIdOut(**saved_id) if saved_id else None,
         pending_tours=pending_tours(user),

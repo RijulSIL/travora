@@ -114,6 +114,35 @@ async def save_traveller_profile(
         raise HTTPException(status_code=404, detail="User not found") from None
 
 
+@router.post("/me/traveller-profile/skip", response_model=MeOut)
+async def skip_traveller_profile(
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> MeOut:
+    """"Skip for now" on the travel details screen after the first sign-in: it won't stop them
+    again. They add their meal preference and ID on My profile when they like (until then each
+    travel request asks for the ID)."""
+    from app.core.timezone import now_ist
+
+    user_id = int(claims["sub"])
+    user = await db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.traveller_setup_skipped_at is None:
+        user.traveller_setup_skipped_at = now_ist()
+        await log_event(
+            entity_type="user",
+            entity_id=str(user_id),
+            action="traveller_profile_skipped",
+            actor_id=user_id,
+            old=None,
+            new={"traveller_setup_skipped_at": user.traveller_setup_skipped_at.isoformat()},
+            db=db,
+        )
+        await db.commit()
+    return await build_me_profile(user_id, db)
+
+
 @router.post("/me/tours/{tour}", response_model=TourStateOut)
 async def record_my_tour(
     tour: str,

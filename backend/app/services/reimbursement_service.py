@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import storage as file_storage
 from app.core.config import settings
 from app.core.policy_defaults import CATEGORY_DAY_VISIT, CONVEYANCE_MODES
-from app.core.timezone import now_ist
+from app.core.timezone import now_ist, today_ist
 from app.models.auth import User
 from app.models.claim_workflow import NotificationCategory
 from app.models.employee import Employee
@@ -91,6 +91,10 @@ MAX_INVOICES_PER_CLAIM = 30
 # Nor does a missing invoice number (since 02/12/2026): cash memos, kaccha bills, toll and parking
 # slips often have none.
 OPTIONAL_INVOICE_FIELD_KEYS = {"invoice_number", "supplier_gstin", "company_gstin", "expense_category", "nights"}
+# Bill fields no longer asked for (03/12/2026: "Tatkal ticket" removed from review). New bills don't
+# get them; on bills that already have one it's not shown and never holds the review back. A
+# tatkal already confirmed on an older bill still counts where claims check for it.
+RETIRED_INVOICE_FIELD_KEYS = {"is_tatkal"}
 GSTIN_PATTERN = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 
 # A claim in any of these states moves its invoices to the Archived Invoices view
@@ -465,9 +469,9 @@ async def _find_category(
     resolved_policy_version_id = policy_version_id
     if resolved_policy_version_id is None:
         try:
-            version = await get_active_policy_version(travel_date or date.today(), db)
+            version = await get_active_policy_version(travel_date or today_ist(), db)
         except HTTPException:
-            version = await get_active_policy_version(date.today(), db)
+            version = await get_active_policy_version(today_ist(), db)
         resolved_policy_version_id = version.id
     result = await db.execute(
         select(ExpenseCategory)
@@ -566,7 +570,6 @@ async def _persist_parsed_extraction(invoice: Invoice, parsed: dict, db: AsyncSe
         "sgst",
         "igst",
         "other_tax",
-        "is_tatkal",
         "expense_category",
         "nights",
     ]
@@ -642,13 +645,13 @@ async def _persist_parsed_extraction(invoice: Invoice, parsed: dict, db: AsyncSe
         # (_rescale_line_items_to_total), and the invoice can't go on a claim before that.
         converted_grand_total = (converted_value or str(original_foreign_total), forced_confidence)
 
-    travel_date = date.today()
+    travel_date = today_ist()
     idate = extracted.get("invoice_date", ("", Decimal(0)))[0]
     if idate:
         try:
             travel_date = date.fromisoformat(str(idate)[:10])
         except ValueError:
-            travel_date = date.today()
+            travel_date = today_ist()
 
     line_raw: list[dict] = list(parsed.get("line_items") or [])
     if is_foreign_currency and line_raw and original_foreign_total > 0:
@@ -941,13 +944,13 @@ async def run_invoice_extraction(invoice: Invoice, db: AsyncSession) -> None:
 UNREAD_BILL_NOTE = "This bill couldn't be read automatically — type each value in from the bill."
 # The fields of a bill that couldn't be read: left blank (confidence 0, so review won't pass until
 # they're typed in from the bill) — never made up. Only a few defaults that aren't read off the bill
-# start filled, and each still needs a click to confirm (60): no tax, INR, not tatkal.
+# start filled, and each still needs a click to confirm (60): no tax, INR.
 _UNREAD_BLANK = (
     "vendor_name", "supplier_gstin", "company_gstin", "invoice_number", "invoice_date",
     "place_of_supply", "payment_mode", "grand_total", "total_taxable_value",
 )
 _UNREAD_DEFAULTS = {
-    "currency": "INR", "cgst": "0.00", "sgst": "0.00", "igst": "0.00", "other_tax": "0.00", "is_tatkal": "false",
+    "currency": "INR", "cgst": "0.00", "sgst": "0.00", "igst": "0.00", "other_tax": "0.00",
 }
 
 
@@ -959,7 +962,7 @@ async def run_unread_extraction(invoice: Invoice, db: AsyncSession) -> None:
     category is guessed from the file name, as before."""
     line_category = classify_line(filename=invoice.original_filename)
     category_name = line_category.name
-    category = await _find_category(line_category.lookup_names, db, travel_date=date.today())
+    category = await _find_category(line_category.lookup_names, db, travel_date=today_ist())
     taxable = tax = total = Decimal("0.00")
     extracted_fields = {
         **{key: ("", Decimal("0.00")) for key in _UNREAD_BLANK},
@@ -1017,7 +1020,11 @@ async def get_invoice_extraction(
 ) -> tuple[Invoice, list, list]:
     invoice = await get_invoice_for_view(invoice_id, user_id, db)
     fields = (
-        await db.execute(select(InvoiceField).where(InvoiceField.invoice_id == invoice_id))
+        await db.execute(
+            select(InvoiceField).where(
+                InvoiceField.invoice_id == invoice_id, InvoiceField.field_key.not_in(RETIRED_INVOICE_FIELD_KEYS)
+            )
+        )
     ).scalars().all()
     line_items = (
         await db.execute(select(InvoiceLineItem).where(InvoiceLineItem.invoice_id == invoice_id))
@@ -1224,7 +1231,7 @@ async def update_invoice_fields(
 
     review_complete = True
     for field in field_by_key.values():
-        if field.field_key in OPTIONAL_INVOICE_FIELD_KEYS:
+        if field.field_key in OPTIONAL_INVOICE_FIELD_KEYS or field.field_key in RETIRED_INVOICE_FIELD_KEYS:
             continue
         upd = payload_map.get(field.field_key)
         final_val = (upd.final_value if upd is not None else None)
@@ -1255,28 +1262,57 @@ async def update_invoice_fields(
     return invoice
 
 
+# Claims a bill can be taken off (and deleted from): a draft, one sent back to the employee, or a
+# rejected one. Anything submitted and still in approval, approved or paid keeps its bills.
+EDITABLE_CLAIM_STATUSES = (ClaimStatus.DRAFT, ClaimStatus.SENT_BACK)
+INVOICE_REMOVABLE_CLAIM_STATUSES = (*EDITABLE_CLAIM_STATUSES, ClaimStatus.REJECTED)
+
+
+async def _take_off_claims(invoice_id: int, db: AsyncSession, *, only_claim_id: int | None = None) -> None:
+    """Takes the bill off its draft / sent-back / rejected claims (or just `only_claim_id`). A draft
+    or sent-back claim's expense lines and totals are worked out again from the bills left on it;
+    a rejected claim's record is kept as it was. Doesn't commit."""
+    rows = (
+        await db.execute(
+            select(ClaimDraft)
+            .join(ClaimInvoice, ClaimInvoice.claim_id == ClaimDraft.id)
+            .where(ClaimInvoice.invoice_id == invoice_id, ClaimDraft.status.in_(INVOICE_REMOVABLE_CLAIM_STATUSES))
+        )
+    ).scalars().all()
+    for claim in rows:
+        if only_claim_id is not None and claim.id != only_claim_id:
+            continue
+        await db.execute(
+            delete(ClaimInvoice).where(ClaimInvoice.claim_id == claim.id, ClaimInvoice.invoice_id == invoice_id)
+        )
+        if claim.status in EDITABLE_CLAIM_STATUSES:
+            remaining = (
+                await db.execute(select(ClaimInvoice.invoice_id).where(ClaimInvoice.claim_id == claim.id))
+            ).scalars().all()
+            await _rebuild_claim_expenses(claim, list(remaining), db)
+
+
 async def release_invoice_from_draft(invoice_id: int, user_id: int, db: AsyncSession) -> Invoice:
-    """Unlink an invoice from its current claim — but only while that claim is still a
-    DRAFT. A submitted (or further along) claim is never touched here; that's what
-    INVOICE_LOCKING_CLAIM_STATUSES / delete_invoice's own check already guards. This exists
-    because an invoice attached to an untouched draft otherwise has no way back into the
-    "unlinked" pool a new claim's invoice picker draws from, short of reopening that exact
-    draft, unchecking it, and saving — see the invoice picker's `unlinked` filter."""
+    """Takes an invoice off its claim, so it's back with the bills that can go on a new one: from a
+    draft, a claim sent back to the employee (its totals are worked out again from the bills left
+    on it), or a rejected claim (kept as it was — every rejected claim lets go of the bill). A
+    claim that's submitted, in approval, approved or paid keeps its bills."""
     invoice = _ensure_invoice_owner(await db.get(Invoice, invoice_id), user_id)
     claim_id, claim_reference, claim_status = await get_invoice_claim_link(invoice_id, db)
     if claim_id is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This invoice isn't attached to any claim.")
-    if claim_status != ClaimStatus.DRAFT:
+    if claim_status not in INVOICE_REMOVABLE_CLAIM_STATUSES:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
-                f"This invoice can only be removed from a claim that's still a draft — "
+                f"This invoice can only be taken off a draft, sent-back or rejected claim — "
                 f"{claim_reference or f'claim #{claim_id}'} is {claim_status.value.replace('_', ' ').title()}."
             ),
         )
-    await db.execute(
-        delete(ClaimInvoice).where(ClaimInvoice.claim_id == claim_id, ClaimInvoice.invoice_id == invoice_id)
-    )
+    if claim_status == ClaimStatus.REJECTED:
+        await _take_off_claims(invoice_id, db)  # every rejected claim it was on
+    else:
+        await _take_off_claims(invoice_id, db, only_claim_id=claim_id)
     await db.commit()
     await db.refresh(invoice)
     return invoice
@@ -1285,23 +1321,34 @@ async def release_invoice_from_draft(invoice_id: int, user_id: int, db: AsyncSes
 async def delete_invoice(invoice_id: int, user_id: int, db: AsyncSession) -> None:
     invoice = _ensure_invoice_owner(await db.get(Invoice, invoice_id), user_id)
 
-    # A rejected claim releases its invoices (same rule as assert_invoices_eligible_for_claim) —
-    # only a still-live or already-paid claim keeps this invoice locked down.
-    blocking_claim_id = (
+    # A rejected or sent-back claim lets go of its invoices (a sent-back one has its totals worked
+    # out again without it); a draft's must be taken off it first, and a claim that's submitted,
+    # in approval, approved or paid keeps its invoices.
+    blocking = (
         await db.execute(
-            select(ClaimInvoice.claim_id)
+            select(ClaimInvoice.claim_id, ClaimDraft.claim_reference, ClaimDraft.status)
             .join(ClaimDraft, ClaimDraft.id == ClaimInvoice.claim_id)
-            .where(ClaimInvoice.invoice_id == invoice_id, ClaimDraft.status != ClaimStatus.REJECTED)
+            .where(
+                ClaimInvoice.invoice_id == invoice_id,
+                ClaimDraft.status.not_in((ClaimStatus.REJECTED, ClaimStatus.SENT_BACK)),
+            )
         )
-    ).scalars().first()
-    if blocking_claim_id is not None:
+    ).first()
+    if blocking is not None:
+        name = blocking[1] or f"claim #{blocking[0]}"
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"This invoice is attached to claim #{blocking_claim_id}. Remove it from the claim before deleting.",
+            detail=(
+                f"This invoice is in the draft {name}. Remove it from the draft before deleting."
+                if blocking[2] == ClaimStatus.DRAFT
+                else f"This invoice is on {name}, which is {blocking[2].value.replace('_', ' ').lower()}. "
+                "It can be deleted if the claim is sent back or rejected."
+            ),
         )
 
-    # Any remaining links are to rejected claims only — drop them so the FK to this
-    # invoice doesn't block the delete below; the claim record itself is untouched.
+    # Off its sent-back claims (totals worked out again) and rejected ones (kept as they were),
+    # so the FK to this invoice doesn't block the delete below.
+    await _take_off_claims(invoice_id, db)
     await db.execute(delete(ClaimInvoice).where(ClaimInvoice.invoice_id == invoice_id))
 
     # Clear other invoices' duplicate flag pointing at this one before it disappears.
@@ -2358,7 +2405,19 @@ async def _create_or_update_claim_draft_impl(
             raise HTTPException(status_code=403, detail=f"Trip {trip_id} cannot be linked to this claim")
         db.add(ClaimTrip(claim_id=claim.id, trip_id=trip_id))
 
-    expenses, gst_summary = await _build_claim_expenses(claim, payload.invoice_ids, db)
+    expenses = await _rebuild_claim_expenses(claim, payload.invoice_ids, db)
+    await db.commit()
+    await db.refresh(claim)
+    await annotate_expense_exceptions(claim, expenses, db)
+    return claim, expenses, payload.invoice_ids, payload.trip_ids
+
+
+async def _rebuild_claim_expenses(claim: ClaimDraft, invoice_ids: list[int], db: AsyncSession) -> list[ClaimExpense]:
+    """The claim's expense lines and totals (compliance report) worked out again from these
+    invoices — when a draft is saved, and when a bill is taken off a draft or sent-back claim.
+    Doesn't commit."""
+    await db.execute(delete(ClaimExpense).where(ClaimExpense.claim_id == claim.id))
+    expenses, gst_summary = await _build_claim_expenses(claim, invoice_ids, db)
     exceptions = [
         {
             "category_name": expense.category_name,
@@ -2377,10 +2436,7 @@ async def _create_or_update_claim_draft_impl(
         "net_payable": str(total_claimed - (claim.advance_received or Decimal("0"))),
         **late_submission_flags(claim.compliance_report),
     }
-    await db.commit()
-    await db.refresh(claim)
-    await annotate_expense_exceptions(claim, expenses, db)
-    return claim, expenses, payload.invoice_ids, payload.trip_ids
+    return expenses
 
 
 async def annotate_expense_exceptions(
@@ -2542,12 +2598,43 @@ async def list_claims_all(
     return (await db.execute(query)).scalars().all()
 
 
+# A General Reimbursement's purpose (stored as `description`) and remarks, given on the Submit step:
+# the purpose is required.
+GENERAL_DESCRIPTION_MAX = 500
+GENERAL_REMARKS_MAX = 1000
+
+
+def clean_general_details(
+    description: str | None, remarks: str | None, *, current: ClaimDraft | None = None
+) -> tuple[str, str | None]:
+    """(description, remarks) for a General Reimbursement claim being submitted. Either left out
+    (None) keeps what the claim already has — a sent-back claim resubmitted. The description is
+    required; remarks may be empty."""
+    if description is None and current is not None:
+        description = current.description
+    if remarks is None and current is not None:
+        remarks = current.remarks
+    description = (description or "").strip()
+    remarks = (remarks or "").strip() or None
+    if not description:
+        raise HTTPException(status_code=422, detail="Add the purpose of this reimbursement")
+    if len(description) > GENERAL_DESCRIPTION_MAX:
+        raise HTTPException(
+            status_code=422, detail=f"Keep the purpose under {GENERAL_DESCRIPTION_MAX} characters"
+        )
+    if remarks and len(remarks) > GENERAL_REMARKS_MAX:
+        raise HTTPException(status_code=422, detail=f"Keep the remarks under {GENERAL_REMARKS_MAX} characters")
+    return description, remarks
+
+
 async def submit_claim(
     claim_id: int,
     user_id: int,
     db: AsyncSession,
     exception_reasons: list[dict] | None = None,
     undertaking_accepted: bool = False,
+    description: str | None = None,
+    remarks: str | None = None,
 ) -> ClaimDraft:
     """Submit a draft (or sent-back) claim. Every flagged expense still needing an exception
     must come with a reason in `exception_reasons` ({exception_type, category_name, reason}) —
@@ -2575,6 +2662,9 @@ async def submit_claim(
             exclude_claim_id=claim.id,
             claim_category=claim.reimbursement_category,
         )
+
+    if claim.reimbursement_category == ReimbursementCategory.GENERAL:
+        claim.description, claim.remarks = clean_general_details(description, remarks, current=claim)
 
     relocation = None
     if claim.reimbursement_category == ReimbursementCategory.RELOCATION:

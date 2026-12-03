@@ -326,6 +326,8 @@ async def submit_employee_claim(
             db,
             exception_reasons=exception_reasons,
             undertaking_accepted=bool(payload and payload.undertaking_accepted),
+            description=payload.description if payload else None,
+            remarks=payload.remarks if payload else None,
         )
         # Reloaded after submitting: its exceptions and statuses have just changed.
         _claim, expenses, invoice_ids, trip_ids = await get_claim_bundle(claim.id, int(claims["sub"]), db)

@@ -6,7 +6,7 @@ import { adminApi } from '../../services/adminApi';
 import { CLAIM_STAGE, TRAVEL_MODES, TRAVEL_STATUS, allRows } from '../reports/statusPalette';
 import { TipBody, useFloatingTip } from '../ui/FloatingTip';
 import { reimbursementApi } from '../../services/reimbursementApi';
-import { formatDate, formatDatetime, formatRole } from '../../utils/formatters';
+import { formatDate, formatDatetime, formatRole, istToday } from '../../utils/formatters';
 import {
   BarList,
   ColumnBars,
@@ -121,7 +121,7 @@ export function TeamSection({ showCalendar, showSpend }) {
 /* --------------------------------------------------------------- finance */
 
 function monthBounds() {
-  const now = new Date();
+  const now = istToday();
   const pad = (n) => String(n).padStart(2, '0');
   const y = now.getFullYear();
   const m = now.getMonth();
@@ -133,7 +133,7 @@ export function FinanceSection({ paymentRows: queueRows }) {
   const gst = useLoad(() => reimbursementApi.gstSummary(monthBounds()).then((r) => r.data));
   // Same rows the Payment Queue page lists (it drops ones with no SLA bucket).
   const paymentRows = queueRows.filter((r) => r.sla_bucket != null);
-  const now = new Date();
+  const now = istToday();
   const month = now.toLocaleString('en-IN', { month: 'short' });
   const range = `${formatDate(new Date(now.getFullYear(), now.getMonth(), 1))}–${formatDate(now)}`;
   const toPay = paymentRows.reduce((a, r) => a + Number(r.net_payable ?? r.amount ?? 0), 0);

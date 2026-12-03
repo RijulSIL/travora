@@ -16,6 +16,7 @@ from typing import Any
 from google import genai
 from google.genai import types
 
+from app.core.timezone import today_ist
 from app.services.invoice_gemini_extraction import _parse_json_response
 
 logger = logging.getLogger(__name__)
@@ -120,7 +121,7 @@ def read_options_sync(
         travel_date=travel_date.isoformat() if isinstance(travel_date, date) else (travel_date or "?"),
         source="attached file" if file_bytes else "text below",
         max_options=MAX_OPTIONS,
-        year=travel_date.year if isinstance(travel_date, date) else date.today().year,
+        year=travel_date.year if isinstance(travel_date, date) else today_ist().year,
     )
     contents: list = []
     if file_bytes:

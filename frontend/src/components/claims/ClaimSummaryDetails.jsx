@@ -30,6 +30,26 @@ const inr = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
  * `claim`: the claim detail (GET /claims/:id). `exceptions` / `awaitingExceptions`: from its
  * approval chain.
  */
+/** A General Reimbursement's description and remarks, as the employee gave them on Submit. */
+export function ClaimNotes({ claim }) {
+  return (
+    <div className="space-y-2.5 rounded-xl border border-line bg-slate-50/60 p-3.5">
+      {claim.description ? (
+        <div>
+          <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">Purpose</p>
+          <p className="mt-1 whitespace-pre-wrap break-words text-sm font-semibold text-slate-800">{claim.description}</p>
+        </div>
+      ) : null}
+      {claim.remarks ? (
+        <div>
+          <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">Remarks</p>
+          <p className="mt-1 whitespace-pre-wrap break-words text-sm text-slate-700">{claim.remarks}</p>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export default function ClaimSummaryDetails({ claim, exceptions = [], awaitingExceptions = false, onPreviewEvidence, showTrip = false }) {
   const gst = claim.compliance_report?.gst_summary || {};
   const baseAmount = Number(gst.taxable_value ?? gst.total_taxable_value ?? 0);
@@ -40,6 +60,7 @@ export default function ClaimSummaryDetails({ claim, exceptions = [], awaitingEx
 
   return (
     <div className="space-y-4">
+      {claim.description || claim.remarks ? <ClaimNotes claim={claim} /> : null}
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="flex items-start justify-between rounded-xl border border-line bg-slate-50/60 p-3.5">
           <div>

@@ -27,6 +27,8 @@ export default function ArchivedInvoices() {
   const [query, setQuery] = useState('');
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
+  const [removingId, setRemovingId] = useState(null);
+  const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -67,6 +69,22 @@ export default function ArchivedInvoices() {
   const claimCount = new Set(shown.map((i) => i.linked_claim_id ?? i.linked_claim_reference)).size;
   const count = (t) => all.filter((i) => t === 'all' || i.reimbursement_category === t).length;
 
+  // A rejected claim's bill, taken off it: it's back on Upload invoices for a new claim.
+  const removeFromClaim = async (invoice) => {
+    setRemovingId(invoice.id);
+    setError('');
+    setNotice('');
+    try {
+      await reimbursementApi.releaseInvoiceFromDraft(invoice.id);
+      setInvoices((current) => current.filter((item) => item.id !== invoice.id));
+      setNotice(`${billName(invoice)} is back on Upload invoices, ready to put on a new claim.`);
+    } catch (err) {
+      setError(err?.response?.data?.detail || 'Could not take this invoice off its claim.');
+    } finally {
+      setRemovingId(null);
+    }
+  };
+
   const confirmDelete = async () => {
     if (!deleteTarget || deleting) return;
     setDeleting(true);
@@ -100,6 +118,14 @@ export default function ArchivedInvoices() {
       {error ? (
         <div role="alert" className="rounded-[10px] border border-rose-200 bg-rose-50 px-3 py-2.5 text-[13px] text-rose-700">
           {error}
+        </div>
+      ) : null}
+      {notice ? (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-[13px] text-emerald-800">
+          <span>{notice}</span>
+          <Link to="/invoices" className="font-bold text-emerald-900 hover:underline">
+            Go to Upload invoices
+          </Link>
         </div>
       ) : null}
 
@@ -188,6 +214,17 @@ export default function ArchivedInvoices() {
                           <Link to={`/invoices/${invoice.id}/review`} className="text-[13px] font-bold text-brand hover:underline">
                             Open
                           </Link>
+                          {invoice.linked_claim_status === 'REJECTED' ? (
+                            <button
+                              type="button"
+                              onClick={() => removeFromClaim(invoice)}
+                              disabled={removingId === invoice.id}
+                              className="whitespace-nowrap text-[13px] font-bold text-amber-700 hover:underline disabled:opacity-50"
+                              title="Take it off the rejected claim so you can put it on a new one"
+                            >
+                              {removingId === invoice.id ? 'Removing…' : 'Remove from claim'}
+                            </button>
+                          ) : null}
                           {invoice.can_delete ? (
                             <button
                               type="button"

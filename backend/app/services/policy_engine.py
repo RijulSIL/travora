@@ -396,7 +396,7 @@ async def enforce_immutability(version_id: int, db: AsyncSession) -> None:
     version = await db.get(PolicyVersion, version_id)
     # effective_from is null for the entire DRAFT/PENDING_HRBP lifetime (assigned only at
     # approval, see PolicyVersion's docstring) — nothing to lock yet.
-    if version and version.effective_from is not None and version.effective_from <= date.today():
+    if version and version.effective_from is not None and version.effective_from <= today_ist():
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Policy versions are immutable once their effective_from date is reached",
@@ -573,7 +573,7 @@ async def enforce_draft_contents(version_ids: list[int | None], db: AsyncSession
 def enforce_city_group_immutability(city_group: CityGroup) -> None:
     """City groups have no policy_version_id of their own; a row becomes immutable
     once its own effective_from date is reached, mirroring PolicyVersion's rule."""
-    if city_group.effective_from <= date.today():
+    if city_group.effective_from <= today_ist():
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="City group classifications are immutable once their effective_from date is reached",

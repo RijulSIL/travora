@@ -30,7 +30,6 @@ const FIELD_LABELS = {
   igst: 'IGST',
   other_tax: 'Other tax (not GST)',
   expense_category: 'Expense category',
-  is_tatkal: 'Tatkal ticket',
 };
 
 // Amounts in the invoice's own currency — only grand_total. Taxes, line items and the INR
@@ -63,7 +62,6 @@ function displayValue(field, currency) {
   const value = fieldValue(field);
   if (value == null) return null;
   if (field.field_key === 'invoice_date' && /^\d{4}-\d{2}-\d{2}/.test(value)) return formatDate(value);
-  if (field.field_key === 'is_tatkal') return value.toLowerCase() === 'true' ? 'Yes' : 'No';
   if (Number.isNaN(Number(value))) return value;
   if (INVOICE_CURRENCY_FIELDS.includes(field.field_key)) return inCurrency(value, currency);
   if (INR_FIELDS.includes(field.field_key)) return inr(value);

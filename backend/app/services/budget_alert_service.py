@@ -12,6 +12,7 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.timezone import today_ist
 from app.models.auth import User
 from app.models.claim_workflow import Notification
 from app.models.employee import Employee
@@ -56,7 +57,7 @@ async def check_and_notify_budget_threshold(employee_user_id: int, db: AsyncSess
     if not team_user_ids:
         return
 
-    today = date.today()
+    today = today_ist()
     month_start = date(today.year, today.month, 1)
     spend = Decimal(
         str(

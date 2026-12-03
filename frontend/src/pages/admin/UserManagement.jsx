@@ -16,7 +16,7 @@ import useToast from '../../hooks/useToast';
 import { usePagination } from '../../hooks/usePagination';
 import { adminApi } from '../../services/adminApi';
 import { reimbursementApi } from '../../services/reimbursementApi';
-import { formatDate, formatDatetime, formatRole } from '../../utils/formatters';
+import { formatDate, formatDatetime, formatRole, todayIst } from '../../utils/formatters';
 
 // A role is someone's job; being a manager is the separate Manager setting (is_manager), so
 // Reporting Manager is no longer a role. Older CSV files may still say REPORTING_MANAGER — it's
@@ -53,7 +53,8 @@ const EMPTY_CREATE = {
   is_manager: false,
 };
 
-function localIsoDate(d = new Date()) {
+function localIsoDate(d) {
+  if (!d) return todayIst(); // today on the IST calendar
   const pad = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
