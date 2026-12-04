@@ -82,6 +82,10 @@ export const adminApi = {
   // Everything about the item, as its approvers see it (the trip / claim / move).
   overrideDetails: (kind, id) => api.get(`/admin/overrides/${kind}/${id}/details`),
   overrideAct: (kind, id, payload) => api.post(`/admin/overrides/${kind}/${id}`, payload),
+  // Every travel request and relocation request, for All Requests (override_approvals permission).
+  allRequests: () => api.get('/admin/requests'),
+  // Delete a claim that isn't paid, for good (a claim's page; delete_claims permission).
+  deleteClaim: (id, reason) => api.post(`/admin/claims/${id}/delete`, { reason }),
   holidays: () => api.get('/admin/holidays'),
   createHoliday: (payload) => api.post('/admin/holidays', payload),
   updateHoliday: (id, payload) => api.put(`/admin/holidays/${id}`, payload),

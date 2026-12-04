@@ -30,7 +30,7 @@ const ArchivedInvoices = lazy(() => import('./pages/ArchivedInvoices'));
 const MyClaims = lazy(() => import('./pages/MyClaims'));
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage'));
 const PendingApprovals = lazy(() => import('./pages/PendingApprovals'));
-const AllClaimsPage = lazy(() => import('./pages/claims/AllClaimsPage'));
+const AllRequestsPage = lazy(() => import('./pages/requests/AllRequestsPage'));
 const ClaimDetail = lazy(() => import('./pages/claims/ClaimDetail'));
 const TravelClaimWizard = lazy(() => import('./pages/claims/TravelClaimWizard'));
 const GeneralReimbursementWizard = lazy(() => import('./pages/claims/GeneralReimbursementWizard'));
@@ -39,7 +39,6 @@ const TravelRequestsPage = lazy(() => import('./pages/travel/TravelRequestsPage'
 const CityGroupClassification = lazy(() => import('./pages/admin/CityGroupClassification'));
 const CompanyProfile = lazy(() => import('./pages/admin/CompanyProfile'));
 const AuditLogs = lazy(() => import('./pages/admin/AuditLogs'));
-const StuckItems = lazy(() => import('./pages/admin/StuckItems'));
 const ExpenseCategoryManager = lazy(() => import('./pages/admin/ExpenseCategoryManager'));
 const ExpenseLimitsMatrix = lazy(() => import('./pages/admin/ExpenseLimitsMatrix'));
 const ImpactLevelMaster = lazy(() => import('./pages/admin/ImpactLevelMaster'));
@@ -193,9 +192,8 @@ export default function App() {
               <Route path="admin/audit-logs" element={<AuditLogs />} />
             </Route>
 
-            <Route element={<RoleGuard anyOf={['override_approvals']} />}>
-              <Route path="admin/stuck-items" element={<StuckItems />} />
-            </Route>
+            {/* Stuck items is now the Waiting tab of All Requests. */}
+            <Route path="admin/stuck-items" element={<Navigate to="/requests?show=waiting" replace />} />
 
             <Route element={<RoleGuard anyOf={['view_sensitive_admin']} />}>
               <Route path="admin/company-profile" element={<CompanyProfile />} />
@@ -235,9 +233,12 @@ export default function App() {
               <Route path="compliance/reports" element={<Navigate to="/compliance" replace />} />
             </Route>
  
-            <Route element={<RoleGuard anyOf={['view_reports', 'process_payments']} />}>
-              <Route path="claims/all" element={<AllClaimsPage />} />
+            {/* Every claim (and, for whoever can override approvals, every travel and relocation
+                request); All Claims lived at /claims/all. */}
+            <Route element={<RoleGuard anyOf={['view_reports', 'process_payments', 'delete_claims', 'override_approvals']} />}>
+              <Route path="requests" element={<AllRequestsPage />} />
             </Route>
+            <Route path="claims/all" element={<Navigate to="/requests" replace />} />
             {/* process_payments is also held by PAYROLL (see the Permission Matrix), but
                 record_claim_payment itself has always been Finance-only — same rule as the
                 GST dashboard and ERP ledger above, so the page isn't shown to someone whose

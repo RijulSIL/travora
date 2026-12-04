@@ -2095,8 +2095,14 @@ async def assert_user_can_view_claim_workflow(claim_id: int, user_id: int, db: A
     from app.services.permission_config_service import get_effective_permission_matrix
 
     matrix = await get_effective_permission_matrix(db)
-    # Admins who can override a stuck claim (Admin -> Stuck items) can open what they'd decide.
-    viewer_ok = matrix.get(user.role, set()) & {"view_reports", "process_payments", "override_approvals"}
+    # Admins who can override a stuck claim (Admin -> Stuck items) can open what they'd decide, and
+    # whoever can delete claims can open what they'd delete.
+    viewer_ok = matrix.get(user.role, set()) & {
+        "view_reports",
+        "process_payments",
+        "override_approvals",
+        "delete_claims",
+    }
     if viewer_ok:
         return claim
     stages = await _load_stages(claim_id, db)

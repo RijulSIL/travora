@@ -9,6 +9,7 @@ import {
   FileText,
   PencilLine,
   Plane,
+  Trash2,
   Undo2,
   Wallet,
   X,
@@ -125,6 +126,84 @@ function AdminOverride({ claimId, onDone }) {
         <div className="border-t border-slate-100 bg-slate-50/60 p-3">
           {/* The claim's own details are already on this page. */}
           <OverridePanel item={item} onDone={onDone} showDetails={false} />
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+// Claims that can be deleted for good: anything not paid (backend claim_deletion_service).
+const DELETABLE = new Set(['SUBMITTED', 'PENDING_EXCEPTION', 'IN_APPROVAL', 'ON_HOLD', 'SENT_BACK', 'READY_FOR_PAYMENT', 'REJECTED']);
+
+/** For whoever may delete claims (IT Admin by default): delete this one for good, with a reason.
+ * Never a paid claim, a draft, or your own. */
+function AdminDelete({ claim, onDeleted }) {
+  const canDelete = useAuthStore((s) => hasPermission(s.profile?.permissions, 'delete_claims'));
+  const myId = useAuthStore((s) => s.profile?.user_id ?? s.user?.id);
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  if (!canDelete || !DELETABLE.has(claim.status) || claim.employee_user_id === myId) return null;
+  const ref = claim.claim_reference || `Claim #${claim.id}`;
+  const who = claim.employee_name || 'the employee';
+
+  const submit = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await adminApi.deleteClaim(claim.id, reason.trim());
+      onDeleted(ref);
+    } catch (err) {
+      setError(err?.response?.data?.detail || 'Could not delete the claim. Try again.');
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section aria-label="Delete claim" className="overflow-hidden rounded-[14px] border border-rose-200 bg-white print:hidden">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-3 text-left hover:bg-rose-50/50"
+      >
+        <span className="text-[12.5px] text-slate-600">
+          <b className="text-rose-700">Delete claim</b> · remove it for good, as if it was never raised
+        </span>
+        <span className="text-[12px] font-bold text-rose-700">{open ? 'Hide' : 'Delete…'}</span>
+      </button>
+      {open ? (
+        <div className="space-y-2.5 border-t border-rose-100 bg-rose-50/40 p-3">
+          <p className="text-xs text-slate-600">
+            This erases <b className="text-ink">{ref}</b> and everything about it: its approval steps, policy exceptions,
+            notifications and audit entries. It disappears from every list, report and the compliance pages. Its bills go
+            back to {who}, who gets a notification with your reason (no email). This can&apos;t be undone.
+          </p>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700" htmlFor="delete-claim-reason">
+              Reason
+            </label>
+            <textarea
+              id="delete-claim-reason"
+              className="field w-full"
+              rows={2}
+              maxLength={500}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="e.g. Duplicate of CLM-2026-0013"
+            />
+          </div>
+          {error ? (
+            <p role="alert" className="text-xs text-rose-700">
+              {error}
+            </p>
+          ) : null}
+          <button type="button" className="btn-danger inline-flex items-center gap-1.5" disabled={busy || !reason.trim()} onClick={submit}>
+            <Trash2 size={14} />
+            {busy ? 'Deleting…' : `Delete ${ref} for good`}
+          </button>
         </div>
       ) : null}
     </section>
@@ -344,6 +423,14 @@ export default function ClaimDetail() {
         onDone={() => {
           showToast('Override applied', 'success');
           setReloadKey((k) => k + 1);
+        }}
+      />
+
+      <AdminDelete
+        claim={claim}
+        onDeleted={(ref) => {
+          showToast(`${ref} deleted`, 'success');
+          navigate('/requests', { replace: true });
         }}
       />
 

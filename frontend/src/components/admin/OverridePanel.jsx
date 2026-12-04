@@ -21,7 +21,7 @@ import { formatDate, formatDatetime, formatRole } from '../../utils/formatters';
 const DETAIL_TITLE = { claim: 'The claim', travel: 'The trip', relocation: 'The move' };
 
 /** The item in full, as its approvers see it. */
-function ItemDetails({ item, details }) {
+export function ItemDetails({ item, details }) {
   if (details === null) return <p className="m-0 text-[12.5px] text-slate-500">Loading the details…</p>;
   if (details === 'error') {
     return <NoticeBox tone="amber">Couldn&apos;t load the details. {item.summary}</NoticeBox>;
@@ -54,6 +54,30 @@ function ItemDetails({ item, details }) {
         Open the full claim: bills and history <ArrowUpRight size={13} />
       </Link>
     </>
+  );
+}
+
+/** A trip / move / claim that isn't waiting on anyone (All Requests): just the item, no override. */
+export function RequestDetails({ kind, id, summary }) {
+  const [details, setDetails] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    adminApi
+      .overrideDetails(kind, id)
+      .then((res) => {
+        if (!cancelled) setDetails(res.data);
+      })
+      .catch(() => {
+        if (!cancelled) setDetails('error');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [kind, id]);
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4">
+      <ItemDetails item={{ kind, item_id: id, summary }} details={details} />
+    </div>
   );
 }
 

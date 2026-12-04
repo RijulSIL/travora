@@ -2579,7 +2579,7 @@ async def list_claims_all(
     db: AsyncSession,
     *,
     viewer_user_id: int | None = None,
-    limit: int = 500,
+    limit: int | None = None,
 ) -> list[ClaimDraft]:
     # Drafts are private scratch data until the owner submits them — exclude everyone
     # else's drafts from this org-wide listing, same rule list_claims already applies.
@@ -2594,7 +2594,10 @@ async def list_claims_all(
         )
     else:
         query = query.where(ClaimDraft.status != ClaimStatus.DRAFT.value)
-    query = query.order_by(ClaimDraft.created_at.desc()).limit(limit)
+    # Every claim by default — All Claims shows the whole history. A caller can still cap it.
+    query = query.order_by(ClaimDraft.created_at.desc())
+    if limit is not None:
+        query = query.limit(limit)
     return (await db.execute(query)).scalars().all()
 
 

@@ -1,3 +1,4 @@
+from collections import defaultdict
 from decimal import Decimal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
@@ -73,7 +74,8 @@ async def employee_claims(
 
         matrix = await get_effective_permission_matrix(db)
         allowed = matrix.get(role, set())
-        if not (allowed & {"view_reports", "process_payments"}):
+        # Whoever can delete or override claims has to be able to find them (All Requests).
+        if not (allowed & {"view_reports", "process_payments", "delete_claims", "override_approvals"}):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
         rows = await list_claims_all(db, viewer_user_id=current_user_id)
         employee_ids = {claim.employee_id for claim in rows if claim.employee_id}
@@ -85,28 +87,32 @@ async def employee_claims(
                 select(Employee.employee_id, Employee.full_name).where(Employee.employee_id.in_(employee_ids))
             )
             names = dict(name_rows.all())
+        # Every claim's expenses, bills and trip in three queries, not three per claim — this
+        # lists every claim there has ever been.
+        claim_ids = [claim.id for claim in rows]
+        expenses_by_claim: dict[int, list] = defaultdict(list)
+        invoices_by_claim: dict[int, list[int]] = defaultdict(list)
+        trips_by_claim: dict[int, list[int]] = defaultdict(list)
+        if claim_ids:
+            for expense in (
+                await db.execute(select(ClaimExpense).where(ClaimExpense.claim_id.in_(claim_ids)))
+            ).scalars():
+                expenses_by_claim[expense.claim_id].append(expense)
+            for claim_id, invoice_id in (
+                await db.execute(
+                    select(ClaimInvoice.claim_id, ClaimInvoice.invoice_id).where(ClaimInvoice.claim_id.in_(claim_ids))
+                )
+            ).all():
+                invoices_by_claim[claim_id].append(invoice_id)
+            for claim_id, trip_id in (
+                await db.execute(select(ClaimTrip.claim_id, ClaimTrip.trip_id).where(ClaimTrip.claim_id.in_(claim_ids)))
+            ).all():
+                trips_by_claim[claim_id].append(trip_id)
         response = []
         for claim in rows:
-            expenses = (
-                await db.execute(
-                    select(ClaimExpense).where(ClaimExpense.claim_id == claim.id)
-                )
-            ).scalars().all()
-            invoice_ids = list(
-                (
-                    await db.execute(
-                        select(ClaimInvoice.invoice_id).where(ClaimInvoice.claim_id == claim.id)
-                    )
-                ).scalars().all()
+            row = _claim_response(
+                claim, expenses_by_claim[claim.id], invoices_by_claim[claim.id], trips_by_claim[claim.id]
             )
-            trip_ids = list(
-                (
-                    await db.execute(
-                        select(ClaimTrip.trip_id).where(ClaimTrip.claim_id == claim.id)
-                    )
-                ).scalars().all()
-            )
-            row = _claim_response(claim, expenses, invoice_ids, trip_ids)
             response.append({**row, "employee_name": names.get(claim.employee_id)})
         return response
 

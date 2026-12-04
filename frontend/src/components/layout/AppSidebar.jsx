@@ -142,7 +142,7 @@ function groupFor(to) {
     return 'Approvals';
   }
   if (path.startsWith('/team/')) return 'Team';
-  if (path === '/claims/my' || path === '/invoices' || path === '/claims/all') return 'Claims';
+  if (path === '/claims/my' || path === '/invoices' || path === '/requests') return 'Claims';
   if (path === '/travel-requests') return 'Travel';
   if (path === '/compliance' || path === '/reports' || path.startsWith('/finance/')) return 'Reports & finance';
   if (path.startsWith('/admin/')) return 'Administration';
@@ -160,7 +160,8 @@ function toGroups(section) {
   const groups = [];
   const byTitle = new Map();
   section.items.forEach((item) => {
-    const title = groupFor(item.to ?? item.submenu?.[0]?.to);
+    // An item can name its own group (IT Admin's All Requests sits with the admin pages).
+    const title = item.group ?? groupFor(item.to ?? item.submenu?.[0]?.to);
     if (!byTitle.has(title)) {
       const g = { title, items: [] };
       byTitle.set(title, g);

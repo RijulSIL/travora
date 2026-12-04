@@ -80,6 +80,8 @@ PERMISSION_MATRIX: dict[Role, set[str]] = {
         # Act on any stuck claim / travel / relocation approval in place of its approver
         # (override_service) — never Finance's payment step.
         "override_approvals",
+        # Delete any claim that isn't paid, for good (claim_deletion_service).
+        "delete_claims",
     },
     Role.CEO: {
         "submit_claim",

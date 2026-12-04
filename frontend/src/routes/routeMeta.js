@@ -1,7 +1,7 @@
 export const routeMeta = [
   { prefix: '/invoices', crumbs: [{ label: 'Home', href: '/dashboard' }, { label: 'Upload Invoice', href: '/invoices' }] },
   { prefix: '/notifications', crumbs: [{ label: 'Home', href: '/dashboard' }, { label: 'Notifications', href: '/notifications' }] },
-  { prefix: '/claims/all', crumbs: [{ label: 'Home', href: '/dashboard' }, { label: 'Claims', href: '/claims/all' }] },
+  { prefix: '/requests', crumbs: [{ label: 'Home', href: '/dashboard' }, { label: 'All requests', href: '/requests' }] },
   { prefix: '/claims/my', crumbs: [{ label: 'Home', href: '/dashboard' }, { label: 'Claims', href: '/claims/my' }] },
   { prefix: '/claims/', crumbs: [{ label: 'Home', href: '/dashboard' }, { label: 'Claims', href: '/claims/my' }] },
   { prefix: '/admin/', crumbs: [{ label: 'Home', href: '/dashboard' }, { label: 'Admin Console', href: '/admin' }] },

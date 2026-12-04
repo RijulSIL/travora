@@ -203,7 +203,7 @@ export const TOURS = {
         body: () => 'Check each claim, then approve, send back or reject it. Most steps have a deadline in working days.',
       },
       {
-        targets: ['nav:/claims/all'],
+        targets: ['nav:/requests'],
         title: 'All claims',
         body: () => 'Every claim in the company, to look up but not change.',
       },
@@ -245,9 +245,10 @@ export const TOURS = {
         body: () => 'Approval deadlines skip these days, as well as weekends.',
       },
       {
-        targets: ['nav:/admin/stuck-items'],
-        title: 'Stuck items',
-        body: () => "Move along an approval that's stuck, for example when the approver has left. Payments always stay with Finance.",
+        targets: ['nav:/requests'],
+        title: 'All requests',
+        body: () =>
+          "Every claim, travel request and relocation request. Move along one that's stuck, for example when the approver has left, or delete a claim. Payments always stay with Finance.",
       },
       {
         targets: ['nav:/admin/audit-logs'],

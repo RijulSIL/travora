@@ -191,7 +191,7 @@ export const navByRole = {
       ...S([
         { to: '/dashboard', label: 'Home', icon: 'home', end: true },
         pendingApprovalsItem('Payroll Queue'),
-        { to: '/claims/all', label: 'All Claims (view only)', icon: 'clipboard', anyOf: ['view_reports', 'process_payments'] },
+        { to: '/requests', label: 'All Claims (view only)', icon: 'clipboard', anyOf: ['view_reports', 'process_payments'] },
         { to: '/reports', label: 'Reports', icon: 'trend', anyOf: ['view_reports'] },
       ]),
       { title: 'My Claims & Travel', items: SELF_SERVICE_ITEMS },
@@ -234,7 +234,7 @@ export const navByRole = {
         { to: '/reports', label: 'Reports', icon: 'trend', anyOf: ['view_reports'] },
         { to: '/finance/erp-ledger', label: 'ERP Ledger', icon: 'bank', anyOf: ['view_reports'] },
         { to: '/finance/advances', label: 'Advances', icon: 'money', anyOf: ['process_advances'] },
-        { to: '/claims/all', label: 'All Claims (view only)', icon: 'clipboard', anyOf: ['view_reports', 'process_payments'] },
+        { to: '/requests', label: 'All Claims (view only)', icon: 'clipboard', anyOf: ['view_reports', 'process_payments'] },
       ]),
       { title: 'My Claims & Travel', items: SELF_SERVICE_ITEMS },
     ],
@@ -248,7 +248,15 @@ export const navByRole = {
         ...policyAdminItems(),
         { to: '/admin/team-budgets', label: 'Team Budgets', icon: 'money', anyOf: ['manage_team_budgets'] },
         { to: '/admin/workflow-config', label: 'Approval Matrix', icon: 'check', anyOf: ['view_workflow_config', 'edit_workflow_config'] },
-        { to: '/admin/stuck-items', label: 'Stuck Items', icon: 'alert', anyOf: ['override_approvals'] },
+        // Every claim, travel request and relocation request, past and in progress — what was
+        // waiting on an approver (old Stuck Items) is its Waiting tab. Grouped with the admin pages.
+        {
+          to: '/requests',
+          label: 'All Requests',
+          icon: 'clipboard',
+          group: 'Administration',
+          anyOf: ['view_reports', 'process_payments', 'delete_claims', 'override_approvals'],
+        },
         { to: '/admin/permission-matrix', label: 'Role Permissions', icon: 'settings', anyOf: ['view_permission_matrix', 'edit_permission_matrix'] },
         { to: '/admin/notification-templates', label: 'Notification Templates', icon: 'mail', anyOf: ['view_notification_templates', 'edit_notification_templates'] },
         { to: '/admin/holiday-calendar', label: 'Holiday Calendar', icon: 'calendar', anyOf: ['manage_holiday_calendar'] },
@@ -378,7 +386,7 @@ const CONFIGURABLE_NAV_ITEMS = [
     icon: 'settings',
     anyOf: ['view_permission_matrix', 'edit_permission_matrix'],
   },
-  { to: '/admin/stuck-items', label: 'Stuck Items', icon: 'alert', anyOf: ['override_approvals'] },
+  { to: '/requests', label: 'All Requests', icon: 'clipboard', anyOf: ['override_approvals', 'delete_claims'] },
   pendingApprovalsItem('Pending Approvals'),
   exceptionRequestsItem(),
 ];

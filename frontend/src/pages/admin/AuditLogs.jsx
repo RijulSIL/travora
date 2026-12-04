@@ -62,6 +62,7 @@ const ACTION = {
   policy_version_status_corrected: 'Corrected a policy version status',
   report_schedule_created: 'Scheduled a report',
   sla_passed_on: 'Passed on after a missed deadline',
+  claim_deleted: 'Deleted a claim',
 };
 
 const sentenceCase = (text) => {
@@ -78,6 +79,8 @@ const refOf = (entry) => {
   if (entry.entity_label) return entry.entity_label;
   if (entry.entity_type === 'travel_request') return `TR-${pad(entry.entity_id)}`;
   if (entry.entity_type === 'relocation_request') return `REL-${pad(entry.entity_id)}`;
+  // A deleted claim leaves one line with nothing about it — not even its number.
+  if (entry.entity_type === 'claim_draft' && !/^\d+$/.test(String(entry.entity_id))) return 'a deleted claim';
   if (entry.entity_type === 'claim_draft') return `CLM-${entry.entity_id}`;
   if (entry.entity_type === 'user') return `user #${entry.entity_id}`;
   return `#${entry.entity_id}`;

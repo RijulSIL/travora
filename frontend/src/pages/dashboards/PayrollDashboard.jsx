@@ -74,7 +74,7 @@ export default function PayrollDashboard() {
           </div>
           <div className="stat-card-label">All Claims</div>
           <div className="stat-card-value text-base text-slate-500 font-medium">View-only roster of claims</div>
-          <Link className="mt-3 inline-flex items-center gap-1 text-[13px] font-semibold text-brand hover:underline" to="/claims/all">
+          <Link className="mt-3 inline-flex items-center gap-1 text-[13px] font-semibold text-brand hover:underline" to="/requests">
             Open all claims <ArrowRight className="h-3.5 w-3.5" />
           </Link>
         </div>

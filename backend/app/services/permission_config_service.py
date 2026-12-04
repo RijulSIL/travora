@@ -60,6 +60,7 @@ ALL_KNOWN_PERMISSIONS = {
     "view_permission_matrix",
     "edit_permission_matrix",
     "override_approvals",
+    "delete_claims",
 }
 
 # IT_ADMIN must always retain enough to administer users and recover this very config — the
