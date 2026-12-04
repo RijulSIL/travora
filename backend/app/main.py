@@ -121,8 +121,8 @@ async def _run_monitors():
             await asyncio.sleep(3600)  # Run every hour
 
     async def run_sla_monitor():
-        # Frequent enough that a breached SLA passes on, and 4-working-hour reminders go out,
-        # within a few minutes of being due.
+        # Frequent enough that a breached SLA passes on within a few minutes of being due, and the
+        # daily 10 am approval reminders go out at about 10:00.
         while True:
             try:
                 async with AsyncSessionLocal() as db:

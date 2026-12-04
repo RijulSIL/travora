@@ -7,15 +7,14 @@ stages, relocation request stages, and exception approval steps (claim and trave
   approver who missed it and telling the next approver why it reached them. The LAST approver
   in a chain is never skipped (for claims that's Finance): they get an "SLA breached" email and
   keep being reminded instead;
-* reminds the current approver every 4 working hours until they act.
+* reminds the current approver once every working day at 10 am until they act.
 
 A step set to "No SLA" in the Approval Matrix (sla_hours null → no deadline) is left alone: the
 approver takes as long as they need — it's never passed on and gets no reminders.
 
-SLA deadlines and reminder spacing count working time only — Saturdays, Sundays and Holiday
-Calendar days don't count (app.services.working_time). Reminders go out only during office
-hours, 09:00–18:00 IST on working days; one that falls due outside them is sent at the next
-office-hours check.
+SLA deadlines count working time only — Saturdays, Sundays and Holiday Calendar days don't
+count (app.services.working_time). Reminders go out at 10 am IST on working days only; a step
+that reached its approver (or breached) today gets its first reminder the next working day.
 """
 
 import asyncio
@@ -39,9 +38,12 @@ from app.models.travel_request import TravelRequest, TravelRequestApprovalStage,
 from app.services import workflow_service as ws
 from app.services.audit_service import log_event
 from app.services.notification_service import create_notification
-from app.services.working_time import add_working_hours, is_office_hours, load_holidays
+from app.services.working_time import add_working_hours, is_working_day, load_holidays
 
-REMINDER_EVERY_WORKING_HOURS = 4
+# Approval reminders go out once a working day, in the 10 o'clock hour (the monitor runs every
+# 5 minutes, so normally at about 10:00). A day the server is down during that hour is skipped.
+REMINDER_HOUR = 10
+REMINDER_NOTE = "You'll be reminded every working day at 10 am until you act."
 SKIP_NOTE = "SLA breached — passed to the next approver."
 
 
@@ -53,17 +55,18 @@ class _Clock:
     def __init__(self, now: datetime, holidays: set[date]):
         self.now = now
         self.holidays = holidays
-        # Reminders only go out 09:00–18:00 on working days; one that falls due outside that
-        # waits for the next office-hours run (e.g. due at 21:00 → sent at 09:00 next working day).
-        self.office_hours_now = is_office_hours(now, holidays)
+        self.reminder_hour_now = is_working_day(now.date(), holidays) and now.hour == REMINDER_HOUR
 
     def breached(self, deadline: datetime | None, breached_at: datetime | None) -> bool:
         return deadline is not None and breached_at is None and self.now >= deadline
 
     def reminder_due(self, last_notified_at: datetime | None) -> bool:
-        if not self.office_hours_now or last_notified_at is None:
+        """At 10 am on a working day, for an approver not already emailed today about this step.
+        A step that reached them today (or breached today) gets its first reminder the next
+        working day at 10 am."""
+        if not self.reminder_hour_now or last_notified_at is None:
             return False
-        return add_working_hours(last_notified_at, REMINDER_EVERY_WORKING_HOURS, self.holidays) <= self.now
+        return last_notified_at.date() < self.now.date()
 
 
 async def _send(user_ids: list[int], title: str, body: str, link: str, category: str, db: AsyncSession) -> None:
@@ -135,8 +138,7 @@ async def _claim_stages(db: AsyncSession, clock: _Clock) -> None:
                 await _send(
                     await approvers(r),
                     f"SLA breached: {ref}",
-                    f"{ref} ({label}) is past its SLA and is still waiting on you. You'll be reminded every "
-                    f"{REMINDER_EVERY_WORKING_HOURS} working hours until you act.",
+                    f"{ref} ({label}) is past its SLA and is still waiting on you. {REMINDER_NOTE}",
                     link, NotificationCategory.SLA_BREACH.value, db,
                 )
                 r.last_notified_at = clock.now
@@ -252,8 +254,8 @@ async def _travel_stages(db: AsyncSession, clock: _Clock) -> None:
             else:
                 await _send(
                     recipients, f"SLA breached: {ref}",
-                    f"Travel request {ref} ({row.stage_label}) is past its SLA and is still waiting on you. You'll "
-                    f"be reminded every {REMINDER_EVERY_WORKING_HOURS} working hours until you act.",
+                    f"Travel request {ref} ({row.stage_label}) is past its SLA and is still waiting on you. "
+                    f"{REMINDER_NOTE}",
                     link, NotificationCategory.SLA_BREACH.value, db,
                 )
                 row.last_notified_at = clock.now
@@ -328,8 +330,8 @@ async def _relocation_stages(db: AsyncSession, clock: _Clock) -> None:
             else:
                 await _send(
                     recipients, f"SLA breached: {ref}",
-                    f"Relocation request {ref} ({row.stage_label}) is past its SLA and is still waiting on you. You'll "
-                    f"be reminded every {REMINDER_EVERY_WORKING_HOURS} working hours until you act.",
+                    f"Relocation request {ref} ({row.stage_label}) is past its SLA and is still waiting on you. "
+                    f"{REMINDER_NOTE}",
                     link, NotificationCategory.SLA_BREACH.value, db,
                 )
                 row.last_notified_at = clock.now
@@ -417,8 +419,7 @@ async def _exception_steps(db: AsyncSession, clock: _Clock) -> None:
             else:
                 await _send(
                     await recipients_for(step.required_role), f"SLA breached: {ref}",
-                    f"The {what} is past its SLA and is still waiting on you. You'll be reminded every "
-                    f"{REMINDER_EVERY_WORKING_HOURS} working hours until you act.",
+                    f"The {what} is past its SLA and is still waiting on you. {REMINDER_NOTE}",
                     "/hr/exceptions", NotificationCategory.SLA_BREACH.value, db,
                 )
                 step.last_notified_at = clock.now

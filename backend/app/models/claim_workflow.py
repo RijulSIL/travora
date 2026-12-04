@@ -65,7 +65,7 @@ class ClaimApprovalStage(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, default=ClaimApprovalStageStatus.PENDING.value)
     sla_deadline_at: Mapped[datetime | None] = mapped_column(DateTime)
     # SLA bookkeeping (see app.workers.sla_monitor): when the approver was last emailed about
-    # this stage (assignment or 4-hourly reminder), and when its SLA ran out.
+    # this stage (assignment or daily 10 am reminder), and when its SLA ran out.
     last_notified_at: Mapped[datetime | None] = mapped_column(DateTime)
     sla_breached_at: Mapped[datetime | None] = mapped_column(DateTime)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime)
