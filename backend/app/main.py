@@ -85,6 +85,7 @@ async def _run_monitors():
     from app.services.no_manager_release import release_steps_without_manager
     from app.services.policy_engine import archive_replaced_policy_versions_job
     from app.services.self_booked_travel_service import remind_pending_ticket_uploads
+    from app.services.trip_claim_reminders import remind_trip_claim_deadlines
     from app.services.workflow_service import process_auto_approvals, release_travel_requests_from_admin_steps
     from app.workers.advance_monitor import monitor_advances
     from app.workers.sla_monitor import monitor_slas
@@ -129,6 +130,12 @@ async def _run_monitors():
                     await monitor_slas(db)
             except Exception as e:
                 logger.error(f"Error in SLA monitor: {e}")
+            # Trip claim deadline emails: day 14 and day 29 after a trip, at about 10:00 IST.
+            try:
+                async with AsyncSessionLocal() as db:
+                    await remind_trip_claim_deadlines(db)
+            except Exception as e:
+                logger.exception(f"Error in trip claim deadline reminders: {e}")
             await asyncio.sleep(300)
 
     async def run_frequent():

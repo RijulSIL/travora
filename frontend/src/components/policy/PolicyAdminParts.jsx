@@ -49,6 +49,12 @@ export function versionPhase(version, versions, today = todayIso()) {
   return { key: 'live', label: 'In effect', tone: 'ok', step: 4, next };
 }
 
+/** Versions whose levels and limits can be changed — same rule as the server
+ * (policy_engine.enforce_editable_contents): a draft, and an approved version that isn't archived:
+ * the policy in effect, or one waiting to start. Never one in review, or an archived one. */
+const EDITABLE_PHASES = new Set(['draft', 'approved', 'scheduled', 'live']);
+export const canEditVersion = (version, versions) => Boolean(version) && EDITABLE_PHASES.has(versionPhase(version, versions)?.key);
+
 const READ_ONLY_WHY = {
   live: "it's the policy in effect",
   archived: 'a newer version has replaced it',
@@ -135,8 +141,14 @@ export function VersionBar({ versions, versionId, onSelect, canConfigure }) {
   if (!version) note = 'No policy versions yet.';
   else if (!canConfigure) note = "View only: you can't change policy.";
   else if (phase.key === 'draft') note = `You're editing draft ${version.version_number}. Changes apply once it's approved and its start date arrives.`;
-  else note = `${version.version_number} is read-only because ${READ_ONLY_WHY[phase.key]}. ${hasDraft ? 'Edit the draft instead.' : 'Start a new draft on Policy versions to make changes.'}`;
-  const editing = canConfigure && phase?.key === 'draft';
+  else if (phase.key === 'live') {
+    note = `You're editing ${version.version_number}, the policy in effect. Changes apply straight away to new trips and claims, and to claims saved again. Every change is in the audit log.`;
+  } else if (phase.key === 'scheduled' || phase.key === 'approved') {
+    note = `You're editing ${version.version_number}, already approved. Changes apply once it starts. Every change is in the audit log.`;
+  } else note = `${version.version_number} is read-only because ${READ_ONLY_WHY[phase.key]}. ${hasDraft ? 'Edit the draft instead.' : 'Start a new draft on Policy versions to make changes.'}`;
+  const editing = canConfigure && canEditVersion(version, versions);
+  // Editing the live policy changes what applies today: say so where it can't be missed.
+  const live = editing && phase?.key === 'live';
   return (
     <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] border border-slate-200 bg-white px-3 py-2.5">
       <div role="group" aria-label="Policy version" className="flex flex-wrap items-center gap-1.5">
@@ -158,7 +170,7 @@ export function VersionBar({ versions, versionId, onSelect, canConfigure }) {
           );
         })}
       </div>
-      <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+      <span className={`inline-flex items-center gap-1.5 text-xs ${live ? 'font-semibold text-amber-800' : 'text-slate-500'}`}>
         {editing ? <PencilLine size={13} className="shrink-0" /> : <Lock size={13} className="shrink-0" />}
         {note}
       </span>

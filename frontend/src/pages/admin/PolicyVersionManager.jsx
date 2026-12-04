@@ -18,6 +18,7 @@ import {
   fmtDate,
   todayIso,
   useCanConfigurePolicy,
+  canEditVersion,
   versionPhase,
 } from '../../components/policy/PolicyAdminParts';
 import DateInput from '../../components/ui/DateInput';
@@ -213,6 +214,7 @@ function VersionCard({ version, versions, isViewOnly, myTurn, pendingRole, skipp
   const [reason, setReason] = useState('');
   const canSchedule = !isViewOnly && (phase.key === 'approved' || phase.key === 'scheduled');
   const draft = phase.key === 'draft';
+  const liveEdit = !draft && !isViewOnly && canEditVersion(version, versions);
 
   let dates;
   if (phase.key === 'live') dates = `In effect since ${fmtDate(version.effective_from)} · ${phase.next ? `${phase.next.version_number} replaces it on ${fmtDate(phase.next.effective_from)}` : 'stays in effect until a newer version starts'}`;
@@ -273,6 +275,18 @@ function VersionCard({ version, versions, isViewOnly, myTurn, pendingRole, skipp
             </button>
           </>
         ) : null}
+        {/* The policy in effect (or an approved one waiting to start) can have its levels and caps
+            changed directly; see canEditVersion. */}
+        {liveEdit ? (
+          <>
+            <button type="button" className={BTN_SM} onClick={() => navigate(`/admin/impact-levels?versionId=${version.id}`)}>
+              Edit levels
+            </button>
+            <button type="button" className={BTN_SM} onClick={() => navigate(`/admin/expense-limits?versionId=${version.id}`)}>
+              Edit caps
+            </button>
+          </>
+        ) : null}
         {phase.key === 'review' && myTurn && !isCreator && !sendBack ? (
           <>
             <button type="button" className={`${BTN_MAIN} h-7 rounded-lg px-2.5 text-[11.5px]`} disabled={actions.approve.loading} onClick={() => actions.approve.run(version.id).catch(() => {})}>
@@ -296,7 +310,7 @@ function VersionCard({ version, versions, isViewOnly, myTurn, pendingRole, skipp
             </button>
           </div>
         ) : null}
-        {!(draft && !isViewOnly) && !(phase.key === 'review' && myTurn && !isCreator) && !canSchedule ? <Pill>Read-only</Pill> : null}
+        {!(draft && !isViewOnly) && !liveEdit && !(phase.key === 'review' && myTurn && !isCreator) && !canSchedule ? <Pill>Read-only</Pill> : null}
       </div>
     </div>
   );

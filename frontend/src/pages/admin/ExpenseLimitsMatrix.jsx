@@ -1,7 +1,18 @@
 import { Download, Lock } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
-import { BTN_GHOST, BTN_MAIN, CARD, ErrorNote, PolicyHead, Seg, VersionBar, useCanConfigurePolicy, usePolicyVersions } from '../../components/policy/PolicyAdminParts';
+import {
+  BTN_GHOST,
+  BTN_MAIN,
+  CARD,
+  ErrorNote,
+  PolicyHead,
+  Seg,
+  VersionBar,
+  canEditVersion,
+  useCanConfigurePolicy,
+  usePolicyVersions,
+} from '../../components/policy/PolicyAdminParts';
 import { useSetPageTitle } from '../../context/PageTitleContext';
 import { useAsyncAction } from '../../hooks/useAsyncAction';
 import { adminApi } from '../../services/adminApi';
@@ -57,7 +68,7 @@ export default function ExpenseLimitsMatrix() {
   const [drafts, setDrafts] = useState({});
   const [startEmpty, setStartEmpty] = useState({});
   const [loadError, setLoadError] = useState(null);
-  const readOnly = !canConfigure || version?.status !== 'DRAFT';
+  const readOnly = !canConfigure || !canEditVersion(version, versions);
 
   const load = async () => {
     if (!versionId) return;

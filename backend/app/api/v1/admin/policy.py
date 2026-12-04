@@ -48,7 +48,7 @@ from app.services.policy_engine import (
     clean_city_name,
     diff_policy_versions,
     enforce_city_group_immutability,
-    enforce_draft_contents,
+    enforce_editable_contents,
     enforce_immutability,
     is_policy_version_creator,
     open_policy_step,
@@ -241,7 +241,7 @@ async def list_impact_levels(
 async def create_impact_level(
     payload: ImpactLevelIn, db: AsyncSession = Depends(get_db), claims: dict = Depends(get_current_claims)
 ) -> ImpactLevel:
-    await enforce_draft_contents([payload.policy_version_id], db)
+    await enforce_editable_contents([payload.policy_version_id], db)
     await _assert_unique_level_code(payload.policy_version_id, payload.level_code, db)
     item = ImpactLevel(**payload.model_dump())
     db.add(item)
@@ -261,7 +261,7 @@ async def update_impact_level(
     item = await db.get(ImpactLevel, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Impact level not found")
-    await enforce_draft_contents([item.policy_version_id, payload.policy_version_id], db)
+    await enforce_editable_contents([item.policy_version_id, payload.policy_version_id], db)
     await _assert_unique_level_code(payload.policy_version_id, payload.level_code, db, excluding_id=item.id)
     before = row_snapshot(item)
     for key, value in payload.model_dump().items():
@@ -279,7 +279,7 @@ async def deprecate_impact_level(
     item = await db.get(ImpactLevel, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Impact level not found")
-    await enforce_draft_contents([item.policy_version_id], db)
+    await enforce_editable_contents([item.policy_version_id], db)
     before = row_snapshot(item)
     item.is_deprecated = True
     await _audit_table_edit("impact_level", item, "impact_level_deprecated", claims, before, db)
@@ -500,7 +500,7 @@ async def export_expense_limits(
 async def create_expense_limit(
     payload: ExpenseLimitIn, db: AsyncSession = Depends(get_db), claims: dict = Depends(get_current_claims)
 ) -> ExpenseLimit:
-    await enforce_draft_contents([payload.policy_version_id], db)
+    await enforce_editable_contents([payload.policy_version_id], db)
     await _assert_level_in_version(payload, db)
     await _assert_valid_tier_code(payload.city_group, db)
     await _assert_unique_limit(payload, db)
@@ -522,7 +522,7 @@ async def update_expense_limit(
     item = await db.get(ExpenseLimit, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Expense limit not found")
-    await enforce_draft_contents([item.policy_version_id, payload.policy_version_id], db)
+    await enforce_editable_contents([item.policy_version_id, payload.policy_version_id], db)
     await _assert_level_in_version(payload, db)
     await _assert_valid_tier_code(payload.city_group, db)
     await _assert_unique_limit(payload, db, excluding_id=item.id)
@@ -542,7 +542,7 @@ async def delete_expense_limit(
     item = await db.get(ExpenseLimit, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Expense limit not found")
-    await enforce_draft_contents([item.policy_version_id], db)
+    await enforce_editable_contents([item.policy_version_id], db)
     before = row_snapshot(item)
     await db.delete(item)
     await _audit_table_edit("expense_limit", item, "expense_limit_deleted", claims, before, db)

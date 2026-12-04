@@ -218,10 +218,7 @@ async def search_flights(from_city: str, to_city: str, travel_date: date, user_i
         if not has_unlock:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=(
-                    "Air search is locked for your level until Function Head + Group Head HR + CEO "
-                    "exception approval is recorded."
-                ),
+                detail="Your level doesn't include air travel, so flights need an approved exception first.",
             )
 
     from app.services.workflow_service import get_workflow_config, travel_notice_days

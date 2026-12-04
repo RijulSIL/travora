@@ -548,26 +548,48 @@ async def policy_versions_awaiting(user, db: AsyncSession) -> list[int]:
     return awaiting
 
 
-async def enforce_draft_contents(version_ids: list[int | None], db: AsyncSession) -> None:
-    """A version's impact levels and expense limits can only change while it's a DRAFT — once
-    submitted, the approvers are approving exactly what they saw (and an approved or scheduled
-    version must stay as approved). Every version touched (a row's own, and any it's being moved
-    to) must be a draft."""
+async def is_superseded(version: PolicyVersion, db: AsyncSession, today: date | None = None) -> bool:
+    """A newer approved version has started, so this one is archived — worked out from the dates,
+    as the Policy screens do (PolicyAdminParts.versionPhase): a version stays in effect until a
+    newer one's start date arrives."""
+    if version.effective_from is None:
+        return False
+    newer = await db.scalar(
+        select(PolicyVersion.id)
+        .where(
+            PolicyVersion.id != version.id,
+            PolicyVersion.status.not_in([PolicyStatus.DRAFT, PolicyStatus.PENDING_HRBP]),
+            PolicyVersion.effective_from.is_not(None),
+            PolicyVersion.effective_from > version.effective_from,
+            PolicyVersion.effective_from <= (today or today_ist()),
+        )
+        .limit(1)
+    )
+    return newer is not None
+
+
+async def enforce_editable_contents(version_ids: list[int | None], db: AsyncSession) -> None:
+    """Which versions' impact levels and expense limits an admin can change: a draft, and — asked
+    for by the business (04/12/2026) — an approved version that isn't archived: the policy in
+    effect, or one approved and waiting to start. A change to the policy in effect applies straight
+    away; every change is in the audit log. Never one waiting for approval (the approvers approve
+    exactly what they saw) or an archived one (it's the record of what applied). Every version
+    touched (a row's own, and any it's being moved to) must be editable."""
     for version_id in {v for v in version_ids if v is not None}:
         version = await db.get(PolicyVersion, version_id)
         if version is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Policy version not found")
-        if version.status != PolicyStatus.DRAFT:
-            state = {
-                PolicyStatus.PENDING_HRBP: "waiting for approval",
-                PolicyStatus.ACTIVE: "approved",
-                PolicyStatus.ARCHIVED: "archived",
-            }.get(version.status, version.status.value.lower())
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Policy {version.version_number} is {state}: its levels and limits can only be changed "
-                "while it's a draft",
-            )
+        if version.status == PolicyStatus.DRAFT:
+            continue
+        if version.status == PolicyStatus.PENDING_HRBP:
+            reason = "waiting for approval, so its levels and limits can't change until it's approved or sent back"
+        elif version.status == PolicyStatus.ARCHIVED or await is_superseded(version, db):
+            reason = "archived (a newer version has replaced it), so its levels and limits can't change"
+        else:
+            continue
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=f"Policy {version.version_number} is {reason}"
+        )
 
 
 def enforce_city_group_immutability(city_group: CityGroup) -> None:

@@ -1361,8 +1361,9 @@ async def _determine_blocking_exceptions(
         # pure train trip never needs air-travel unlock regardless of impact level.
         blocking.append((
             "AIR_TRAVEL_UNLOCK",
-            "Air travel is locked for your level until Reporting Manager + Group Head HR + CEO "
-            "exception approval is recorded for this request.",
+            # Who approves is the exception route set in the Approval Matrix — never named here,
+            # so this can't disagree with the real route.
+            "Your level doesn't include air travel, so this flight needs an approved exception.",
         ))
 
     return blocking

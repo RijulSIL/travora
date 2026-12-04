@@ -16,6 +16,7 @@ import {
   Sheet,
   Toggle,
   VersionBar,
+  canEditVersion,
   useCanConfigurePolicy,
   usePolicyVersions,
 } from '../../components/policy/PolicyAdminParts';
@@ -109,7 +110,7 @@ function LevelSheet({ level, versionId, versionNumber, readOnly, modes, onSaved,
     <Sheet
       label="Level details"
       title={level ? `${readOnly ? '' : 'Edit '}${level.level_code} · ${level.level_name}` : 'Add a level'}
-      sub={readOnly ? 'Read-only in this version' : `In draft ${versionNumber}`}
+      sub={readOnly ? 'Read-only in this version' : `In version ${versionNumber}`}
       onClose={level ? onClose : null}
       footer={
         readOnly ? null : (
@@ -224,7 +225,7 @@ export default function ImpactLevelMaster() {
   const [levels, setLevels] = useState([]);
   const [loadError, setLoadError] = useState(null);
   const [selected, setSelected] = useState(null);
-  const readOnly = !canConfigure || version?.status !== 'DRAFT';
+  const readOnly = !canConfigure || !canEditVersion(version, versions);
 
   const load = async () => {
     if (!versionId) return;
