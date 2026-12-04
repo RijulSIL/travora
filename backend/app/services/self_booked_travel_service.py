@@ -565,8 +565,8 @@ async def _tell_hrbps_tickets_uploaded(req, db: AsyncSession) -> None:
         )
 
 
-# Reminders while an approved self-booked trip waits for its tickets: one a working day, from
-# 10 am, until they're uploaded or the trip is archived (too late to claim). The approval
+# Reminders while an approved self-booked trip waits for its tickets: one a working day, between
+# 10 am and 6 pm (office hours, app.services.working_time), until they're uploaded or the trip is archived (too late to claim). The approval
 # notification and every reminder link to the upload, which is how "already told today" is found.
 TICKET_REMINDER_FROM_HOUR = 10
 
@@ -604,10 +604,10 @@ async def remind_pending_ticket_uploads(db: AsyncSession, now: datetime | None =
     from app.services.notification_service import create_notification
     from app.services.travel_request_service import _trip_route_and_dates
     from app.services.workflow_service import get_workflow_config
-    from app.services.working_time import is_working_day, load_holidays
+    from app.services.working_time import is_office_hours, load_holidays
 
     now = now or now_ist()
-    if now.hour < TICKET_REMINDER_FROM_HOUR or not is_working_day(now.date(), await load_holidays(db)):
+    if now.hour < TICKET_REMINDER_FROM_HOUR or not is_office_hours(now, await load_holidays(db)):
         return 0
     waiting = (
         await db.execute(

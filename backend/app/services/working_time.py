@@ -23,6 +23,16 @@ def is_working_day(day: date, holidays: set[date]) -> bool:
     return day.weekday() < 5 and day not in holidays
 
 
+# Reminder emails go out only during office hours (IST) on working days: 09:00 up to 18:00.
+# SLA deadlines still count all 24 hours of a working day; only when reminders are sent changes.
+OFFICE_START_HOUR = 9
+OFFICE_END_HOUR = 18
+
+
+def is_office_hours(moment: datetime, holidays: set[date]) -> bool:
+    return is_working_day(moment.date(), holidays) and OFFICE_START_HOUR <= moment.hour < OFFICE_END_HOUR
+
+
 def _next_working_midnight(moment: datetime, holidays: set[date]) -> datetime:
     day = moment.date() + timedelta(days=1)
     while not is_working_day(day, holidays):

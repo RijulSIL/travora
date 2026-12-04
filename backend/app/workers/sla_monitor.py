@@ -13,7 +13,9 @@ A step set to "No SLA" in the Approval Matrix (sla_hours null → no deadline) i
 approver takes as long as they need — it's never passed on and gets no reminders.
 
 SLA deadlines and reminder spacing count working time only — Saturdays, Sundays and Holiday
-Calendar days don't count (app.services.working_time), and no reminders go out on those days.
+Calendar days don't count (app.services.working_time). Reminders go out only during office
+hours, 09:00–18:00 IST on working days; one that falls due outside them is sent at the next
+office-hours check.
 """
 
 import asyncio
@@ -37,7 +39,7 @@ from app.models.travel_request import TravelRequest, TravelRequestApprovalStage,
 from app.services import workflow_service as ws
 from app.services.audit_service import log_event
 from app.services.notification_service import create_notification
-from app.services.working_time import add_working_hours, is_working_day, load_holidays
+from app.services.working_time import add_working_hours, is_office_hours, load_holidays
 
 REMINDER_EVERY_WORKING_HOURS = 4
 SKIP_NOTE = "SLA breached — passed to the next approver."
@@ -51,13 +53,15 @@ class _Clock:
     def __init__(self, now: datetime, holidays: set[date]):
         self.now = now
         self.holidays = holidays
-        self.working_now = is_working_day(now.date(), holidays)
+        # Reminders only go out 09:00–18:00 on working days; one that falls due outside that
+        # waits for the next office-hours run (e.g. due at 21:00 → sent at 09:00 next working day).
+        self.office_hours_now = is_office_hours(now, holidays)
 
     def breached(self, deadline: datetime | None, breached_at: datetime | None) -> bool:
         return deadline is not None and breached_at is None and self.now >= deadline
 
     def reminder_due(self, last_notified_at: datetime | None) -> bool:
-        if not self.working_now or last_notified_at is None:
+        if not self.office_hours_now or last_notified_at is None:
             return False
         return add_working_hours(last_notified_at, REMINDER_EVERY_WORKING_HOURS, self.holidays) <= self.now
 
