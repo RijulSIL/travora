@@ -22,6 +22,7 @@ from app.schemas.workflow import (
     SendBackBody,
 )
 from app.services.claim_response_builder import claim_workflow_bundle_dict
+from app.services.claim_summary_pdf import build_claim_summary_pdf
 from app.services.reimbursement_service import get_claim_bundle
 from app.services.relocation_service import relocation_summary_for_claim
 from app.services.travel_request_service import desk_ticket_ids_for_trips
@@ -120,6 +121,20 @@ async def claim_relocation_evidence(
     if content is None:
         raise HTTPException(status_code=404, detail="No approval evidence on this claim")
     return file_storage.file_response(content, media_type=row.evidence_content_type, filename=row.evidence_filename)
+
+
+@router.get("/{claim_id}/summary-pdf")
+async def claim_summary_pdf(
+    claim_id: int,
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """The claim summary PDF (Review window → Invoices): the claim's totals, taxes and a row per
+    invoice, then every bill as uploaded, on the company letterhead — for anyone who can view the
+    claim."""
+    claim = await assert_user_can_view_claim_workflow(claim_id, int(claims["sub"]), db)
+    content, filename = await build_claim_summary_pdf(claim, db)
+    return file_storage.file_response(content, media_type="application/pdf", filename=filename)
 
 
 @router.get("/{claim_id}/approval-chain")

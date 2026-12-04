@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   ChevronDown,
   CreditCard,
+  FileDown,
   FileText,
   History as HistoryIcon,
   Plane,
@@ -246,6 +247,19 @@ export default function ClaimReviewModal({ claimId, onClose }) {
     setReloadKey((k) => k + 1);
   });
 
+  // The claim summary PDF: totals, taxes and a row per invoice, then every bill as uploaded.
+  const { run: downloadSummary, loading: downloadingSummary } = useAsyncAction(async () => {
+    const res = await reimbursementApi.claimSummaryPdfBlob(claimId);
+    const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${(claim?.claim_reference || `claim-${claimId}`).replace(/[^A-Za-z0-9._-]+/g, '-')}-summary.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  });
+
   const linkedInvoices = claim?.linked_invoices ?? [];
   const linkedTrips = claim?.linked_trips ?? [];
   const hasTripDetails = Boolean(
@@ -333,6 +347,24 @@ export default function ClaimReviewModal({ claimId, onClose }) {
 
               {activeTab === 'invoices' ? (
                 <div className="space-y-2.5">
+                  {linkedInvoices.length ? (
+                    <div className="flex items-center justify-between gap-3 rounded-xl border border-brand/20 bg-brand/5 px-3.5 py-2.5">
+                      <p className="text-xs text-slate-600">
+                        Claim summary with every invoice&apos;s taxes and the bills attached, in one PDF.
+                      </p>
+                      <button
+                        type="button"
+                        className="btn-secondary inline-flex shrink-0 items-center gap-1.5 text-xs"
+                        disabled={downloadingSummary}
+                        onClick={() =>
+                          downloadSummary().catch(() => showToast('Couldn’t prepare the claim summary. Try again.', 'error'))
+                        }
+                      >
+                        <FileDown size={14} />
+                        {downloadingSummary ? 'Preparing…' : 'Download claim summary'}
+                      </button>
+                    </div>
+                  ) : null}
                   {linkedInvoices.map((invoice) => {
                     const isExpanded = expandedInvoiceId === invoice.id;
                     const toggleExpand = async () => {

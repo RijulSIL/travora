@@ -14,7 +14,9 @@ google-genai
 ruff
 xlsxwriter
 fpdf2
+pypdf
 Pillow
+pillow-heif
 ImageHash
 openpyxl
 defusedxml
