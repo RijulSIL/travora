@@ -535,7 +535,7 @@ async def desk_cancel_trip(
     claims: dict = Depends(get_current_claims),
     db: AsyncSession = Depends(get_db),
 ) -> TravelRequestOut:
-    """Travel Desk: cancel a booked trip that hasn't started (svc.cancel_booked_trip)."""
+    """Travel Desk: cancel a trip that hasn't started — with the agent or booked (svc.cancel_booked_trip)."""
     row = await svc.cancel_booked_trip(request_id, int(claims["sub"]), body.reason, db)
     return _build_request_out(row)
 
@@ -732,6 +732,20 @@ async def send_to_agent(
         request_id=request_id, mode=mode, sent_by_user_id=int(claims["sub"]), db=db
     )
     return _build_request_out(row)
+
+
+@router.delete(
+    "/supporting-documents/{document_id}",
+    status_code=204,
+    dependencies=[Depends(require_permission("view_travel_desk"))],
+)
+async def remove_supporting_document(
+    document_id: int,
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Travel Desk: remove an additional document added by mistake (svc.remove_supporting_document)."""
+    await svc.remove_supporting_document(document_id=document_id, actor_user_id=int(claims["sub"]), db=db)
 
 
 @router.post(

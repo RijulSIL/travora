@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import OverridePanel, { RequestDetails, waitingFor } from '../../components/admin/OverridePanel';
+import TravelRequestDelete from '../../components/admin/TravelRequestDelete';
 import { PageHead, Pill, Tabs } from '../../components/approvals/ApprovalQueueParts';
 import { Empty, day, errorText, money, rupees } from '../../components/finance/FinanceParts';
 import { CARD } from '../../components/policy/PolicyAdminParts';
@@ -12,6 +13,7 @@ import Pagination from '../../components/ui/Pagination';
 import Skeleton from '../../components/ui/Skeleton';
 import { useSetPageTitle } from '../../context/PageTitleContext';
 import { usePagination } from '../../hooks/usePagination';
+import useToast from '../../hooks/useToast';
 import { adminApi } from '../../services/adminApi';
 import { hasPermission } from '../../services/permissions';
 import { reimbursementApi } from '../../services/reimbursementApi';
@@ -26,8 +28,9 @@ import { formatDate, formatRole } from '../../utils/formatters';
  * here, with the override when it's waiting on someone.
  *
  * Who sees what follows their permissions: claims for anyone allowed here; travel and relocation
- * requests, and what's waiting, for whoever can override approvals (IT Admin by default). Finance
- * and Payroll keep their view-only claims list ("All Claims").
+ * requests, and what's waiting, for whoever can override approvals (IT Admin by default); travel
+ * requests for whoever can delete them (an opened trip has "Delete travel request"). Finance and
+ * Payroll keep their view-only claims list ("All Claims").
  */
 
 const RELOCATION_STATUS = {
@@ -106,6 +109,7 @@ function requestRow(r) {
     reference: r.reference,
     employee: r.employee_name,
     employeeId: r.employee_id,
+    employeeUserId: r.employee_user_id,
     summary: r.summary,
     amount: r.amount,
     paid: null,
@@ -121,7 +125,13 @@ export default function AllRequestsPage() {
   // Trips, moves and what's waiting on an approver: whoever can override approvals (IT Admin).
   const canOverride = hasPermission(permissions, 'override_approvals');
   const canDelete = hasPermission(permissions, 'delete_claims');
-  useSetPageTitle(canOverride ? 'All Requests' : 'All Claims');
+  const canDeleteTrips = hasPermission(permissions, 'delete_travel_requests');
+  // Travel requests: whoever can override approvals, or delete them (only trips, then).
+  const seesTrips = canOverride || canDeleteTrips;
+  // Claims: the same permissions the server's all-claims list takes.
+  const seesClaims = ['view_reports', 'process_payments', 'delete_claims', 'override_approvals'].some((p) => hasPermission(permissions, p));
+  const { showToast } = useToast();
+  useSetPageTitle(seesTrips ? 'All Requests' : 'All Claims');
 
   const [claims, setClaims] = useState([]);
   const [requests, setRequests] = useState([]);
@@ -141,24 +151,24 @@ export default function AllRequestsPage() {
   const [openItem, setOpenItem] = useState(null);
 
   const loadRequests = useCallback(async () => {
-    if (!canOverride) return;
-    const [list, stuck] = await Promise.all([adminApi.allRequests(), adminApi.overrideItems()]);
+    if (!seesTrips) return;
+    const [list, stuck] = await Promise.all([adminApi.allRequests(), canOverride ? adminApi.overrideItems() : Promise.resolve({ data: [] })]);
     setRequests(list.data || []);
     setWaiting(Object.fromEntries((stuck.data || []).map((w) => [`${w.kind}-${w.item_id}`, w])));
-  }, [canOverride]);
+  }, [canOverride, seesTrips]);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [claimRes] = await Promise.all([reimbursementApi.claims({ all_claims: true }), loadRequests()]);
+      const [claimRes] = await Promise.all([seesClaims ? reimbursementApi.claims({ all_claims: true }) : Promise.resolve({ data: [] }), loadRequests()]);
       setClaims(claimRes.data || []);
     } catch (e) {
       setError(errorText(e, e.message || 'Failed to load'));
     } finally {
       setLoading(false);
     }
-  }, [loadRequests]);
+  }, [loadRequests, seesClaims]);
   useEffect(() => {
     load();
   }, [load]);
@@ -237,9 +247,12 @@ export default function AllRequestsPage() {
   if (canOverride) {
     sub =
       'Every claim, travel request and relocation request, past and in progress. Anything waiting on an approver can be moved along: open a claim to override or delete it, or open a trip or relocation to override it here.';
+  } else if (canDeleteTrips) {
+    sub = 'Every claim and travel request across the company, past and in progress. Open a claim to see it in full, or a trip to delete it.';
   } else if (canDelete) {
     sub = 'Every claim across the company, past and in approval. Open one to see it in full, or to delete it.';
   }
+  if (canOverride && canDeleteTrips) sub += ' A trip opened here can also be deleted for good.';
 
   const toggle = (r) => {
     if (openKey === r.key) {
@@ -263,11 +276,20 @@ export default function AllRequestsPage() {
     loadRequests().catch(() => {});
   };
 
-  const typeOptions = Object.entries(TYPES).filter(([key]) => canOverride || key.startsWith('claim:'));
+  // A deleted trip leaves the list (and closes) at once; the list is then loaded again.
+  const onTripDeleted = (r) => {
+    setOpenKey(null);
+    setOpenItem(null);
+    setRequests((prev) => prev.filter((x) => !(x.kind === r.kind && x.item_id === r.id)));
+    showToast(`${r.reference} was deleted. ${r.employee || 'The traveller'} has been told in Travora.`, 'success');
+    loadRequests().catch(() => {});
+  };
+
+  const typeOptions = Object.entries(TYPES).filter(([key]) => canOverride || key.startsWith('claim:') || (canDeleteTrips && key === 'travel'));
 
   return (
     <section className="flex flex-col gap-3.5">
-      <PageHead title={canOverride ? 'All requests' : 'All claims'} sub={sub} stats={stats} />
+      <PageHead title={seesTrips ? 'All requests' : 'All claims'} sub={sub} stats={stats} />
       {error ? (
         <div role="alert" className="rounded-[10px] border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-900">
           {error}
@@ -288,7 +310,7 @@ export default function AllRequestsPage() {
           <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
             className={`${INPUT} w-[250px] pl-8`}
-            placeholder={canOverride ? 'Search reference, employee, route, step' : 'Search claim, employee or city'}
+            placeholder={seesTrips ? 'Search reference, employee, route, step' : 'Search claim, employee or city'}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -313,9 +335,9 @@ export default function AllRequestsPage() {
         ) : null}
       </div>
 
-      <section aria-label={canOverride ? 'Requests' : 'Claims'} className={CARD}>
+      <section aria-label={seesTrips ? 'Requests' : 'Claims'} className={CARD}>
         <div className={`hidden gap-3.5 bg-slate-50 px-4 py-[9px] text-[11px] font-bold text-slate-500 lg:grid ${COLS}`}>
-          <span>{canOverride ? 'Request' : 'Claim'}</span>
+          <span>{seesTrips ? 'Request' : 'Claim'}</span>
           <span>Trip / type</span>
           <span className="text-right">Amount</span>
           <span>Status</span>
@@ -376,6 +398,7 @@ export default function AllRequestsPage() {
                     ) : (
                       <RequestDetails kind={r.kind} id={r.id} summary={r.summary} />
                     )}
+                    <TravelRequestDelete key={`delete-${r.key}`} row={r} onDeleted={onTripDeleted} />
                   </div>
                 ) : null}
               </div>

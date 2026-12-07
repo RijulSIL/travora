@@ -83,6 +83,8 @@ export const reimbursementApi = {
     api.post(`travel-requests/${id}/supporting-documents`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }),
+  // Travel Desk: remove an additional document added by mistake.
+  travelRemoveSupportingDocument: (documentId) => api.delete(`travel-requests/supporting-documents/${documentId}`, { suppressErrorToast: true }),
   travelSupportingDocumentBlob: (documentId) =>
     api.get(`travel-requests/supporting-documents/${documentId}/file`, { responseType: 'blob' }),
   // Emails that travel agent (mode FLIGHT / TRAIN) a one-time /book/{token} link for their legs;

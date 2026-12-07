@@ -18,6 +18,7 @@ was removed, when and by whom. The employee gets an in-app notification with the
 """
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -192,12 +193,27 @@ async def _erase_from_audit_log(
 ) -> int:
     """Erase every entry about the claim and re-link the rest of the chain. Nothing about a claim
     can be older than the claim, so only entries from (a day before) its creation are looked at."""
-    since = (claim.created_at or datetime.min) - timedelta(days=1)
+    return await erase_audit_entries(
+        claim.created_at,
+        lambda row: audit_entry_is_about(row, claim.id, claim.claim_reference, exception_ids),
+        head,
+        db,
+    )
+
+
+async def erase_audit_entries(
+    created_at: datetime | None, is_about: Callable[[AuditLog], bool], head: AuditChainHead | None, db: AsyncSession
+) -> int:
+    """Erase every audit entry `is_about` picks, from (a day before) `created_at` on — nothing about
+    a record is older than the record — and re-link the rest of the chain (relink_chain), the chain
+    head too. The caller holds the chain head locked. Returns how many were erased. Also used for
+    deleting a travel request (travel_request_deletion_service)."""
+    since = (created_at or datetime.min) - timedelta(days=1)
     first_id = await db.scalar(select(AuditLog.id).where(AuditLog.timestamp >= since).order_by(AuditLog.id).limit(1))
     if first_id is None:
         return 0
     rows = (await db.execute(select(AuditLog).where(AuditLog.id >= first_id).order_by(AuditLog.id))).scalars().all()
-    erased = {row.id for row in rows if audit_entry_is_about(row, claim.id, claim.claim_reference, exception_ids)}
+    erased = {row.id for row in rows if is_about(row)}
     if not erased:
         return 0
     start = min(erased)

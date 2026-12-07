@@ -226,7 +226,10 @@ export function describeRequest(request, chain, { trips = [], unclaimedIds = new
 
 /** Whether the Travel Desk can still cancel this booked trip: booked (or partly) and not started. */
 export function deskCanCancel(request) {
-  if (request.status !== 'BOOKED' && request.status !== 'PARTIALLY_BOOKED') return false;
+  // Approved = with the travel agent (or waiting on the desk). A self-booked trip waiting on the
+  // employee's tickets isn't the desk's to cancel (the server refuses it too).
+  const withAgent = request.status === 'APPROVED' && request.booked_by !== 'SELF';
+  if (!withAgent && request.status !== 'BOOKED' && request.status !== 'PARTIALLY_BOOKED') return false;
   const { start } = requestDates(request);
   return !start || start >= today();
 }

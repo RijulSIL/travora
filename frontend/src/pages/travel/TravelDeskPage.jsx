@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import {
   Search, FileText, CheckCircle2,
   ArrowRight, UploadCloud, Send,
-  Clock, AlertCircle, Paperclip, ChevronDown, ChevronUp, Ban, Eye, Ticket
+  Clock, AlertCircle, Paperclip, ChevronDown, ChevronUp, Ban, Eye, Ticket, Trash2
 } from 'lucide-react';
 
 import SegmentUploadForm, { EMPTY_UPLOAD_FIELDS, ModeIcon } from '../../components/travel/SegmentUploadForm';
@@ -22,7 +22,8 @@ import { formatDate, formatDatetime } from '../../utils/formatters';
 const SUPPORTING_DOC_STATUSES = ['APPROVED', 'PARTIALLY_BOOKED', 'BOOKED'];
 
 /** Optional extra documents the Travel Desk attaches to a request (hotel voucher, itinerary, ...).
- * The traveler can download them; they don't change the request's status. */
+ * The traveler can download them; they don't change the request's status. One added by mistake can
+ * be removed (while documents can still be added) and the right one uploaded instead. */
 function AdditionalDocumentsSection({ request, onUploaded, onViewDocument }) {
   const { showToast } = useToast();
   const documents = request.supporting_documents || [];
@@ -33,6 +34,24 @@ function AdditionalDocumentsSection({ request, onUploaded, onViewDocument }) {
   // Bumped after each upload to remount the file input — React can't clear a file input's value.
   const [inputKey, setInputKey] = useState(0);
   const inputId = `additional-doc-${request.id}`;
+  const [removing, setRemoving] = useState(null);
+  const [removeBusy, setRemoveBusy] = useState(false);
+
+  async function confirmRemove() {
+    if (!removing) return;
+    setRemoveBusy(true);
+    try {
+      await reimbursementApi.travelRemoveSupportingDocument(removing.id);
+      showToast('Document removed. You can upload the right one now.', 'success');
+      setRemoving(null);
+      await onUploaded();
+    } catch (err) {
+      const d = err.response?.data?.detail;
+      showToast(typeof d === 'string' ? d : 'Could not remove the document', 'error');
+    } finally {
+      setRemoveBusy(false);
+    }
+  }
 
   async function onSubmit(e) {
     e.preventDefault();
@@ -91,6 +110,17 @@ function AdditionalDocumentsSection({ request, onUploaded, onViewDocument }) {
               >
                 <Eye size={14} /> <span className="hidden sm:inline">View</span>
               </button>
+              {canUpload ? (
+                <button
+                  type="button"
+                  onClick={() => setRemoving(doc)}
+                  aria-label={`Remove ${doc.description || doc.original_filename}`}
+                  title="Remove this document"
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 text-[12px] font-bold text-rose-700 hover:bg-rose-50"
+                >
+                  <Trash2 size={14} /> <span className="hidden sm:inline">Remove</span>
+                </button>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -139,6 +169,15 @@ function AdditionalDocumentsSection({ request, onUploaded, onViewDocument }) {
           </div>
         </form>
       ) : null}
+      <ConfirmDialog
+        open={Boolean(removing)}
+        title="Remove this document?"
+        description={`“${removing?.description || removing?.original_filename || 'This document'}” will be removed from the trip, and the traveller won't be able to download it any more. They're told in Travora (no email). You can then upload the right one.`}
+        confirmLabel={removeBusy ? 'Removing…' : 'Remove'}
+        busy={removeBusy}
+        onCancel={() => (removeBusy ? null : setRemoving(null))}
+        onConfirm={confirmRemove}
+      />
     </section>
   );
 }
@@ -528,7 +567,7 @@ export default function TravelDeskPage() {
     setCancelling(true);
     try {
       await reimbursementApi.travelDeskCancel(cancelTarget.request.id, cancelReason.trim());
-      showToast('Trip cancelled. The traveller has been told.', 'success');
+      showToast('Trip cancelled. The traveller has been told in Travora.', 'success');
       if (selectedRow?.request.id === cancelTarget.request.id) setSelectedKey(null);
       setCancelTarget(null);
       if (mode === 'queue') await loadQueue();
@@ -1366,8 +1405,12 @@ export default function TravelDeskPage() {
 
       <ConfirmDialog
         open={Boolean(cancelTarget)}
-        title="Cancel this booked trip?"
-        description={`${cancelTarget?.label || 'This trip'} will be cancelled and can't be claimed. The traveller is told, and it moves to their past trips as cancelled. Cancel the tickets with the airline, railway or bus operator yourself.`}
+        title={cancelTarget?.request.status === 'APPROVED' ? 'Cancel this trip?' : 'Cancel this booked trip?'}
+        description={
+          cancelTarget?.request.status === 'APPROVED'
+            ? `${cancelTarget?.label || 'This trip'} will be cancelled before it's booked, and can't be claimed. The travel agent's booking link stops working, but nobody is emailed: if the agent may have started booking, tell them yourself. The traveller is told in Travora.`
+            : `${cancelTarget?.label || 'This trip'} will be cancelled and can't be claimed. The traveller is told in Travora, and it moves to their past trips as cancelled. Cancel the tickets with the airline, railway or bus operator yourself.`
+        }
         confirmLabel={cancelling ? 'Cancelling…' : 'Cancel trip'}
         busy={cancelling}
         onCancel={() => (cancelling ? null : setCancelTarget(null))}

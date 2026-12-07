@@ -2375,7 +2375,12 @@ async def cancel_travel_request(request_id: int, owner_user_id: int, db: AsyncSe
     return req
 
 
-_DESK_CANCELLABLE_STATUSES = (TravelRequestStatus.BOOKED.value, TravelRequestStatus.PARTIALLY_BOOKED.value)
+# Approved = with the travel agent (or waiting on the desk to send it); see cancel_booked_trip.
+_DESK_CANCELLABLE_STATUSES = (
+    TravelRequestStatus.APPROVED.value,
+    TravelRequestStatus.PARTIALLY_BOOKED.value,
+    TravelRequestStatus.BOOKED.value,
+)
 
 
 def trip_start_date(req: TravelRequest) -> date | None:
@@ -2387,10 +2392,15 @@ def trip_start_date(req: TravelRequest) -> date | None:
 
 
 async def cancel_booked_trip(request_id: int, actor_user_id: int, reason: str | None, db: AsyncSession) -> TravelRequest:
-    """The Travel Desk cancels a booked (or partly booked) trip that hasn't started yet: the
-    request becomes CANCELLED and every booked ticket's trip is marked cancelled, so it can't be
-    claimed. The traveller sees it greyed out under Past and is told. Cancelling the tickets with
-    the airline / railway / bus operator stays with the desk."""
+    """The Travel Desk cancels a trip that hasn't started yet: one still with the travel agent
+    (approved, not booked — since 07/12/2026), partly booked, or booked. The request becomes
+    CANCELLED and every booked ticket's trip is marked cancelled, so it can't be claimed; the
+    agents' booking links and the admins' conversation links stop working with it (they only open
+    approved / booked trips). The traveller sees it greyed out under Past and gets an in-app
+    notification with the reason; nobody is emailed (the user's rule), and the audit log records
+    it with the reason. Cancelling tickets already bought, with the airline / railway / bus
+    operator or the agent, stays with the desk. A self-booked trip still waiting on the employee's
+    tickets isn't the desk's to cancel."""
     from app.services.audit_service import log_event
     from app.services.reimbursement_service import trip_ids_on_claims
 
@@ -2405,7 +2415,13 @@ async def cancel_booked_trip(request_id: int, actor_user_id: int, reason: str | 
     if req is None:
         raise HTTPException(status_code=404, detail="Travel request not found")
     if req.status not in _DESK_CANCELLABLE_STATUSES:
-        raise HTTPException(status_code=409, detail="Only booked trips can be cancelled here")
+        raise HTTPException(status_code=409, detail="Only approved or booked trips can be cancelled here")
+    if req.status == TravelRequestStatus.APPROVED.value and getattr(req, "booked_by", None) == "SELF":
+        raise HTTPException(
+            status_code=409,
+            detail="The employee is booking this trip themselves and hasn't uploaded the tickets yet, "
+            "so it can't be cancelled here",
+        )
     start = trip_start_date(req)
     if start is not None and start < _today_ist():
         raise HTTPException(status_code=409, detail="This trip has already started, so it can't be cancelled")
@@ -2453,15 +2469,20 @@ async def cancel_booked_trip(request_id: int, actor_user_id: int, reason: str | 
         first = (_segments_for_request(req) or [{}])[0]
         what = f"{first.get('from_city') or req.from_city or ''} → {first.get('to_city') or req.to_city or ''}".strip(" →")
         when = f" on {format_date(start)}" if start else ""
+        booked = previous != TravelRequestStatus.APPROVED.value
+        trip = "booked trip" if booked else "trip"
         await create_notification(
             user_id=req.employee_user_id,
             title=f"Trip cancelled: TR-{req.id:04d}",
-            body=f"The travel desk cancelled your booked trip{f' ({what})' if what else ''}{when}."
-            + (f" Reason: {reason}" if reason else "")
+            body=f"The travel desk cancelled your {trip}{f' ({what})' if what else ''}{when}"
+            + ("." if booked else " before it was booked.")
+            + (f" Reason: {reason.rstrip('.')}." if reason else "")
             + " It can't be claimed.",
             link="/travel-requests",
             category=NotificationCategory.SYSTEM.value,
             db=db,
+            # In the app only — nobody is emailed about a cancelled trip (the user's rule).
+            send_email=False,
         )
         await db.commit()
     except Exception as e:  # noqa: BLE001 — a notification failure never undoes the cancellation
@@ -2781,6 +2802,63 @@ async def upload_supporting_document(
     await db.commit()
     await db.refresh(doc)
     return doc, req.status
+
+
+async def remove_supporting_document(*, document_id: int, actor_user_id: int, db: AsyncSession) -> None:
+    """Travel Desk removes an additional document — one added by mistake, so the right one can be
+    uploaded instead. Only while documents can be added (approved, partly booked, booked). The audit
+    log records it; the traveller gets an in-app notification, no email. The file is deleted unless
+    another document on the trip is the very same file (same contents, same stored file)."""
+    from app.services.audit_service import log_event
+
+    doc = await db.get(TravelRequestSupportingDocument, document_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    req = await db.get(TravelRequest, doc.travel_request_id)
+    if req is None:
+        raise HTTPException(status_code=404, detail="Travel request not found")
+    if req.status not in _SUPPORTING_DOC_STATUSES:
+        raise HTTPException(
+            status_code=409, detail="Documents can only be removed while the trip is approved or booked"
+        )
+
+    name = doc.description or doc.original_filename
+    path = doc.storage_path
+    await log_event(
+        entity_type="travel_request",
+        entity_id=str(req.id),
+        action="supporting_document_removed",
+        actor_id=actor_user_id,
+        old={"document": doc.original_filename, "description": doc.description},
+        new=None,
+        db=db,
+    )
+    await db.delete(doc)
+    await db.flush()
+    still_used = await db.scalar(
+        select(TravelRequestSupportingDocument.id).where(TravelRequestSupportingDocument.storage_path == path).limit(1)
+    )
+    try:
+        from app.services.notification_service import create_notification
+
+        await create_notification(
+            user_id=req.employee_user_id,
+            title="Travel Desk Removed a Document",
+            body=f"The Travel Desk removed “{name}” from your travel request.",
+            link="/travel-requests",
+            category="CLAIM_UPDATE",
+            db=db,
+            send_email=False,
+        )
+    except Exception as e:  # noqa: BLE001 — a notification failure never stops the removal
+        logger.exception("Failed to tell the traveller a document was removed from TR-%s: %s", req.id, e)
+    await db.commit()
+
+    if not still_used:
+        try:
+            await file_storage.delete(path)
+        except Exception as e:  # noqa: BLE001 — a leftover file never undoes the removal
+            logger.warning("Couldn't delete removed document file %s: %s", path, e)
 
 
 async def assert_can_download_supporting_document(

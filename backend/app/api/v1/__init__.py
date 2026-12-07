@@ -31,6 +31,7 @@ from app.api.v1.admin import (
     policy,
     requests,
     travel_options,
+    travel_request_delete,
     users,
 )
 
@@ -63,4 +64,5 @@ api_router.include_router(permission_matrix_admin.router)
 api_router.include_router(relocation.router)
 api_router.include_router(overrides.router)
 api_router.include_router(claim_delete.router)
+api_router.include_router(travel_request_delete.router)
 api_router.include_router(requests.router)

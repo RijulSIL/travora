@@ -88,6 +88,8 @@ export const adminApi = {
   allRequests: () => api.get('/admin/requests'),
   // Delete a claim that isn't paid, for good (a claim's page; delete_claims permission).
   deleteClaim: (id, reason) => api.post(`/admin/claims/${id}/delete`, { reason }),
+  // Delete a travel request for good (All Requests → a trip; delete_travel_requests permission).
+  deleteTravelRequest: (id, reason) => api.post(`/admin/travel-requests/${id}/delete`, { reason }, { suppressErrorToast: true }),
   holidays: () => api.get('/admin/holidays'),
   createHoliday: (payload) => api.post('/admin/holidays', payload),
   updateHoliday: (id, payload) => api.put(`/admin/holidays/${id}`, payload),

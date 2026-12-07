@@ -82,6 +82,8 @@ PERMISSION_MATRIX: dict[Role, set[str]] = {
         "override_approvals",
         # Delete any claim that isn't paid, for good (claim_deletion_service).
         "delete_claims",
+        # Delete any travel request for good (travel_request_deletion_service).
+        "delete_travel_requests",
     },
     Role.CEO: {
         "submit_claim",
@@ -375,6 +377,20 @@ def require_permission(action: str) -> Callable:
         return claims
 
     return dependency
+
+
+async def holds_permission(claims: dict, action: str, db: AsyncSession) -> bool:
+    """Whether the signed-in user has `action` (their role's, or an extra one), for an endpoint
+    that shows more to some callers than others."""
+    try:
+        role = Role(claims.get("role"))
+    except ValueError:
+        return False
+    from app.services.permission_config_service import get_effective_permission_matrix
+
+    if action in (await get_effective_permission_matrix(db)).get(role, set()):
+        return True
+    return action in await get_extra_permissions(int(claims.get("sub", 0)), db)
 
 
 def require_any_permission(*actions: str) -> Callable:

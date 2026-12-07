@@ -255,7 +255,7 @@ export const navByRole = {
           label: 'All Requests',
           icon: 'clipboard',
           group: 'Administration',
-          anyOf: ['view_reports', 'process_payments', 'delete_claims', 'override_approvals'],
+          anyOf: ['view_reports', 'process_payments', 'delete_claims', 'override_approvals', 'delete_travel_requests'],
         },
         { to: '/admin/permission-matrix', label: 'Role Permissions', icon: 'settings', anyOf: ['view_permission_matrix', 'edit_permission_matrix'] },
         { to: '/admin/notification-templates', label: 'Notification Templates', icon: 'mail', anyOf: ['view_notification_templates', 'edit_notification_templates'] },
@@ -386,7 +386,7 @@ const CONFIGURABLE_NAV_ITEMS = [
     icon: 'settings',
     anyOf: ['view_permission_matrix', 'edit_permission_matrix'],
   },
-  { to: '/requests', label: 'All Requests', icon: 'clipboard', anyOf: ['override_approvals', 'delete_claims'] },
+  { to: '/requests', label: 'All Requests', icon: 'clipboard', anyOf: ['override_approvals', 'delete_claims', 'delete_travel_requests'] },
   pendingApprovalsItem('Pending Approvals'),
   exceptionRequestsItem(),
 ];

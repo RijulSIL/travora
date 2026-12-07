@@ -4,8 +4,15 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.rbac import get_current_claims, require_mfa, require_permission
+from app.core.rbac import (
+    get_current_claims,
+    holds_permission,
+    require_any_permission,
+    require_mfa,
+    require_permission,
+)
 from app.services import override_service as svc
+from app.services.travel_request_deletion_service import DELETE_PERMISSION as DELETE_TRAVEL_PERMISSION
 
 # Admin override of stuck approvals (Admin -> Stuck items, and the Override panel on a claim) —
 # see app.services.override_service. IT Admin by default; acting also needs a verified sign-in.
@@ -39,12 +46,20 @@ async def waiting_item(kind: str, item_id: int, db: AsyncSession = Depends(get_d
     return jsonable_encoder(waiting.out()) if waiting else None
 
 
-@router.get("/{kind}/{item_id}/details", dependencies=_READ)
-async def item_details(kind: str, item_id: int, db: AsyncSession = Depends(get_db)) -> dict:
+@router.get(
+    "/{kind}/{item_id}/details",
+    dependencies=[Depends(require_any_permission(svc.OVERRIDE_PERMISSION, DELETE_TRAVEL_PERMISSION))],
+)
+async def item_details(
+    kind: str, item_id: int, claims: dict = Depends(get_current_claims), db: AsyncSession = Depends(get_db)
+) -> dict:
     """Everything about one item, as its approvers see it — so an admin overriding a step knows
     what they're deciding. A travel request as in Pending approvals (the trip, the traveller's
     picks and ID, notes, its exception), a claim as on its review page (amounts, expenses, trip,
-    exceptions), a relocation request as its approvers see it."""
+    exceptions), a relocation request as its approvers see it. Whoever can delete travel requests
+    (but not override) sees travel requests only — what they'd be deleting."""
+    if kind != "travel" and not await holds_permission(claims, svc.OVERRIDE_PERMISSION, db):
+        raise HTTPException(status_code=403, detail="Forbidden")
     from sqlalchemy import select
     from sqlalchemy.orm import selectinload
 
