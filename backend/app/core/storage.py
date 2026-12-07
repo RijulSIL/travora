@@ -1,13 +1,10 @@
 """Where uploaded files live: bills, tickets, ID proofs, relocation evidence, supporting documents,
 files sent in the booking conversations and boarding passes.
 
-SWITCHED OFF FOR NOW (2026-12-03): S3_ENABLED below is False, so every file is kept on this
-server's disk in the *_storage_dir folders, as always — whatever STORAGE_BACKEND or the S3_*
-settings say. The S3 code below is kept, unused, for when it's wanted; to bring it back, set
-S3_ENABLED = True and then STORAGE_BACKEND=s3 (scripts/migrate_files_to_s3.py copies the files).
-
-With it on: STORAGE_BACKEND=local (the default) keeps them on disk; STORAGE_BACKEND=s3 keeps them in
-the private bucket S3_BUCKET.
+STORAGE_BACKEND=local (the default) keeps them on this server's disk, in the *_storage_dir folders;
+STORAGE_BACKEND=s3 (with S3_BUCKET set) keeps new ones in that private bucket. Switched back on
+2026-12-07 for new uploads: files already on the disk stay there and are still read from it (below),
+so copying them across (scripts/migrate_files_to_s3.py) is optional.
 
 Callers keep using the path they always have — storage/invoices/12/<sha256>.pdf — and the database
 keeps storing it unchanged. The S3 key is that path below the storage folders,
@@ -40,9 +37,9 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-# Keeping uploads in S3 is switched off (2026-12-03): False keeps every file on local disk, whatever
-# the settings say. Don't turn it on unless asked to.
-S3_ENABLED = False
+# False keeps every file on local disk whatever the settings say (it was off 2026-12-03 – 12-07).
+# With it on, STORAGE_BACKEND decides.
+S3_ENABLED = True
 
 # The storage folders. A key starts with the folder's own name: storage/invoices/… -> invoices/…
 ROOT_SETTINGS = (

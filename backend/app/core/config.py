@@ -34,9 +34,10 @@ class Settings(BaseSettings):
     encryption_key: str | None = None
     cors_origins: str | list[str] = "http://localhost:3000"
 
-    # Uploaded files are kept on this server's disk, in the *_storage_dir folders below. Keeping them
-    # in S3 is switched off for now (2026-12-03, app/core/storage.S3_ENABLED): STORAGE_BACKEND and
-    # the s3_* settings are read but do nothing, and can't stop the app from starting.
+    # Uploaded files: STORAGE_BACKEND=local keeps them on this server's disk, in the *_storage_dir
+    # folders below; STORAGE_BACKEND=s3 keeps new ones in the private bucket S3_BUCKET, and files
+    # already on the disk are still read from it (app/core/storage.py). S3 keys: leave them empty to
+    # use boto3's own credentials (an IAM role / ~/.aws), or set an IAM user's keys.
     storage_backend: str = "local"
     s3_bucket: str | None = None
     s3_region: str | None = None

@@ -1,8 +1,9 @@
 """Copy the uploaded files on this server's disk into the S3 bucket, under the keys the app reads
 them by (app/core/storage.key_for: storage/invoices/12/<sha>.pdf -> invoices/12/<sha>.pdf).
 
-SWITCHED OFF FOR NOW (2026-12-03): while app/core/storage.S3_ENABLED is False the app keeps every
-file on local disk, so this script refuses to run and copies nothing.
+Optional: with STORAGE_BACKEND=s3 the app still reads files that aren't in the bucket from the disk,
+so files uploaded before the switch keep working without this. (While app/core/storage.S3_ENABLED
+is False the app keeps every file on local disk, and this script refuses to run.)
 
 Run from backend/ on the server that has the files, with the app's settings (S3_BUCKET, S3_REGION
 and credentials or an IAM role). It works while STORAGE_BACKEND is still local: copy first, then
