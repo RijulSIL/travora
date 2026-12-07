@@ -57,9 +57,11 @@ def normalize_city_name(city_name: str) -> str:
 def date_ranges_overlap(
     start_a: date, end_a: date | None, start_b: date, end_b: date | None
 ) -> bool:
+    """End dates are exclusive, as resolve_city_group reads them (effective_to > travel_date):
+    a city ended on a date can start in another group on that same date."""
     effective_end_a = end_a or date.max
     effective_end_b = end_b or date.max
-    return start_a <= effective_end_b and start_b <= effective_end_a
+    return start_a < effective_end_b and start_b < effective_end_a
 
 
 async def validate_city_group_overlap(

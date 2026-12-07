@@ -84,7 +84,7 @@ export default function ExpenseLimitsMatrix() {
       setLimits(limitRes.data);
       setTiers(tierRes.data);
       setCities(cityRes.data);
-      setTierCode((current) => current || tierRes.data[0]?.code || null);
+      setTierCode((current) => current || tierRes.data.find((t) => !t.is_removed)?.code || null);
     } catch (error) {
       setLoadError(error);
     }
@@ -120,7 +120,7 @@ export default function ExpenseLimitsMatrix() {
   const copyFrom = (source) =>
     sortedLevels.forEach((level) => {
       const from = rowFor(level, source);
-      edit(level, tierCode, Object.fromEntries(FIELDS.flatMap(([f]) => [[`${f}_cap`, plain(from[`${f}_cap`])], [`${f}_is_hard_block`, Boolean(from[`${f}_is_hard_block`])]])));
+      edit(level, tier.code, Object.fromEntries(FIELDS.flatMap(([f]) => [[`${f}_cap`, plain(from[`${f}_cap`])], [`${f}_is_hard_block`, Boolean(from[`${f}_is_hard_block`])]])));
     });
 
   const saveAction = useAsyncAction(async () => {
@@ -153,11 +153,16 @@ export default function ExpenseLimitsMatrix() {
     URL.revokeObjectURL(url);
   });
 
-  const tier = tiers.find((t) => t.code === tierCode);
   const tierHasCaps = (code) => limits.some((l) => l.city_group === code) || Object.values(drafts).some((d) => d.city_group === code);
+  // A removed group only shows on a version that still has caps for it (trips before it was
+  // removed used them), and only to read.
+  const shownTiers = tiers.filter((t) => !t.is_removed || limits.some((l) => l.city_group === t.code));
+  const tier = shownTiers.find((t) => t.code === tierCode) || shownTiers.find((t) => !t.is_removed) || null;
+  const gridReadOnly = readOnly || Boolean(tier?.is_removed);
   const showGrid = tier && (tierHasCaps(tier.code) || startEmpty[tier.code]);
-  const tierCities = cities.filter((c) => c.group_type === tierCode).map((c) => c.city_name);
-  const otherWithCaps = tiers.find((t) => t.code !== tierCode && limits.some((l) => l.city_group === t.code));
+  // An end date is exclusive: a city that left its group today is no longer in it.
+  const tierCities = cities.filter((c) => c.group_type === tier?.code && (!c.effective_to || c.effective_to > todayIst())).map((c) => c.city_name);
+  const otherWithCaps = shownTiers.find((t) => !t.is_removed && t.code !== tier?.code && limits.some((l) => l.city_group === t.code));
 
   return (
     <section className="flex flex-col gap-3.5 pb-2">
@@ -182,13 +187,13 @@ export default function ExpenseLimitsMatrix() {
       </PolicyHead>
       <VersionBar versions={versions} versionId={versionId} onSelect={setVersionId} canConfigure={canConfigure} />
       <ErrorNote error={versionsError || loadError || saveAction.error || downloadAction.error} />
-      {tiers.length ? (
+      {shownTiers.length ? (
         <div className="overflow-x-auto">
           <Seg
             label="City group"
-            value={tierCode}
+            value={tier?.code ?? null}
             onChange={setTierCode}
-            options={tiers.map((t) => ({ key: t.code, label: `${t.display_name}${t.is_deprecated ? ' (deprecated)' : ''}${tierHasCaps(t.code) ? '' : ' · not set'}` }))}
+            options={shownTiers.map((t) => ({ key: t.code, label: `${t.display_name}${t.is_removed ? ' (removed)' : t.is_deprecated ? ' (deprecated)' : ''}${tierHasCaps(t.code) ? '' : ' · not set'}` }))}
           />
         </div>
       ) : null}
@@ -200,7 +205,7 @@ export default function ExpenseLimitsMatrix() {
               <span>Level</span>
               {FIELDS.map(([f, label]) => (
                 <span key={f}>
-                  {label} <small className="font-medium text-slate-400">₹{readOnly ? '' : ' · click the tag to switch'}</small>
+                  {label} <small className="font-medium text-slate-400">₹{gridReadOnly ? '' : ' · click the tag to switch'}</small>
                 </span>
               ))}
             </div>
@@ -222,7 +227,7 @@ export default function ExpenseLimitsMatrix() {
                       value={drafts[key] ? drafts[key][`${f}_cap`] ?? '' : plain(row[`${f}_cap`])}
                       strict={Boolean(row[`${f}_is_hard_block`])}
                       dirty={isDirty(key, f)}
-                      readOnly={readOnly}
+                      readOnly={gridReadOnly}
                       onValue={(v) => edit(level, tier.code, { [`${f}_cap`]: v })}
                       onStrict={() => edit(level, tier.code, { [`${f}_is_hard_block`]: !row[`${f}_is_hard_block`] })}
                     />

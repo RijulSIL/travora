@@ -288,6 +288,7 @@ class CityGroupTierOut(BaseModel):
     display_name: str
     is_default: bool
     is_deprecated: bool
+    is_removed: bool = False
 
 
 class ExpenseLimitIn(BaseModel):

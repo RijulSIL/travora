@@ -31,6 +31,8 @@ export const adminApi = {
   createCityGroupTier: (payload) => api.post('/admin/city-group-tiers', payload),
   updateCityGroupTier: (id, payload) => api.put(`/admin/city-group-tiers/${id}`, payload),
   deprecateCityGroupTier: (id) => api.delete(`/admin/city-group-tiers/${id}`),
+  // Its cities leave it today and fall into the default group; see remove_city_group_tier.
+  removeCityGroupTier: (id) => api.post(`/admin/city-group-tiers/${id}/remove`),
   cityGroups: () => api.get('/admin/city-groups'),
   createCityGroup: (payload) => api.post('/admin/city-groups', payload),
   updateCityGroup: (id, payload) => api.put(`/admin/city-groups/${id}`, payload),

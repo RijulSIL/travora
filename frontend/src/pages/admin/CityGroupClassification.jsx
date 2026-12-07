@@ -19,12 +19,18 @@ import {
   todayIso,
   useCanConfigurePolicy,
 } from '../../components/policy/PolicyAdminParts';
+import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import DateInput from '../../components/ui/DateInput';
 import { useSetPageTitle } from '../../context/PageTitleContext';
 import { useAsyncAction } from '../../hooks/useAsyncAction';
+import useToast from '../../hooks/useToast';
 import { adminApi } from '../../services/adminApi';
 
 const emptyCity = (groupType) => ({ city_name: '', group_type: groupType, effective_from: todayIso(), effective_to: '' });
+
+// An end date is exclusive (the backend's resolve_city_group): a city that left its group today,
+// or earlier, is no longer in it, so it isn't listed.
+const isListed = (c) => !c.effective_to || c.effective_to > todayIso();
 
 function CitySheet({ city, tiers, tierCode, readOnly, onSaved, onClose }) {
   const activeTiers = tiers.filter((t) => !t.is_deprecated);
@@ -34,11 +40,14 @@ function CitySheet({ city, tiers, tierCode, readOnly, onSaved, onClose }) {
     setForm(city ? { ...city, effective_to: city.effective_to || '' } : emptyCity(usable.some((t) => t.code === tierCode) ? tierCode : usable[0]?.code || ''));
   }, [city, tierCode, tiers]);
   // A classification can't change once its start date has arrived (the backend locks it), so
-  // only future-dated ones are editable.
+  // only future-dated ones are editable. Any of them can be removed, though.
   const locked = Boolean(city) && city.effective_from <= todayIso();
   const ro = readOnly || locked;
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  useEffect(() => setConfirmRemove(false), [city]);
   const set = (patch) => setForm((f) => ({ ...f, ...patch }));
   const tierName = (code) => tiers.find((t) => t.code === code)?.display_name || code;
+  const defaultTier = tiers.find((t) => t.is_default);
 
   const saveAction = useAsyncAction(async () => {
     const payload = { city_name: form.city_name.trim(), group_type: form.group_type, effective_from: form.effective_from, effective_to: form.effective_to || null };
@@ -48,8 +57,16 @@ function CitySheet({ city, tiers, tierCode, readOnly, onSaved, onClose }) {
   });
   const deleteAction = useAsyncAction(async () => {
     await adminApi.deleteCityGroup(city.id);
+    setConfirmRemove(false);
     await onSaved();
   });
+  const removeText = !city
+    ? ''
+    : city.effective_from > todayIso()
+      ? `${city.city_name} was due to join ${tierName(city.group_type)} on ${fmtDate(city.effective_from)}. That's cancelled and the entry is deleted.`
+      : city.group_type === defaultTier?.code
+        ? `${city.city_name} stops being listed by name. As an unlisted city it still falls into ${defaultTier.display_name}.`
+        : `From today ${city.city_name} falls into ${defaultTier?.display_name || 'the default group'}, the group for unlisted cities. Trips before today keep ${tierName(city.group_type)} and its caps.`;
 
   return (
     <Sheet
@@ -58,16 +75,18 @@ function CitySheet({ city, tiers, tierCode, readOnly, onSaved, onClose }) {
       sub={city ? `In ${tierName(city.group_type)}` : 'Put a city in a group'}
       onClose={city ? onClose : null}
       footer={
-        ro ? null : (
+        readOnly ? null : (
           <>
             {city ? (
-              <button type="button" className={BTN_NO} disabled={deleteAction.loading} onClick={() => deleteAction.run().catch(() => {})}>
+              <button type="button" className={BTN_NO} disabled={deleteAction.loading} onClick={() => setConfirmRemove(true)}>
                 Remove
               </button>
             ) : null}
-            <button type="button" className={BTN_MAIN} disabled={!form.city_name.trim() || !form.group_type || !form.effective_from || saveAction.loading} onClick={() => saveAction.run().catch(() => {})}>
-              {saveAction.loading ? 'Saving…' : city ? 'Save city' : 'Add city'}
-            </button>
+            {!locked ? (
+              <button type="button" className={BTN_MAIN} disabled={!form.city_name.trim() || !form.group_type || !form.effective_from || saveAction.loading} onClick={() => saveAction.run().catch(() => {})}>
+                {saveAction.loading ? 'Saving…' : city ? 'Save city' : 'Add city'}
+              </button>
+            ) : null}
           </>
         )
       }
@@ -75,9 +94,18 @@ function CitySheet({ city, tiers, tierCode, readOnly, onSaved, onClose }) {
       <ErrorNote error={saveAction.error || deleteAction.error} />
       {locked && !readOnly ? (
         <p className="rounded-[10px] border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">
-          This has been in use since {fmtDate(city.effective_from)}, so it can&apos;t be changed or removed.
+          This has been in use since {fmtDate(city.effective_from)}, so it can&apos;t be changed. Remove takes it out of this group from today; trips before today keep it.
         </p>
       ) : null}
+      <ConfirmDialog
+        open={confirmRemove}
+        title={city ? `Remove ${city.city_name} from ${tierName(city.group_type)}?` : ''}
+        description={removeText}
+        confirmLabel={deleteAction.loading ? 'Removing…' : 'Remove'}
+        busy={deleteAction.loading}
+        onCancel={() => setConfirmRemove(false)}
+        onConfirm={() => deleteAction.run().catch(() => setConfirmRemove(false))}
+      />
       <div>
         <label className={LABEL} htmlFor="city-name">
           City
@@ -144,6 +172,14 @@ function NewTierSheet({ onSaved, onClose }) {
   );
 }
 
+function removeTierText(tier, cityCount, defaultTier) {
+  const fallback = defaultTier?.display_name || 'the default group';
+  const cities = cityCount
+    ? `Its ${cityCount} ${cityCount === 1 ? 'city falls' : 'cities fall'} into ${fallback} from today (any due to join later won't). `
+    : '';
+  return `${cities}Trips before today keep ${tier.display_name} and its caps. Its caps in policies that haven't started yet are deleted. This can't be undone.`;
+}
+
 export default function CityGroupClassification() {
   useSetPageTitle('City Groups');
   const isViewOnly = !useCanConfigurePolicy();
@@ -154,15 +190,19 @@ export default function CityGroupClassification() {
   const [query, setQuery] = useState('');
   const [newTier, setNewTier] = useState(false);
   const [rename, setRename] = useState(null);
+  const [confirmRemoveTier, setConfirmRemoveTier] = useState(false);
   const [loadError, setLoadError] = useState(null);
+  const { showToast } = useToast();
 
   const load = async () => {
     try {
       setLoadError(null);
       const [cityRes, tierRes] = await Promise.all([adminApi.cityGroups(), adminApi.cityGroupTiers()]);
-      setCities(cityRes.data);
-      setTiers(tierRes.data);
-      setTierCode((current) => current || tierRes.data.find((t) => !t.is_deprecated)?.code || tierRes.data[0]?.code || null);
+      // A removed group is gone for good; the backend only keeps it while older records name it.
+      const live = tierRes.data.filter((t) => !t.is_removed);
+      setCities(cityRes.data.filter(isListed));
+      setTiers(live);
+      setTierCode((current) => (live.some((t) => t.code === current) ? current : live.find((t) => !t.is_deprecated)?.code || live[0]?.code || null));
     } catch (error) {
       setLoadError(error);
     }
@@ -187,7 +227,18 @@ export default function CityGroupClassification() {
     await adminApi.deprecateCityGroupTier(tier.id);
     await load();
   });
-  const error = loadError || renameAction.error || defaultAction.error || deprecateAction.error;
+  const removeTierAction = useAsyncAction(async (tier) => {
+    const { data } = await adminApi.removeCityGroupTier(tier.id);
+    setConfirmRemoveTier(false);
+    setTierCode(null);
+    setCityId(null);
+    setRename(null);
+    await load();
+    // Only cities already in it move; ones that were due to join later are just deleted.
+    const moved = data.cities_ended;
+    showToast(`Removed ${tier.display_name}.${moved ? ` ${moved} ${moved === 1 ? 'city' : 'cities'} now fall into the default group.` : ''}`, 'success');
+  });
+  const error = loadError || renameAction.error || defaultAction.error || deprecateAction.error || removeTierAction.error;
 
   const tier = tiers.find((t) => t.code === tierCode);
   const inTier = cities.filter((c) => c.group_type === tierCode);
@@ -275,6 +326,11 @@ export default function CityGroupClassification() {
                   Deprecate
                 </button>
               ) : null}
+              {!isViewOnly && !tier.is_default ? (
+                <button type="button" className={`${BTN_SM} border-rose-200 text-rose-700 hover:bg-rose-50`} disabled={removeTierAction.loading} title="Takes the group away; its cities fall into the default group from today" onClick={() => setConfirmRemoveTier(true)}>
+                  Remove group
+                </button>
+              ) : null}
             </CardHead>
             {rename != null ? (
               <form
@@ -352,6 +408,15 @@ export default function CityGroupClassification() {
           )}
         </div>
       ) : null}
+      <ConfirmDialog
+        open={confirmRemoveTier && Boolean(tier)}
+        title={tier ? `Remove ${tier.display_name}?` : ''}
+        description={tier ? removeTierText(tier, inTier.length, tiers.find((t) => t.is_default)) : ''}
+        confirmLabel={removeTierAction.loading ? 'Removing…' : 'Remove group'}
+        busy={removeTierAction.loading}
+        onCancel={() => setConfirmRemoveTier(false)}
+        onConfirm={() => removeTierAction.run(tier).catch(() => setConfirmRemoveTier(false))}
+      />
     </section>
   );
 }

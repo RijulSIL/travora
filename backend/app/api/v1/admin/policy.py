@@ -1,7 +1,7 @@
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,7 +25,7 @@ from app.models.policy import (
     PolicyStatus,
     PolicyVersion,
 )
-from app.models.reimbursement import ClaimExpense, InvoiceLineItem
+from app.models.reimbursement import ClaimDraft, ClaimExpense, InvoiceLineItem
 from app.schemas.common import (
     CityGroupIn,
     CityGroupOut,
@@ -158,6 +158,12 @@ async def _clone_policy_snapshot_from_source(
             select(ExpenseCategory).where(ExpenseCategory.policy_version_id == source_version_id)
         )
     ).scalars().all()
+    # A removed city group's caps stay on the version they came from (older trips used them),
+    # but never carry over into a new one.
+    removed_codes = set(
+        (await db.execute(select(CityGroupTier.code).where(CityGroupTier.is_removed.is_(True)))).scalars()
+    )
+    source_limits = [lim for lim in source_limits if lim.city_group not in removed_codes]
     source_to_target_level_ids: dict[int, int] = {}
     for source_level in source_levels:
         clone = ImpactLevel(
@@ -288,11 +294,16 @@ async def deprecate_impact_level(
 
 
 async def _assert_valid_tier_code(code: str, db: AsyncSession) -> None:
-    exists = await db.scalar(select(CityGroupTier.id).where(CityGroupTier.code == code))
-    if exists is None:
+    tier = await db.scalar(select(CityGroupTier).where(CityGroupTier.code == code))
+    if tier is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"'{code}' is not a configured city-group tier",
+        )
+    if tier.is_removed:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"{tier.display_name} has been removed",
         )
 
 
@@ -317,9 +328,12 @@ async def create_city_group_tier(
 ) -> CityGroupTier:
     existing = await db.scalar(select(CityGroupTier).where(CityGroupTier.code == payload.code))
     if existing is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=f"A tier with code '{payload.code}' already exists"
+        detail = (
+            f"Code '{payload.code}' belonged to a removed group that older records still use — pick another code"
+            if existing.is_removed
+            else f"A tier with code '{payload.code}' already exists"
         )
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
     if payload.is_default:
         await _set_only_default_tier(db, keep_id=None)
     item = CityGroupTier(
@@ -342,7 +356,7 @@ async def update_city_group_tier(
     """code is never editable here — see CityGroupTier's docstring for why renaming it would
     silently orphan every CityGroup/ExpenseLimit/claim row already referencing the old string."""
     item = await db.get(CityGroupTier, item_id)
-    if item is None:
+    if item is None or item.is_removed:
         raise HTTPException(status_code=404, detail="City group tier not found")
     if not payload.is_default and item.is_default:
         raise HTTPException(
@@ -367,7 +381,7 @@ async def deprecate_city_group_tier(
     item_id: int, db: AsyncSession = Depends(get_db), claims: dict = Depends(get_current_claims)
 ) -> dict[str, str]:
     item = await db.get(CityGroupTier, item_id)
-    if item is None:
+    if item is None or item.is_removed:
         raise HTTPException(status_code=404, detail="City group tier not found")
     if item.is_default:
         raise HTTPException(
@@ -379,6 +393,91 @@ async def deprecate_city_group_tier(
     await _audit_table_edit("city_group_tier", item, "city_group_tier_deprecated", claims, before, db)
     await db.commit()
     return {"status": "deprecated"}
+
+
+async def _end_or_delete_city(item: CityGroup, today: date, claims: dict, db: AsyncSession) -> str:
+    """Takes a city out of its group from today; the caller has already checked it hasn't left.
+    One that hasn't started yet (or starts today) is deleted. One already in effect is ended
+    today instead, so trips before today keep its group — a claim re-reads the group from its
+    trip date on every save. Returns "deleted" or "ended". Call before committing."""
+    before = row_snapshot(item)
+    if item.effective_from >= today:
+        await db.delete(item)
+        await _audit_table_edit("city_group", item, "city_group_deleted", claims, before, db)
+        return "deleted"
+    item.effective_to = today
+    await _audit_table_edit("city_group", item, "city_group_ended", claims, before, db)
+    return "ended"
+
+
+@router.post("/city-group-tiers/{item_id}/remove", dependencies=_WRITE_ADMIN_POLICY)
+async def remove_city_group_tier(
+    item_id: int, db: AsyncSession = Depends(get_db), claims: dict = Depends(get_current_claims)
+) -> dict:
+    """Removes a city group. Its cities leave it today (_end_or_delete_city) and fall into the
+    default group. Its caps are deleted from every policy version that hasn't started yet — no
+    city is in the group on any date from today, so they could never apply — while versions that
+    started earlier keep theirs for trips before today. The group's own row is deleted when
+    nothing names its code any more; otherwise it's kept as is_removed (hidden everywhere) so
+    those older city entries, caps and claims still read as they did."""
+    item = await db.get(CityGroupTier, item_id)
+    if item is None or item.is_removed:
+        raise HTTPException(status_code=404, detail="City group tier not found")
+    if item.is_default:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{item.display_name} is the default group for unlisted cities — "
+            "make another group the default first",
+        )
+    today = today_ist()
+    before = row_snapshot(item)
+
+    cities_ended = cities_deleted = 0
+    for city in (await db.execute(select(CityGroup).where(CityGroup.group_type == item.code))).scalars().all():
+        if city.effective_to is not None and city.effective_to <= today:
+            continue  # already left the group: history, kept as is
+        if await _end_or_delete_city(city, today, claims, db) == "deleted":
+            cities_deleted += 1
+        else:
+            cities_ended += 1
+
+    not_started = select(PolicyVersion.id).where(
+        or_(PolicyVersion.effective_from.is_(None), PolicyVersion.effective_from >= today)
+    )
+    caps = (
+        await db.execute(
+            select(ExpenseLimit).where(
+                ExpenseLimit.city_group == item.code, ExpenseLimit.policy_version_id.in_(not_started)
+            )
+        )
+    ).scalars().all()
+    for cap in caps:
+        cap_before = row_snapshot(cap)
+        await db.delete(cap)
+        await _audit_table_edit("expense_limit", cap, "expense_limit_deleted", claims, cap_before, db)
+
+    await db.flush()
+    still_named = (
+        await db.scalar(select(CityGroup.id).where(CityGroup.group_type == item.code).limit(1))
+        or await db.scalar(select(ExpenseLimit.id).where(ExpenseLimit.city_group == item.code).limit(1))
+        or await db.scalar(select(ClaimDraft.id).where(ClaimDraft.destination_city_group == item.code).limit(1))
+    )
+    if still_named:
+        item.is_removed = True
+        item.is_deprecated = True
+        await _audit_table_edit("city_group_tier", item, "city_group_tier_removed", claims, before, db)
+        outcome = "removed"
+    else:
+        await db.delete(item)
+        await _audit_table_edit("city_group_tier", item, "city_group_tier_deleted", claims, before, db)
+        outcome = "deleted"
+    await db.commit()
+    return {
+        "status": outcome,
+        "cities_ended": cities_ended,
+        "cities_deleted": cities_deleted,
+        "caps_deleted": len(caps),
+    }
 
 
 @router.get("/city-groups", response_model=list[CityGroupOut], dependencies=_READ_ADMIN_POLICY)
@@ -460,15 +559,20 @@ async def resolve_city_group_endpoint(
 async def delete_city_group(
     item_id: int, db: AsyncSession = Depends(get_db), claims: dict = Depends(get_current_claims)
 ) -> dict[str, str]:
+    """Takes a city out of its group (see _end_or_delete_city): deleted if it hasn't started,
+    ended today if it's in effect, so from today it falls into the default group."""
     item = await db.get(CityGroup, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail="City group not found")
-    enforce_city_group_immutability(item)
-    before = row_snapshot(item)
-    await db.delete(item)
-    await _audit_table_edit("city_group", item, "city_group_deleted", claims, before, db)
+    today = today_ist()
+    if item.effective_to is not None and item.effective_to <= today:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{item.city_name} already left this group on {format_date(item.effective_to)}",
+        )
+    outcome = await _end_or_delete_city(item, today, claims, db)
     await db.commit()
-    return {"status": "deleted"}
+    return {"status": outcome}
 
 
 @router.get("/expense-limits", response_model=list[ExpenseLimitOut], dependencies=_READ_ADMIN_POLICY)

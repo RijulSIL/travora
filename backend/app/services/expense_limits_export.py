@@ -25,6 +25,12 @@ def _day(value: date | None) -> str:
     return format_date(value, "not set")
 
 
+def _tier_label(tier: CityGroupTier) -> str:
+    if tier.is_removed:
+        return f"{tier.display_name} (removed)"
+    return f"{tier.display_name}{' (deprecated)' if tier.is_deprecated else ''}"
+
+
 def _version_line(version: PolicyVersion) -> str:
     status = version.status.value if hasattr(version.status, "value") else str(version.status)
     if version.effective_from is None:
@@ -55,7 +61,7 @@ async def build_expense_limits_workbook(policy_version_id: int, db: AsyncSession
     )
     by_key = {(lim.impact_level_id, lim.city_group): lim for lim in limits}
     tiers = (await db.execute(select(CityGroupTier).order_by(CityGroupTier.id))).scalars().all()
-    # A deprecated group only matters here if this version still has limits for it.
+    # A deprecated or removed group only matters here if this version still has limits for it.
     used = {lim.city_group for lim in limits}
     tiers = [t for t in tiers if not t.is_deprecated or t.code in used]
 
@@ -66,7 +72,8 @@ async def build_expense_limits_workbook(policy_version_id: int, db: AsyncSession
                 select(CityGroup)
                 .where(
                     CityGroup.effective_from <= today,
-                    or_(CityGroup.effective_to.is_(None), CityGroup.effective_to >= today),
+                    # An end date is exclusive (resolve_city_group): a city ending today has left.
+                    or_(CityGroup.effective_to.is_(None), CityGroup.effective_to > today),
                 )
                 .order_by(CityGroup.city_name)
             )
@@ -123,7 +130,7 @@ async def build_expense_limits_workbook(policy_version_id: int, db: AsyncSession
             lim = by_key.get((level.id, tier.code))
             ws.write(row, 0, level.level_code, level_fmt)
             ws.write(row, 1, level.level_name, text)
-            ws.write(row, 2, f"{tier.display_name}{' (deprecated)' if tier.is_deprecated else ''}", text)
+            ws.write(row, 2, _tier_label(tier), text)
             col = 3
             for _, field in _CAPS:
                 cap = getattr(lim, f"{field}_cap", None) if lim else None
@@ -162,7 +169,7 @@ async def build_expense_limits_workbook(policy_version_id: int, db: AsyncSession
         cs.write(3, col, h, head)
     for i, tier in enumerate(tiers, start=4):
         names = [c.city_name for c in cities if c.group_type == tier.code]
-        cs.write(i, 0, f"{tier.display_name}{' (deprecated)' if tier.is_deprecated else ''}", level_fmt)
+        cs.write(i, 0, _tier_label(tier), level_fmt)
         cs.write(i, 1, "Yes" if tier.is_default else "", text)
         cs.write(i, 2, ", ".join(names) if names else "None listed", text if names else none_fmt)
     cs.set_column(0, 0, 20)

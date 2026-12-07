@@ -13,6 +13,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    false,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -57,6 +58,10 @@ class CityGroupTier(Base):
     display_name: Mapped[str] = mapped_column(String(128), nullable=False)
     is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_deprecated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Removed by an admin (remove_city_group_tier): hidden everywhere and never offered again.
+    # Only kept (rather than deleted) while older rows still name its code; always also
+    # is_deprecated, so everything that already skips deprecated groups skips it too.
+    is_removed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
 
 
 class PolicyVersion(Base):
