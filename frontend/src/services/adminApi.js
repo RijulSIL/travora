@@ -17,6 +17,9 @@ export const adminApi = {
   updateUser: (userId, payload) => api.put(`/admin/users/${userId}`, payload),
   // Send the welcome email again (only while they're still on the temporary password).
   resendWelcomeEmail: (userId) => api.post(`/admin/users/${userId}/welcome-email`),
+  // One shared welcome email for many: to the admin, with them in Bcc (welcome_service).
+  sendBulkWelcomeEmail: (userIds, toEmail) =>
+    api.post('/admin/users/bulk-welcome-email', { user_ids: userIds, to_email: toEmail || null }, { suppressErrorToast: true }),
   // Who reports to a manager, and what's waiting on them at the manager step.
   userTeam: (userId) => api.get(`/admin/users/${userId}/team`),
   // Turn Manager on for someone and put these people under them (CSV import's one-click fix).

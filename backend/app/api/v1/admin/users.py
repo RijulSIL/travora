@@ -4,6 +4,7 @@ import json
 import re
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +31,7 @@ from app.schemas.common import (
     DelegationConfigOut,
     UserOut,
     UserRoleUpdateIn,
+    check_email_address,
 )
 from app.services.audit_service import log_event
 from app.services.auth_service import hash_password
@@ -38,7 +40,12 @@ from app.services.department_service import clean_department_name, department_ke
 from app.services.notification_service import create_notification
 from app.services.office_service import clean_office_name, match_office, office_key
 from app.services.policy_engine import get_active_policy_version
-from app.services.welcome_service import TEMPORARY_PASSWORD, send_welcome_email, send_welcome_emails_later
+from app.services.welcome_service import (
+    TEMPORARY_PASSWORD,
+    send_shared_welcome_email,
+    send_welcome_email,
+    send_welcome_emails_later,
+)
 
 router = APIRouter(prefix="/admin", tags=["admin-users"])
 
@@ -654,6 +661,68 @@ async def resend_welcome_email(
         must_change_password=user.must_change_password,
         welcome_email_sent_at=user.welcome_email_sent_at,
     )
+
+
+class BulkWelcomeIn(BaseModel):
+    user_ids: list[int] = Field(..., min_length=1, max_length=5000)
+    # Who it's addressed to ("To"); the people go in Bcc. Blank = the admin sending it.
+    to_email: str | None = Field(default=None, max_length=255)
+
+    @field_validator("to_email")
+    @classmethod
+    def _valid_to(cls, value: str | None) -> str | None:
+        return check_email_address(value) if value and value.strip() else None
+
+
+@router.post(
+    "/users/bulk-welcome-email",
+    dependencies=[Depends(require_permission("manage_users")), Depends(require_mfa)],
+)
+async def send_bulk_welcome_email(
+    payload: BulkWelcomeIn,
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """One shared welcome email for the people selected (welcome_service.send_shared_welcome_email):
+    addressed to whichever address the admin typed in To (their own by default), with them in Bcc.
+    Only people still waiting for their first sign-in get it — active and on the temporary password;
+    anyone else selected is skipped (once they've set their own password, they use Forgot password)."""
+    to_email = payload.to_email
+    if not to_email:
+        admin = await db.get(User, int(claims["sub"]))
+        to_email = (admin.email or "").strip() if admin else ""
+    if not to_email:
+        raise HTTPException(status_code=422, detail="Say which email address it goes to")
+    ids = list(dict.fromkeys(payload.user_ids))
+    users = (await db.execute(select(User).where(User.id.in_(ids)).order_by(User.id))).scalars().all()
+    waiting = [u for u in users if u.is_active and u.must_change_password and (u.email or "").strip()]
+    if not waiting:
+        raise HTTPException(
+            status_code=409,
+            detail="None of them is waiting for their first sign-in — anyone who has set their own password "
+            "can use Forgot password on the sign-in page",
+        )
+    sent, failed = await send_shared_welcome_email(to_email=to_email, users=waiting, db=db)
+    actor_id = int(claims["sub"])
+    for user in sent:
+        await log_event(
+            entity_type="user",
+            entity_id=str(user.id),
+            action="welcome_email_sent_bulk",
+            actor_id=actor_id,
+            old=None,
+            new={"email": user.email, "sent_to": to_email},
+            db=db,
+        )
+    await db.commit()
+    if not sent:
+        raise HTTPException(status_code=502, detail="The welcome email couldn't be sent. Try again in a moment.")
+    return {
+        "to": to_email,
+        "sent": len(sent),
+        "not_sent": [u.email for u in failed],
+        "skipped": len(users) - len(waiting),
+    }
 
 
 @router.post(

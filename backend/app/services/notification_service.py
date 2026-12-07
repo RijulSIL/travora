@@ -20,16 +20,21 @@ def send_email_sync(
     body_text: str,
     body_html: str | None = None,
     attachments: list[dict] | None = None,
+    bcc: list[str] | None = None,
 ) -> bool:
     """
     Synchronous SMTP dispatch block. Returns whether the email went out (the simulator counts).
     If smtp_host is unset/empty or matches placeholder, functions in SIMULATOR mode.
+    `bcc` addresses get it too but are never written into the message, so no recipient sees them.
     """
+    bcc = [address for address in (bcc or []) if address and address != to_email]
     host = settings.smtp_host
     if not host or host == "smtp.example.com" or "example.com" in host.lower():
         print("\n==================================================")
         print("[SMTP SIMULATOR] OUTGOING EMAIL")
         print(f"To:      {to_email}")
+        if bcc:
+            print(f"Bcc:     {len(bcc)} recipient(s)")
         print(f"Subject: {subject}")
         print(f"Body:\n{body_text}")
         if attachments:
@@ -98,8 +103,9 @@ def send_email_sync(
             if user and password and "dummy" not in user:
                 server.login(user, password)
 
-            server.sendmail(settings.smtp_from_email, to_email, msg.as_string())
-            print(f"[SMTP SUCCESS] Email successfully dispatched to {to_email}")
+            server.sendmail(settings.smtp_from_email, [to_email, *bcc], msg.as_string())
+            extra = f" (+{len(bcc)} Bcc)" if bcc else ""
+            print(f"[SMTP SUCCESS] Email successfully dispatched to {to_email}{extra}")
         return True
     except Exception as e:
         print(f"[SMTP ERROR] Failed to send email to {to_email} via {host}:{port}: {e}")
@@ -112,10 +118,13 @@ async def send_email_async(
     body_text: str,
     body_html: str | None = None,
     attachments: list[dict] | None = None,
+    bcc: list[str] | None = None,
 ) -> bool:
     """
     Dispatches the email asynchronously via a separate thread worker. Returns whether it went out.
     """
+    if bcc:
+        return await asyncio.to_thread(send_email_sync, to_email, subject, body_text, body_html, attachments, bcc)
     return await asyncio.to_thread(send_email_sync, to_email, subject, body_text, body_html, attachments)
 
 

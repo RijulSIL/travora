@@ -5,7 +5,14 @@ sign-in (users.must_change_password).
 
 The subject and message come from the editable "user_welcome" notification template; the details
 (sign-in email, temporary password, role, department, manager) and the Sign in button are always
-added below the message, so nobody gets a welcome email without their sign-in details."""
+added below the message, so nobody gets a welcome email without their sign-in details.
+
+Many at once (User management → select people → Send welcome email): one shared email instead of
+one each — addressed to the admin sending it, with everyone selected in Bcc (so nobody sees the
+others' addresses), BCC_BATCH people per email. Since it's the same email for all, it reads like a
+personal one with no name in it (nothing hints it went to many: "Welcome to Travora", "Hi,",
+"Welcome aboard") and says "Your work email" where the personal one has their address, with the
+temporary password (the same for everyone) and no role / department / manager."""
 
 import asyncio
 import html
@@ -24,6 +31,10 @@ from app.services.notification_service import send_email_async
 
 TEMPORARY_PASSWORD = "Welcome@123"
 TEMPLATE_KEY = "user_welcome"
+# People per shared email (plus the admin it's addressed to): mail servers cap recipients per
+# message — Gmail at 100 — so a big selection goes out as a few emails, a short pause apart.
+BCC_BATCH = 90
+SHARED_SIGN_IN_EMAIL = "Your work email"
 # Same names the app shows (frontend formatters.js).
 _ROLE_NAMES = {
     "EMPLOYEE": "Employee",
@@ -51,6 +62,19 @@ def _render(template: str, values: dict[str, str]) -> str:
     return re.sub(r"\{\{\s*(\w+)\s*\}\}", lambda m: values.get(m.group(1), m.group(0)), template)
 
 
+# A name placeholder with the comma or space in front of it: "Welcome to Travora, {{first_name}}",
+# "Hi {{first_name}},".
+_NAME_PLACEHOLDER = re.compile(r"(?:[ \t]*,[ \t]*|[ \t]+)?\{\{\s*(?:first_name|name)\s*\}\}")
+
+
+def _without_names(template: str) -> str:
+    """The template with the person's name taken out, and the comma or space that went with it —
+    "Welcome to Travora, {{first_name}}" → "Welcome to Travora", "Hi {{first_name}}," → "Hi,". A
+    name that started a line takes the comma after it too ("{{first_name}}, welcome" → "welcome")."""
+    text = _NAME_PLACEHOLDER.sub("", template)
+    return re.sub(r"(?m)^([ \t]*),[ \t]*", r"\1", text)
+
+
 async def _values(user: User, db: AsyncSession) -> dict[str, str]:
     employee = await db.get(Employee, user.employee_id) if user.employee_id else None
     manager_name = ""
@@ -74,72 +98,236 @@ async def _values(user: User, db: AsyncSession) -> dict[str, str]:
     }
 
 
+# The look shared with Travora's other emails (agent_booking_email / admin_travel_email).
+_BRAND = "#116149"
+_BRAND_DARK = "#0b4434"
+_BRAND_TINT = "#e7f3ee"
+_INK = "#1f2a37"
+_TEXT = "#334155"
+_MUTED = "#64748b"
+_LINE = "#e5e9ee"
+_SOFT = "#f6f8f7"
+_FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+_STEP = re.compile(r"^\s*(\d+)[.)]\s+(.+)$")
+
+
+def _paragraph(block: str, *, muted: bool = False) -> str:
+    size, colour = ("13px;line-height:20px", _MUTED) if muted else ("15px;line-height:24px", _TEXT)
+    text = html.escape(block.strip()).replace("\n", "<br>")
+    return f'<p style="margin:0 0 16px 0;font-size:{size};color:{colour};">{text}</p>'
+
+
+def _steps(heading: str | None, items: list[tuple[str, str]]) -> str:
+    """A numbered list from the template ("1. Sign in ...") as numbered circles."""
+    rows = "".join(
+        f"""<tr>
+          <td valign="top" width="34" style="padding:0 0 12px 0;">
+            <div style="width:24px;height:24px;border-radius:12px;background:{_BRAND_TINT};color:{_BRAND};font-size:12px;line-height:24px;font-weight:800;text-align:center;">{number}</div>
+          </td>
+          <td valign="top" style="padding:2px 0 12px 0;font-size:14px;line-height:21px;color:{_TEXT};">{html.escape(text)}</td>
+        </tr>"""
+        for number, text in items
+    )
+    title = (
+        f'<div style="font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:{_MUTED};margin:4px 0 12px 0;">{html.escape(heading)}</div>'
+        if heading
+        else ""
+    )
+    return f'{title}<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 8px 0;">{rows}</table>'
+
+
+def _message_html(message: str) -> tuple[str, str]:
+    """The template's message as (before the sign-in details, after the button). Paragraphs as
+    they are; a numbered list (optionally under a one-line heading) as numbered steps. Anything
+    after the steps — "Didn't expect this email? ..." — goes below the button, as small print."""
+    blocks = [b for b in re.split(r"\n\s*\n", message.strip()) if b.strip()]
+    parts: list[tuple[str, bool]] = []  # (html, is_steps)
+    for block in blocks:
+        lines = [line for line in block.strip().split("\n") if line.strip()]
+        heading = None
+        if len(lines) > 1 and not _STEP.match(lines[0]) and all(_STEP.match(line) for line in lines[1:]):
+            heading, lines = lines[0].strip(), lines[1:]
+        if lines and all(_STEP.match(line) for line in lines):
+            parts.append((_steps(heading, [_STEP.match(line).groups() for line in lines]), True))
+        else:
+            parts.append((block, False))
+    last_steps = max((i for i, (_, steps) in enumerate(parts) if steps), default=None)
+    before, after = [], []
+    for i, (part, steps) in enumerate(parts):
+        if steps:
+            before.append(part)
+        elif last_steps is not None and i > last_steps:
+            after.append(_paragraph(part, muted=True))
+        else:
+            before.append(_paragraph(part))
+    return "".join(before), "".join(after)
+
+
 def _html(message: str, values: dict[str, str]) -> str:
     e = {k: html.escape(v) for k, v in values.items()}
-    paragraphs = "".join(
-        f'<p style="margin:0 0 14px;">{html.escape(block).replace(chr(10), "<br>")}</p>'
-        for block in re.split(r"\n\s*\n", message.strip())
-        if block.strip()
-    )
-    rows = [
-        ("Sign-in email", e["email"]),
+    body, small_print = _message_html(message)
+    sign_in = f'<span style="font-size:15px;font-weight:700;color:{_INK};">{e["email"]}</span>'
+    if values["email"] == SHARED_SIGN_IN_EMAIL:
+        sign_in += f'<div style="font-size:12px;line-height:18px;color:{_MUTED};margin-top:2px;">The address this email came to.</div>'
+    details = [
+        ("Sign-in email", sign_in),
         (
             "Temporary password",
-            '<span style="font-family:Courier New,monospace;font-weight:bold;font-size:15px;'
-            f'background:#fef9c3;padding:2px 6px;border-radius:4px;">{e["temporary_password"]}</span>',
+            f'<span style="display:inline-block;padding:6px 12px;border:1px dashed {_BRAND};border-radius:8px;'
+            f"background:#ffffff;font-family:'SFMono-Regular',Consolas,'Courier New',monospace;font-size:17px;"
+            f'font-weight:700;letter-spacing:1px;color:{_INK};">{e["temporary_password"]}</span>',
         ),
-        ("Role", e["role"]),
     ]
-    if e["department"]:
-        rows.append(("Department", e["department"]))
-    if e["manager"]:
-        rows.append(("Reports to", e["manager"]))
-    table = "".join(
-        f'<tr><td style="padding:10px 14px;border-top:1px solid #edf2f7;background:#f8fafc;font-weight:bold;'
-        f'color:#4a5568;width:150px;">{label}</td><td style="padding:10px 14px;border-top:1px solid #edf2f7;">'
-        f"{value}</td></tr>"
-        for label, value in rows
+    for label, key in (("Role", "role"), ("Department", "department"), ("Reports to", "manager")):
+        if e[key]:
+            details.append((label, f'<span style="font-size:14px;color:{_INK};">{e[key]}</span>'))
+    detail_rows = "".join(
+        f"""<tr><td style="padding:{'0' if i == 0 else '14px'} 0 0 0;">
+            <div style="font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.6px;text-transform:uppercase;color:{_MUTED};margin-bottom:4px;">{label}</div>
+            {value}
+          </td></tr>"""
+        for i, (label, value) in enumerate(details)
     )
-    company = f"{e['company_name']} · Travora" if e["company_name"] else "Travora"
-    return f"""<!DOCTYPE html><html><body style="margin:0;padding:24px 12px;background:#eef2f1;font-family:Arial,Helvetica,sans-serif;color:#2d3748;">
-<div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #dfe7e4;">
-  <div style="background:#116149;color:#ffffff;padding:22px 26px;">
-    <div style="font-size:12px;opacity:.8;letter-spacing:.04em;text-transform:uppercase;">{company}</div>
-    <div style="margin-top:4px;font-size:21px;font-weight:bold;">Welcome aboard, {e["first_name"]}</div>
-  </div>
-  <div style="padding:22px 26px;font-size:14px;line-height:1.6;">
-    {paragraphs}
-    <table style="width:100%;border-collapse:collapse;border:1px solid #edf2f7;margin:6px 0 18px;font-size:14px;">{table}</table>
-    <div style="text-align:center;margin:22px 0 8px;">
-      <a href="{e["login_link"]}" style="background:#116149;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:6px;font-weight:bold;display:inline-block;">Sign in to Travora</a>
-    </div>
-    <div style="font-size:12px;color:#718096;text-align:center;word-break:break-all;">{e["login_link"]}</div>
-  </div>
-  <div style="border-top:1px solid #edf2f7;padding:14px 26px;font-size:12px;color:#718096;background:#fafbfb;">This is an automatic message from Travora — please don't reply to it.</div>
-</div></body></html>"""
+    heading = f"Welcome aboard, {e['first_name']}" if e["first_name"] else "Welcome aboard"
+    company = e["company_name"]
+    sender = f"Sent by {company} through Travora." if company else "Sent by Travora."
+    preheader = "Your Travora account is ready. Sign in with your work email and the temporary password inside."
+    small_print_row = (
+        f'<tr><td align="center" style="padding:14px 32px 0 32px;text-align:center;">{small_print}</td></tr>'
+        if small_print
+        else ""
+    )
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="supported-color-schemes" content="light">
+<title>{heading}</title>
+</head>
+<body style="margin:0;padding:0;background:#eef2f0;font-family:{_FONT};-webkit-text-size-adjust:100%;">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#eef2f0;">{preheader}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#eef2f0;">
+<tr><td align="center" style="padding:32px 12px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid {_LINE};">
+    <tr><td bgcolor="{_BRAND}" style="background:{_BRAND};background-image:linear-gradient(135deg,{_BRAND} 0%,{_BRAND_DARK} 100%);padding:22px 32px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+        <td style="font-size:20px;line-height:26px;font-weight:800;color:#ffffff;letter-spacing:-0.3px;">Travora</td>
+        <td align="right" style="font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#cfe5da;">{company}</td>
+      </tr></table>
+    </td></tr>
+    <tr><td style="padding:30px 32px 8px 32px;">
+      <div style="display:inline-block;padding:4px 10px;border-radius:999px;background:{_BRAND_TINT};color:{_BRAND};font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.5px;text-transform:uppercase;">Your account is ready</div>
+      <h1 style="margin:14px 0 18px 0;font-size:26px;line-height:33px;font-weight:800;color:{_INK};letter-spacing:-0.4px;">{heading}</h1>
+      {body}
+    </td></tr>
+    <tr><td style="padding:4px 32px 8px 32px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f4faf7;border:1px solid #cfe5da;border-radius:12px;">
+        <tr><td style="padding:18px 20px 20px 20px;">
+          <div style="font-size:12px;line-height:16px;font-weight:800;letter-spacing:0.8px;text-transform:uppercase;color:{_BRAND};margin-bottom:14px;">Your sign-in details</div>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">{detail_rows}</table>
+        </td></tr>
+      </table>
+    </td></tr>
+    <tr><td align="center" style="padding:22px 32px 6px 32px;">
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+        <td bgcolor="{_BRAND}" style="border-radius:10px;background:{_BRAND};">
+          <a href="{e["login_link"]}" style="display:inline-block;padding:14px 34px;font-size:15px;line-height:20px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:10px;">Sign in to Travora &rarr;</a>
+        </td>
+      </tr></table>
+      <div style="font-size:12px;line-height:18px;color:{_MUTED};margin-top:14px;">Button not working? Paste this link into your browser:<br>
+        <a href="{e["login_link"]}" style="color:{_BRAND};text-decoration:underline;word-break:break-all;">{e["login_link"]}</a>
+      </div>
+    </td></tr>
+    {small_print_row}
+    <tr><td style="padding:24px 32px 0 32px;"></td></tr>
+    <tr><td style="padding:18px 32px;background:{_SOFT};border-top:1px solid {_LINE};font-size:12px;line-height:18px;color:{_MUTED};text-align:center;">
+      {sender}<br>This is an automatic email; replies to it aren't read.
+    </td></tr>
+  </table>
+</td></tr>
+</table>
+</body>
+</html>"""
 
 
-async def send_welcome_email(user: User, db: AsyncSession) -> bool:
-    """Sends the welcome email and records when. Returns whether it went out. Doesn't commit."""
+async def _build(values: dict[str, str], db: AsyncSession) -> tuple[str, str, str]:
+    """(subject, text, html) from the editable template and `values`. Without a first name (the
+    shared email) the name placeholders are taken out with their comma (_without_names)."""
     template = (
         await db.execute(select(NotificationTemplate).where(NotificationTemplate.template_key == TEMPLATE_KEY))
     ).scalar_one_or_none()
-    values = await _values(user, db)
-    subject = _render((template.subject if template and template.subject else _DEFAULT_SUBJECT), values)
-    message = _render((template.body_text if template and template.body_text else _DEFAULT_BODY), values)
-    details = [f"Sign-in email: {values['email']}", f"Temporary password: {values['temporary_password']}", f"Role: {values['role']}"]
+    subject_template = template.subject if template and template.subject else _DEFAULT_SUBJECT
+    body_template = template.body_text if template and template.body_text else _DEFAULT_BODY
+    if not values["first_name"]:
+        subject_template, body_template = _without_names(subject_template), _without_names(body_template)
+    subject = _render(subject_template, values)
+    message = _render(body_template, values)
+    details = [f"Sign-in email: {values['email']}", f"Temporary password: {values['temporary_password']}"]
+    if values["role"]:
+        details.append(f"Role: {values['role']}")
     if values["department"]:
         details.append(f"Department: {values['department']}")
     if values["manager"]:
         details.append(f"Reports to: {values['manager']}")
     text = f"{message}\n\n" + "\n".join(details) + f"\n\nSign in: {values['login_link']}"
+    return subject, text, _html(message, values)
+
+
+async def send_welcome_email(user: User, db: AsyncSession) -> bool:
+    """Sends the welcome email and records when. Returns whether it went out. Doesn't commit."""
+    subject, text, body_html = await _build(await _values(user, db), db)
     try:
-        sent = await send_email_async(user.email, subject, text, _html(message, values))
+        sent = await send_email_async(user.email, subject, text, body_html)
     except Exception:  # noqa: BLE001 — a failed email must never undo adding the person
         sent = False
     if sent:
         user.welcome_email_sent_at = now_ist()
     return bool(sent)
+
+
+async def _shared_values(db: AsyncSession) -> dict[str, str]:
+    """The same for everyone: no name, address, role, department or manager."""
+    profile = (await db.execute(select(CompanyProfile))).scalar_one_or_none()
+    return {
+        "name": "",
+        "first_name": "",
+        "email": SHARED_SIGN_IN_EMAIL,
+        "temporary_password": TEMPORARY_PASSWORD,
+        "role": "",
+        "department": "",
+        "manager": "",
+        "company_name": (profile.company_name if profile else "") or "",
+        "login_link": f"{settings.app_url}/login",
+    }
+
+
+async def send_shared_welcome_email(
+    *, to_email: str, users: list[User], db: AsyncSession
+) -> tuple[list[User], list[User]]:
+    """One welcome email to `to_email` (the admin sending it) with `users` in Bcc, BCC_BATCH people
+    per email with a short pause between (settings.email_send_delay_seconds). Records when each
+    person's went out. Returns (sent, failed). Doesn't commit."""
+    subject, text, body_html = await _build(await _shared_values(db), db)
+    sent: list[User] = []
+    failed: list[User] = []
+    batches = [users[i : i + BCC_BATCH] for i in range(0, len(users), BCC_BATCH)]
+    for index, batch in enumerate(batches):
+        try:
+            ok = await send_email_async(to_email, subject, text, body_html, bcc=[u.email for u in batch])
+        except Exception:  # noqa: BLE001 — that batch is reported as not sent; the rest still go
+            ok = False
+        if ok:
+            stamp = now_ist()
+            for user in batch:
+                user.welcome_email_sent_at = stamp
+            sent.extend(batch)
+        else:
+            failed.extend(batch)
+        if index < len(batches) - 1:
+            await asyncio.sleep(settings.email_send_delay_seconds)
+    return sent, failed
 
 
 async def send_welcome_emails_later(user_ids: list[int]) -> None:

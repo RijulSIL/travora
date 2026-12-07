@@ -16,6 +16,7 @@ import useToast from '../../hooks/useToast';
 import { usePagination } from '../../hooks/usePagination';
 import { adminApi } from '../../services/adminApi';
 import { reimbursementApi } from '../../services/reimbursementApi';
+import { useAuthStore } from '../../store/authStore';
 import { formatDate, formatDatetime, formatRole, todayIst } from '../../utils/formatters';
 
 // A role is someone's job; being a manager is the separate Manager setting (is_manager), so
@@ -163,6 +164,15 @@ export default function UserManagement() {
   const [editForm, setEditForm] = useState({});
   const [createForm, setCreateForm] = useState(EMPTY_CREATE);
   const [resending, setResending] = useState(false);
+  // People ticked for one shared welcome email (to me, them in Bcc) — only those who haven't signed in.
+  const [picked, setPicked] = useState(() => new Set());
+  const [bulkConfirm, setBulkConfirm] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  // Who the shared email is addressed to ("To"); starts as my own address.
+  const [bulkTo, setBulkTo] = useState('');
+  const [bulkToTouched, setBulkToTouched] = useState(false);
+  const bulkToValid = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(bulkTo.trim());
+  const myEmail = useAuthStore((s) => s.profile?.email ?? s.user?.email);
   const [saving, setSaving] = useState(false);
   const [panelError, setPanelError] = useState('');
   const [recentClaims, setRecentClaims] = useState(null);
@@ -251,6 +261,18 @@ export default function UserManagement() {
   }, [all, query, roleFilter, deptFilter, levelFilter, managerFilter]);
   const shown = useMemo(() => matching.filter((u) => tab === 'all' || (tab === 'active' ? u.is_active : !u.is_active)), [matching, tab]);
   const { page, setPage, totalPages, pageItems, startIndex, pageSize, total } = usePagination(shown);
+  // Still on the temporary password: the only people a welcome email is for.
+  const waitingFirstSignIn = (u) => u.is_active && u.must_change_password;
+  const anyWaiting = all.some(waitingFirstSignIn);
+  const waitingShown = shown.filter(waitingFirstSignIn);
+  const pickedWaiting = all.filter((u) => picked.has(u.user_id) && waitingFirstSignIn(u));
+  const togglePick = (userId) =>
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(userId)) next.delete(userId);
+      else next.add(userId);
+      return next;
+    });
 
   const selected = panel && panel.mode !== 'add' ? all.find((u) => u.user_id === panel.userId) : null;
   const panelOpen = Boolean(panel && (panel.mode === 'add' || selected));
@@ -429,6 +451,26 @@ export default function UserManagement() {
       showToast(errorText(err, 'Could not send the welcome email.'), 'error');
     } finally {
       setResending(false);
+    }
+  };
+
+  const sendBulkWelcome = async () => {
+    setBulkBusy(true);
+    try {
+      const { data } = await adminApi.sendBulkWelcomeEmail(
+        pickedWaiting.map((u) => u.user_id),
+        bulkTo.trim(),
+      );
+      setBulkConfirm(false);
+      setPicked(new Set());
+      await loadUsers();
+      const people = (n) => `${n} ${n === 1 ? 'person' : 'people'}`;
+      const missed = data.not_sent?.length ? ` It couldn't be sent to ${people(data.not_sent.length)}; select them and try again.` : '';
+      showToast(`Welcome email sent to ${people(data.sent)} in Bcc, addressed to ${data.to}.${missed}`, missed ? 'error' : 'success');
+    } catch (err) {
+      showToast(errorText(err, 'Could not send the welcome email.'), 'error');
+    } finally {
+      setBulkBusy(false);
     }
   };
 
@@ -968,6 +1010,48 @@ export default function UserManagement() {
           </section>
         ) : (
         <section aria-label="Users" className={CARD}>
+          {users !== null && (waitingShown.length || pickedWaiting.length) ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-amber-50/60 px-4 py-2.5 text-xs text-slate-700">
+              <span>
+                {pickedWaiting.length ? (
+                  <>
+                    <b className="text-ink">{pickedWaiting.length} selected</b> for one shared welcome email.
+                  </>
+                ) : (
+                  <>
+                    <b className="text-ink">{waitingShown.length}</b> {waitingShown.length === 1 ? 'person hasn\u2019t' : 'people haven\u2019t'} signed in yet. Tick them to
+                    send one welcome email to them all.
+                  </>
+                )}
+              </span>
+              <span className="flex flex-wrap gap-2">
+                {waitingShown.some((u) => !picked.has(u.user_id)) ? (
+                  <button type="button" className={BTN_SM} onClick={() => setPicked((prev) => new Set([...prev, ...waitingShown.map((u) => u.user_id)]))}>
+                    Select all {waitingShown.length} not signed in
+                  </button>
+                ) : null}
+                {pickedWaiting.length ? (
+                  <>
+                    <button type="button" className={BTN_SM} onClick={() => setPicked(new Set())}>
+                      Clear
+                    </button>
+                    <button
+                      type="button"
+                      className={`${BTN_MAIN} h-7 rounded-lg px-2.5 text-[11.5px]`}
+                      onClick={() => {
+                        setBulkTo(myEmail || '');
+                        setBulkToTouched(false);
+                        setBulkConfirm(true);
+                      }}
+                    >
+                      <Mail size={13} />
+                      Send welcome email
+                    </button>
+                  </>
+                ) : null}
+              </span>
+            </div>
+          ) : null}
           {users === null ? (
             <div className="p-4">
               <Skeleton variant="table" rows={6} columns={1} />
@@ -979,14 +1063,31 @@ export default function UserManagement() {
               const on = selected?.user_id === u.user_id;
               const wide = panelOpen ? 'hidden' : 'hidden lg:block';
               return (
-                <button
+                <div
                   key={u.user_id}
+                  className={`flex items-stretch border-l-[3px] ${i ? 'border-t border-t-slate-100' : ''} ${
+                    on ? 'border-l-brand bg-brand/[0.07]' : 'border-l-transparent hover:bg-slate-50'
+                  }`}
+                >
+                  {anyWaiting ? (
+                    <span className="flex w-8 shrink-0 items-center justify-center pl-1">
+                      {waitingFirstSignIn(u) ? (
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 cursor-pointer accent-[#116149]"
+                          aria-label={`Select ${u.full_name || u.email} for the welcome email`}
+                          title="Select for the welcome email"
+                          checked={picked.has(u.user_id)}
+                          onChange={() => togglePick(u.user_id)}
+                        />
+                      ) : null}
+                    </span>
+                  ) : null}
+                <button
                   type="button"
                   onClick={() => openUser(u)}
                   aria-current={on || undefined}
-                  className={`grid w-full items-center gap-3 border-l-[3px] py-[11px] pl-2.5 pr-4 text-left ${i ? 'border-t border-t-slate-100' : ''} ${
-                    on ? 'border-l-brand bg-brand/[0.07]' : 'border-l-transparent hover:bg-slate-50'
-                  } ${
+                  className={`grid min-w-0 flex-1 items-center gap-3 py-[11px] ${anyWaiting ? 'pl-1' : 'pl-2.5'} pr-4 text-left ${
                     panelOpen
                       ? 'grid-cols-[18px_minmax(0,1fr)_auto] lg:grid-cols-[18px_minmax(0,1fr)_auto_14px]'
                       : 'grid-cols-[18px_minmax(0,1fr)_auto] lg:grid-cols-[18px_minmax(0,1.5fr)_190px_170px_minmax(0,1fr)_70px_14px]'
@@ -1038,6 +1139,7 @@ export default function UserManagement() {
                   </span>
                   <ChevronRight size={14} className="hidden text-slate-400 lg:block" />
                 </button>
+                </div>
               );
             })
           ) : (
@@ -1062,6 +1164,46 @@ export default function UserManagement() {
         ) : null}
       </div>
 
+      <ConfirmDialog
+        open={bulkConfirm && pickedWaiting.length > 0}
+        title={`Send one welcome email to ${pickedWaiting.length} ${pickedWaiting.length === 1 ? 'person' : 'people'}?`}
+        description={
+          `It's addressed to the email below, with them in Bcc, so nobody sees anyone else's address. ` +
+          `Instead of each person's details it says "Your work email" as the sign-in email, with the temporary password ${TEMPORARY_PASSWORD}.` +
+          (pickedWaiting.length > 90 ? ` It goes out as ${Math.ceil(pickedWaiting.length / 90)} emails of up to 90 people each.` : '')
+        }
+        confirmLabel={bulkBusy ? 'Sending…' : 'Send'}
+        confirmVariant="primary"
+        busy={bulkBusy}
+        onCancel={() => (bulkBusy ? null : setBulkConfirm(false))}
+        onConfirm={() => {
+          if (!bulkToValid) {
+            setBulkToTouched(true);
+            return;
+          }
+          sendBulkWelcome();
+        }}
+      >
+        <label className="mt-3 block text-xs font-bold text-slate-700" htmlFor="bulk-welcome-to">
+          To
+        </label>
+        <input
+          id="bulk-welcome-to"
+          type="email"
+          className={`${FIELD} mt-1`}
+          value={bulkTo}
+          maxLength={255}
+          disabled={bulkBusy}
+          placeholder="e.g. hr@yourcompany.com"
+          aria-invalid={bulkToTouched && !bulkToValid}
+          aria-describedby="bulk-welcome-to-hint"
+          onChange={(e) => setBulkTo(e.target.value)}
+          onBlur={() => setBulkToTouched(true)}
+        />
+        <p id="bulk-welcome-to-hint" className={`mt-1 text-[11.5px] ${bulkToTouched && !bulkToValid ? 'text-rose-700' : 'text-slate-500'}`}>
+          {bulkToTouched && !bulkToValid ? 'Enter a valid email address.' : 'Your own address to start with; change it to any address, e.g. a shared HR inbox.'}
+        </p>
+      </ConfirmDialog>
       <ConfirmDialog
         open={Boolean(confirmDeactivate)}
         title="Deactivate this user?"
