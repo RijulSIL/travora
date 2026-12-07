@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Outlet } from 'react-router-dom';
 
 import { PageTitleProvider } from '../../context/PageTitleContext';
+import useLiveNavCounts from '../../hooks/useLiveNavCounts';
 import WelcomeTour from '../tour/WelcomeTour';
 import TravellerMessagesPopup from '../travel/TravellerMessagesPopup';
 import AppNavbar from './AppNavbar';
@@ -9,6 +10,8 @@ import AppSidebar from './AppSidebar';
 
 export default function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  // The sidebar's "waiting on you" counts, kept current without reloading the page.
+  useLiveNavCounts();
 
   useEffect(() => {
     document.body.style.overflow = mobileOpen ? 'hidden' : '';

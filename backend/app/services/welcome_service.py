@@ -341,7 +341,7 @@ async def send_welcome_emails_later(user_ids: list[int]) -> None:
         try:
             async with AsyncSessionLocal() as db:
                 user = await db.get(User, user_id)
-                if user is None or not user.is_active or not user.must_change_password:
+                if user is None or not user.is_active or not user.must_change_password or user.last_login_at:
                     continue
                 if await send_welcome_email(user, db):
                     await db.commit()

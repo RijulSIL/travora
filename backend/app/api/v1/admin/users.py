@@ -124,6 +124,7 @@ def _admin_user_out(user: User, employee: Employee | None) -> AdminUserOut:
         is_manager=is_manager(user),
         must_change_password=user.must_change_password,
         welcome_email_sent_at=user.welcome_email_sent_at,
+        last_login_at=user.last_login_at,
     )
 
 
@@ -632,6 +633,12 @@ async def resend_welcome_email(
             status_code=409,
             detail="They've already set their own password — they can use Forgot password on the sign-in page",
         )
+    if user.last_login_at is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="They've already signed in — if they've lost the password, they can use Forgot password "
+            "on the sign-in page",
+        )
     if not await send_welcome_email(user, db):
         raise HTTPException(status_code=502, detail="The welcome email couldn't be sent. Try again in a moment.")
     await log_event(
@@ -660,6 +667,7 @@ async def resend_welcome_email(
         is_manager=is_manager(user),
         must_change_password=user.must_change_password,
         welcome_email_sent_at=user.welcome_email_sent_at,
+        last_login_at=user.last_login_at,
     )
 
 
@@ -685,8 +693,8 @@ async def send_bulk_welcome_email(
 ) -> dict:
     """One shared welcome email for the people selected (welcome_service.send_shared_welcome_email):
     addressed to whichever address the admin typed in To (their own by default), with them in Bcc.
-    Only people still waiting for their first sign-in get it — active and on the temporary password;
-    anyone else selected is skipped (once they've set their own password, they use Forgot password)."""
+    Only people still waiting for their first sign-in get it — active, on the temporary password and
+    never signed in; anyone else selected is skipped (once they've signed in, they use Forgot password)."""
     to_email = payload.to_email
     if not to_email:
         admin = await db.get(User, int(claims["sub"]))
@@ -695,11 +703,15 @@ async def send_bulk_welcome_email(
         raise HTTPException(status_code=422, detail="Say which email address it goes to")
     ids = list(dict.fromkeys(payload.user_ids))
     users = (await db.execute(select(User).where(User.id.in_(ids)).order_by(User.id))).scalars().all()
-    waiting = [u for u in users if u.is_active and u.must_change_password and (u.email or "").strip()]
+    waiting = [
+        u
+        for u in users
+        if u.is_active and u.must_change_password and u.last_login_at is None and (u.email or "").strip()
+    ]
     if not waiting:
         raise HTTPException(
             status_code=409,
-            detail="None of them is waiting for their first sign-in — anyone who has set their own password "
+            detail="None of them is waiting for their first sign-in — anyone who has already signed in "
             "can use Forgot password on the sign-in page",
         )
     sent, failed = await send_shared_welcome_email(to_email=to_email, users=waiting, db=db)
@@ -1104,6 +1116,7 @@ async def delete_user(
         user.mfa_verified = False
         user.must_change_password = False
         user.welcome_email_sent_at = None
+        user.last_login_at = None
         user.auto_approve_threshold = None
         # Their traveller profile (meal preference, ID). Their travel requests keep their own copy.
         user.meal_preference = None

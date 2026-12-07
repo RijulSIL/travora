@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.rbac import get_current_claims
+from app.core.timezone import now_ist
 from app.models.auth import User
 from app.schemas.common import (
     ChangePasswordConfirm,
@@ -151,6 +152,7 @@ async def login(
     # already stepped up within the trust window.
     if not settings.login_otp_enabled or await is_trusted_device(user.id, device_token, db):
         refresh_token = await create_refresh_token(user.id, db)
+        user.last_login_at = now_ist()
         await db.commit()
         access_token = create_access_token(user.id, user.role, mfa_verified=True)
         _set_refresh_cookie(response, refresh_token)
@@ -205,6 +207,7 @@ async def verify_otp(
         
     refresh_token = await create_refresh_token(user.id, db)
     device_token = await create_trusted_device_token(user.id, db)
+    user.last_login_at = now_ist()
     await db.commit()
 
     # Since MFA is now verified for this session, we set mfa_verified to True

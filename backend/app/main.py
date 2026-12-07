@@ -81,6 +81,7 @@ def _claim_background_jobs() -> bool:
 
 async def _run_monitors():
     from app.core.database import AsyncSessionLocal
+    from app.services.ceo_repeat_skip import skip_repeat_ceo_steps
     from app.services.finance_reporting_service import run_scheduled_reports
     from app.services.no_manager_release import release_steps_without_manager
     from app.services.policy_engine import archive_replaced_policy_versions_job
@@ -119,6 +120,13 @@ async def _run_monitors():
                     await release_steps_without_manager(db)
             except Exception as e:
                 logger.exception(f"Error moving Manager steps of people with no manager: {e}")
+            # Requests waiting on the CEO's step though the CEO already approved an earlier one
+            # (e.g. as the employee's manager) move on (ceo_repeat_skip).
+            try:
+                async with AsyncSessionLocal() as db:
+                    await skip_repeat_ceo_steps(db)
+            except Exception as e:
+                logger.exception(f"Error skipping repeat CEO steps: {e}")
             await asyncio.sleep(3600)  # Run every hour
 
     async def run_sla_monitor():

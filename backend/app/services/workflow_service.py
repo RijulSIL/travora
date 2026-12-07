@@ -50,7 +50,86 @@ STAGE_STATUS_SLA_SKIPPED = "SLA_SKIPPED"
 STAGE_STATUS_SKIPPED_OWN = "SKIPPED_OWN"
 # A step passed on by an admin override without a decision (override_service.skip_step).
 STAGE_STATUS_OVERRIDE_SKIPPED = "OVERRIDE_SKIPPED"
+# The CEO's step, skipped because the CEO already approved an earlier step of the same item —
+# e.g. as the traveller's Reporting Manager (since 07/12/2026; only the CEO, as asked). Claim,
+# travel and relocation stages and exception steps alike; see ceo_approved_earlier_stage.
+STAGE_STATUS_SKIPPED_ALREADY_APPROVED = "SKIPPED_ALREADY_APPROVED"
 DEFAULT_SLA_HOURS = 48
+
+
+def ceo_skip_note(earlier_step: str) -> str:
+    return f"Skipped — the CEO already approved it at the {earlier_step} step."
+
+
+async def ceo_user_ids(db: AsyncSession) -> set[int]:
+    return set((await db.execute(select(User.id).where(User.role == Role.CEO))).scalars().all())
+
+
+def ceo_approved_earlier_stage(stages: list, stage_number: int, ceo_ids: set[int]) -> str | None:
+    """When every row of `stage_number` is the CEO's step and the CEO approved an earlier stage of
+    the same claim / travel / relocation request, that stage's label; else None. Only an approval
+    the CEO gave themselves counts — not one passed on after a missed SLA, an override, or a
+    delegate's — so the CEO always gets to approve it once."""
+    rows = [s for s in stages if s.stage_number == stage_number]
+    if not rows or not ceo_ids or any(s.required_role != Role.CEO.value for s in rows):
+        return None
+    for s in sorted(stages, key=lambda s: s.stage_number):
+        if (
+            s.stage_number < stage_number
+            and s.status == ClaimApprovalStageStatus.APPROVED.value
+            and s.decided_by_user_id in ceo_ids
+            and not str(s.comment or "").startswith("Admin override by ")
+        ):
+            return s.stage_label or "earlier"
+    return None
+
+
+def _role_step_name(role: str) -> str:
+    return {"REPORTING_MANAGER": "Manager", "DEPARTMENT_HEAD": "Department head", "HRBP_HR": "HRBP"}.get(
+        role, role.replace("_", " ").title()
+    )
+
+
+def ceo_approved_earlier_step(approvals: list, step, ceo_ids: set[int]) -> str | None:
+    """Exception-route twin of ceo_approved_earlier_stage: `step` is the CEO's and the CEO
+    approved an earlier step of the same exception request — that step's name; else None."""
+    if not ceo_ids or step.required_role != Role.CEO.value:
+        return None
+    for a in sorted(approvals, key=lambda a: a.id):
+        if (
+            a.id < step.id
+            and a.status == ExceptionRequestStatus.APPROVED.value
+            and a.acted_by_user_id in ceo_ids
+            and not str(a.comment or "").startswith("Admin override by ")
+        ):
+            return _role_step_name(a.required_role)
+    return None
+
+
+async def skip_ceo_repeat_steps(ordered: list, candidate, req, db: AsyncSession):
+    """`candidate` is the exception step about to open: while it's a CEO step the CEO already
+    approved earlier (ceo_approved_earlier_step), mark it skipped and look at the next step still
+    to come. Returns the step to open instead (or `candidate` untouched), or None when none is left."""
+    ceo_ids = await ceo_user_ids(db)
+    while candidate is not None and candidate.status == "AWAITING":
+        earlier = ceo_approved_earlier_step(ordered, candidate, ceo_ids)
+        if not earlier:
+            return candidate
+        candidate.status = STAGE_STATUS_SKIPPED_ALREADY_APPROVED
+        candidate.acted_at = _now()
+        candidate.comment = ceo_skip_note(earlier)
+        candidate.sla_deadline_at = None
+        await log_event(
+            entity_type="exception_request",
+            entity_id=str(req.id),
+            action="step_skipped_ceo_already_approved",
+            actor_id=None,
+            old={"step_role": candidate.required_role},
+            new={"comment": candidate.comment},
+            db=db,
+        )
+        candidate = next((a for a in ordered if a.id > candidate.id and a.status == "AWAITING"), None)
+    return candidate
 
 # The two shared exception routes (Approval Matrix -> Exception flows). Every claim exception type
 # goes through CLAIM_EXCEPTIONS and every travel request exception type through TRAVEL_EXCEPTIONS,
@@ -1669,23 +1748,34 @@ async def _activate_stage_rows(
     working hours, approver(s) notified (with `note` appended, if any).
 
     A stage only the claimant could act on (see _claimant_is_only_approver) is skipped instead:
-    marked SKIPPED_OWN and the next stage opened the same way. The last stage is never skipped."""
+    marked SKIPPED_OWN and the next stage opened the same way. So is the CEO's stage when the CEO
+    already approved an earlier one (ceo_approved_earlier_stage). The last stage is never skipped."""
+    skip = None  # (status, comment, audit action)
+    all_stages = None
     if rows and all([await _claimant_is_only_approver(claim, row, db) for row in rows]):
+        skip = (STAGE_STATUS_SKIPPED_OWN, SELF_SKIP_NOTE, "stage_skipped_own")
+    elif rows:
         all_stages = await _load_stages(claim.id, db)
+        earlier = ceo_approved_earlier_stage(all_stages, stage_number, await ceo_user_ids(db))
+        if earlier:
+            skip = (STAGE_STATUS_SKIPPED_ALREADY_APPROVED, ceo_skip_note(earlier), "stage_skipped_ceo_already_approved")
+    if skip:
+        all_stages = all_stages or await _load_stages(claim.id, db)
         next_number = min((s.stage_number for s in all_stages if s.stage_number > stage_number), default=None)
         if next_number is not None:
+            skip_status, skip_note, skip_action = skip
             for row in rows:
-                row.status = STAGE_STATUS_SKIPPED_OWN
+                row.status = skip_status
                 row.decided_at = now
-                row.comment = SELF_SKIP_NOTE
+                row.comment = skip_note
                 row.sla_deadline_at = None
             await log_event(
                 entity_type="claim_draft",
                 entity_id=str(claim.id),
-                action="stage_skipped_own",
+                action=skip_action,
                 actor_id=None,
                 old={"current_approval_stage": stage_number},
-                new={"stage_number": stage_number, "current_approval_stage": next_number, "comment": SELF_SKIP_NOTE},
+                new={"stage_number": stage_number, "current_approval_stage": next_number, "comment": skip_note},
                 db=db,
             )
             next_rows = [s for s in all_stages if s.stage_number == next_number]
@@ -3359,7 +3449,45 @@ async def _activate_travel_stage_rows(
     note: str | None = None,
 ) -> None:
     """Travel-request twin of _activate_stage_rows: open `stage_number`'s row(s) with the SLA
-    clock started in working hours, and notify the approver(s) (with `note`, if any)."""
+    clock started in working hours, and notify the approver(s) (with `note`, if any).
+
+    The CEO's stage is skipped instead when the CEO already approved an earlier one (e.g. as the
+    traveller's manager — ceo_approved_earlier_stage): the next stage opens, or after the last the
+    request is approved and goes for booking (_finalize_travel_request_approval)."""
+    ceo_ids = await ceo_user_ids(db)
+    earlier = ceo_approved_earlier_stage(stages, stage_number, ceo_ids)
+    if earlier:
+        skip_note = ceo_skip_note(earlier)
+        for row in [s for s in stages if s.stage_number == stage_number]:
+            row.status = STAGE_STATUS_SKIPPED_ALREADY_APPROVED
+            row.decided_at = now
+            row.comment = skip_note
+            row.sla_deadline_at = None
+        next_number = min((s.stage_number for s in stages if s.stage_number > stage_number), default=None)
+        await log_event(
+            entity_type="travel_request",
+            entity_id=str(travel_request.id),
+            action="stage_skipped_ceo_already_approved",
+            actor_id=None,
+            old={"current_approval_stage": stage_number},
+            new={"stage_number": stage_number, "current_approval_stage": next_number, "comment": skip_note},
+            db=db,
+        )
+        if next_number is not None:
+            travel_request.current_approval_stage = next_number
+            await _activate_travel_stage_rows(travel_request, stages, stage_defs, next_number, now, db, note)
+            return
+        from app.models.travel_request import TravelRequestStatus
+
+        travel_request.status = TravelRequestStatus.APPROVED.value
+        travel_request.current_approval_stage = None
+        ceo_id = next(
+            s.decided_by_user_id
+            for s in sorted(stages, key=lambda s: s.stage_number)
+            if s.stage_number < stage_number and s.decided_by_user_id in ceo_ids
+        )
+        await _finalize_travel_request_approval(travel_request, ceo_id, db, stages)
+        return
     deadline = await sla_deadline(db, _stage_hours(stage_defs, stage_number), now)
     row_defs = [sd for sd in stage_defs if int(sd["number"]) == stage_number]
     for row in [s for s in stages if s.stage_number == stage_number]:
@@ -4253,9 +4381,11 @@ async def _advance_claim_exception_route(
     actor_id: int | None = None,
 ) -> str:
     """After `step` accepted every exception: open the next step, or — after the last — approve
-    the request and send the claim on to Finance. Returns "next" or "approved"."""
+    the request and send the claim on to Finance. Returns "next" or "approved". The CEO's step is
+    passed over when the CEO already approved an earlier one (skip_ceo_repeat_steps)."""
     ordered = sorted(approvals, key=lambda a: a.id)
     nxt = next((a for a in ordered if a.id > step.id and a.status == "AWAITING"), None)
+    nxt = await skip_ceo_repeat_steps(ordered, nxt, req, db)
     if nxt is not None:
         await start_exception_step(nxt, req, cfg, db)
         await _notify_exception_approver(claim, req, nxt.required_role, db)
@@ -4576,6 +4706,80 @@ async def get_exception_request(exc_id: int, db: AsyncSession) -> ExceptionReque
     return row
 
 
+async def advance_exception_route(
+    row: ExceptionRequest,
+    sorted_approvals: list[ExceptionApproval],
+    stage: ExceptionApproval,
+    claim: ClaimDraft | None,
+    travel_request,
+    approver_id: int | None,
+    now: datetime,
+    db: AsyncSession,
+) -> None:
+    """After `stage` approved a travel (or older, not itemised claim) exception request: open its
+    next step — passing over the CEO's when the CEO already approved an earlier one
+    (skip_ceo_repeat_steps) — or, after the last, approve it: the claim goes to Finance once no
+    exception is left, the travel request for booking. Doesn't commit."""
+    next_stage = None
+    current_idx = sorted_approvals.index(stage)
+    if current_idx + 1 < len(sorted_approvals):
+        next_stage = sorted_approvals[current_idx + 1]
+    next_stage = await skip_ceo_repeat_steps(sorted_approvals, next_stage, row, db)
+
+    if next_stage and next_stage.status == "AWAITING":
+        await start_exception_step(next_stage, row, await get_workflow_config(db), db)
+        row.status = ExceptionRequestStatus.PENDING.value
+        # Notify the next stage approver
+        if claim is not None:
+            await _notify_exception_approver(claim, row, next_stage.required_role, db)
+        else:
+            await _notify_travel_exception_approver(travel_request, row, next_stage.required_role, db)
+        return
+
+    row.status = ExceptionRequestStatus.APPROVED.value
+    row.decided_at = now
+    row.decided_by_user_id = approver_id
+    row.decision_comment = "Exception approved by all required approver roles."
+
+    if claim is not None:
+        await db.flush()
+        # A shell claim exists only to carry this exception request — it has no
+        # expenses to review or pay, so it never enters the claim approval workflow.
+        if not claim.is_exception_shell and not await has_pending_claim_exceptions(claim.id, db):
+            # Every exception approved — the claim goes to Finance for payment.
+            released = await release_claim_to_finance(claim, db)
+            if not released and claim.status == ClaimStatus.PENDING_EXCEPTION:
+                # Legacy: claims held in PENDING_EXCEPTION before the finance-only route
+                # existed have no stage rows at all — build it and release in one go.
+                await init_claim_exception_route(claim, db, exceptions_pending=False)
+        return
+
+    from app.models.travel_request import TravelRequestStatus
+
+    active_exceptions_stmt = select(ExceptionRequest).where(
+        ExceptionRequest.travel_request_id == travel_request.id,
+        ExceptionRequest.status != ExceptionRequestStatus.APPROVED.value
+    )
+    other_active = (await db.execute(active_exceptions_stmt)).scalars().first()
+    if not other_active:
+        # The exception chain IS this request's approval: once every exception
+        # approver has signed off it goes straight to the travel agent, without also
+        # going back through the normal approval stages (which only apply to
+        # requests that never needed an exception).
+        travel_request.status = TravelRequestStatus.APPROVED.value
+        travel_request.current_approval_stage = None
+        await _finalize_travel_request_approval(travel_request, approver_id, db)
+        await log_event(
+            entity_type="travel_request",
+            entity_id=str(travel_request.id),
+            action="approve_via_exception",
+            actor_id=approver_id,
+            old={"status": TravelRequestStatus.PENDING_EXCEPTION.value},
+            new={"status": travel_request.status, "exception_request_id": row.id},
+            db=db,
+        )
+
+
 async def decide_exception_request(
     exc_id: int, approver_id: int, approve: bool, comment: str | None, db: AsyncSession,
     *, override_reason: str | None = None,
@@ -4718,62 +4922,7 @@ async def decide_exception_request(
                 db=db,
             )
     else:
-        # Check if there is a next stage in "AWAITING" state
-        next_stage = None
-        current_idx = sorted_approvals.index(stage)
-        if current_idx + 1 < len(sorted_approvals):
-            next_stage = sorted_approvals[current_idx + 1]
-
-        if next_stage and next_stage.status == "AWAITING":
-            await start_exception_step(next_stage, row, await get_workflow_config(db), db)
-            row.status = ExceptionRequestStatus.PENDING.value
-            # Notify the next stage approver
-            if claim is not None:
-                await _notify_exception_approver(claim, row, next_stage.required_role, db)
-            else:
-                await _notify_travel_exception_approver(travel_request, row, next_stage.required_role, db)
-        else:
-            row.status = ExceptionRequestStatus.APPROVED.value
-            row.decided_at = now
-            row.decided_by_user_id = approver_id
-            row.decision_comment = "Exception approved by all required approver roles."
-
-            if claim is not None:
-                await db.flush()
-                # A shell claim exists only to carry this exception request — it has no
-                # expenses to review or pay, so it never enters the claim approval workflow.
-                if not claim.is_exception_shell and not await has_pending_claim_exceptions(claim.id, db):
-                    # Every exception approved — the claim goes to Finance for payment.
-                    released = await release_claim_to_finance(claim, db)
-                    if not released and claim.status == ClaimStatus.PENDING_EXCEPTION:
-                        # Legacy: claims held in PENDING_EXCEPTION before the finance-only route
-                        # existed have no stage rows at all — build it and release in one go.
-                        await init_claim_exception_route(claim, db, exceptions_pending=False)
-            else:
-                from app.models.travel_request import TravelRequestStatus
-
-                active_exceptions_stmt = select(ExceptionRequest).where(
-                    ExceptionRequest.travel_request_id == travel_request.id,
-                    ExceptionRequest.status != ExceptionRequestStatus.APPROVED.value
-                )
-                other_active = (await db.execute(active_exceptions_stmt)).scalars().first()
-                if not other_active:
-                    # The exception chain IS this request's approval: once every exception
-                    # approver has signed off it goes straight to the travel agent, without also
-                    # going back through the normal approval stages (which only apply to
-                    # requests that never needed an exception).
-                    travel_request.status = TravelRequestStatus.APPROVED.value
-                    travel_request.current_approval_stage = None
-                    await _finalize_travel_request_approval(travel_request, approver_id, db)
-                    await log_event(
-                        entity_type="travel_request",
-                        entity_id=str(travel_request.id),
-                        action="approve_via_exception",
-                        actor_id=approver_id,
-                        old={"status": TravelRequestStatus.PENDING_EXCEPTION.value},
-                        new={"status": travel_request.status, "exception_request_id": row.id},
-                        db=db,
-                    )
+        await advance_exception_route(row, sorted_approvals, stage, claim, travel_request, approver_id, now, db)
 
     await db.commit()
     await db.refresh(row)

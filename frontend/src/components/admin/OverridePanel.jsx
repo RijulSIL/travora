@@ -127,6 +127,8 @@ function stepItem(step, i, waitingRole) {
       return { key, state: 'skipped', title: step.label, sub: 'Skipped by an admin override', detail: step.comment };
     case 'SKIPPED_OWN':
       return { key, state: 'skipped', title: step.label, sub: "Skipped — the employee can't approve their own" };
+    case 'SKIPPED_ALREADY_APPROVED':
+      return { key, state: 'skipped', title: step.label, sub: 'Skipped — the CEO already approved it earlier', detail: step.comment };
     case 'PENDING':
       return { key, state: 'current', title: step.label, sub: `Waiting on ${formatRole(step.role || waitingRole)}` };
     case 'CANCELLED':

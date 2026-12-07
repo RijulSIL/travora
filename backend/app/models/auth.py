@@ -48,6 +48,10 @@ class User(Base):
     # New people start with the temporary password and must set their own at their first sign-in.
     must_change_password: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     welcome_email_sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # When they last signed in (IST): set when a sign-in completes (the emailed code, or a trusted
+    # device / no-code sign-in). NULL = never signed in — which, not must_change_password, is what
+    # "waiting for first sign-in" means: someone can sign in and leave before setting a password.
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # When the password last changed (UTC, whole seconds): access tokens issued before it are
     # refused, so a reset or change ends sessions signed in with the old password. See
     # rbac.get_current_claims.

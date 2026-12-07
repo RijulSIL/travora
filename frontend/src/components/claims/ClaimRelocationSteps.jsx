@@ -52,6 +52,7 @@ const NODE_STYLE = {
   REJECTED: 'bg-rose-50 text-rose-700',
   SLA_SKIPPED: 'bg-slate-100 text-slate-400 line-through',
   OVERRIDE_SKIPPED: 'bg-slate-100 text-slate-400 line-through',
+  SKIPPED_ALREADY_APPROVED: 'bg-slate-100 text-slate-400 line-through',
   NOT_STARTED: 'bg-slate-100 text-slate-500',
 };
 
@@ -70,6 +71,8 @@ export function RelocationChain({ stages = [] }) {
                 ? `${stage.label}: passed on after the SLA was missed`
                 : stage.status === 'OVERRIDE_SKIPPED'
                   ? `${stage.label}: skipped by an admin override`
+                : stage.status === 'SKIPPED_ALREADY_APPROVED'
+                  ? `${stage.label}: skipped, the CEO already approved it earlier`
                 : stage.decided_by_name
                   ? `${stage.label}: ${stage.decided_by_name}`
                   : stage.label

@@ -13,6 +13,7 @@ from app.schemas.me import (
     AutoApproveThresholdIn,
     DelegationIn,
     DelegationOut,
+    MeCountsOut,
     MeOut,
     MyPolicyLimitsOut,
     TourOutcomeIn,
@@ -21,7 +22,7 @@ from app.schemas.me import (
 )
 from app.services.audit_service import log_event
 from app.services.claim_submission_rules import parse_auto_approve_threshold
-from app.services.me_service import build_me_profile, build_my_policy_limits
+from app.services.me_service import build_me_counts, build_me_profile, build_my_policy_limits
 from app.services.workflow_service import get_workflow_config
 
 router = APIRouter(tags=["me"])
@@ -40,6 +41,19 @@ async def read_me(
         return await build_me_profile(int(claims["sub"]), db)
     except ValueError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found") from None
+
+
+@router.get("/me/counts", response_model=MeCountsOut)
+async def read_my_counts(
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> MeCountsOut:
+    """Just the sidebar's counts — what the app re-checks after every action and every 30
+    seconds, so they go down as soon as something's decided (and up when something new arrives)."""
+    user = await db.get(User, int(claims["sub"]))
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    return MeCountsOut(**await build_me_counts(user, db))
 
 
 @router.post("/me/id-proof")

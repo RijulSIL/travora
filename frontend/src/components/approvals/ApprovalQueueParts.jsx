@@ -159,6 +159,8 @@ const CHAIN_STEP = {
   SLA_SKIPPED: ['bg-orange-50 text-orange-700', 'bg-orange-600', 'skip'],
   // Passed on by an admin override without a decision.
   OVERRIDE_SKIPPED: ['bg-slate-100 text-slate-600', 'bg-slate-500', 'skip'],
+  // The CEO's step, skipped because the CEO already approved an earlier one (e.g. as Manager).
+  SKIPPED_ALREADY_APPROVED: ['bg-slate-100 text-slate-600', 'bg-slate-500', 'skip'],
   // Exceptions sent back to the employee from this step; it comes back here on resubmission.
   SENT_BACK: ['bg-orange-50 text-orange-700', 'bg-orange-600', '↩'],
   PENDING: ['bg-amber-50 text-amber-700', 'bg-amber-600', '●'],
@@ -190,6 +192,8 @@ export function ApprovalChain({ decisions, yourTurn = false }) {
                 ? 'Missed its SLA, passed on'
                 : d.status === 'OVERRIDE_SKIPPED'
                   ? 'Skipped by an admin override'
+                : d.status === 'SKIPPED_ALREADY_APPROVED'
+                  ? 'Skipped — the CEO already approved it earlier'
                 : d.status === 'SENT_BACK'
                   ? `Sent back to the employee${d.acted_by_name ? ` by ${d.acted_by_name}` : ''}`
                   : d.status === 'PENDING'
@@ -203,7 +207,7 @@ export function ApprovalChain({ decisions, yourTurn = false }) {
                 <ChainMark mark={mark} />
               </i>
               {/* A step passed over on its SLA is crossed out — just the name, not the mark. */}
-              <span className={d.status === 'SLA_SKIPPED' || d.status === 'OVERRIDE_SKIPPED' ? 'line-through' : ''}>{you ? 'You' : formatRole(d.required_role)}</span>
+              <span className={['SLA_SKIPPED', 'OVERRIDE_SKIPPED', 'SKIPPED_ALREADY_APPROVED'].includes(d.status) ? 'line-through' : ''}>{you ? 'You' : formatRole(d.required_role)}</span>
             </span>
           </span>
         );

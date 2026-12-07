@@ -56,6 +56,9 @@ function routeItems(row, slaLeft, decided) {
       if (stage.status === 'OVERRIDE_SKIPPED') {
         return { key: stage.stage_number, state: 'skipped', title: stage.label, sub: 'Skipped by an admin override', detail: stage.comment };
       }
+      if (stage.status === 'SKIPPED_ALREADY_APPROVED') {
+        return { key: stage.stage_number, state: 'skipped', title: stage.label, sub: 'Skipped — the CEO already approved it earlier', detail: stage.comment };
+      }
       if (stage.status === 'PENDING') {
         // Until this approver decides, the pending stage is theirs; afterwards it's the next one.
         return {

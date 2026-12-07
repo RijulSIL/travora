@@ -116,9 +116,11 @@ class AdminUserOut(BaseModel):
     reporting_manager_id: str | None = None
     # The Manager setting (always on for the CEO) — people can report to them.
     is_manager: bool = False
-    # Still on the temporary password (hasn't signed in and set their own yet).
+    # Still on the temporary password (hasn't set their own yet — they may have signed in).
     must_change_password: bool = False
     welcome_email_sent_at: datetime | None = None
+    # Never signed in when None.
+    last_login_at: datetime | None = None
 
 
 class AdminUserCreateIn(BaseModel):

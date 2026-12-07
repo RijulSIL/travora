@@ -119,6 +119,65 @@ async def build_my_policy_limits(user_id: int, db: AsyncSession) -> MyPolicyLimi
     )
 
 
+async def build_me_counts(user: User, db: AsyncSession, *, delegated_roles: set | None = None) -> dict:
+    """What's waiting on this user — the sidebar's counts. Part of /me, and on its own at
+    /me/counts, which the app checks after every action and every 30 seconds so the counts stay
+    current without loading the whole profile again."""
+    from app.core.rbac import _active_delegator_roles
+    from app.services.relocation_service import list_pending_for_approver as list_pending_relocations
+    from app.services.travel_request_service import (
+        count_pending_travel_requests_for_desk,
+        list_pending_travel_requests_for_approver,
+    )
+    from app.services.workflow_service import _can_user_act_on_exception
+
+    if delegated_roles is None:
+        delegated_roles = await _active_delegator_roles(user.id, db)
+
+    pending_rows = await list_pending_approvals(user.id, db)
+    pending_claims_count = len(pending_rows)
+    # Stage-aware, not role-gated here — the normal-flow approval chain is admin-configurable
+    # and can route a stage to any role (HRBP, Finance, CEO, ...), not just Reporting Manager,
+    # so this must be checked for every user the same way pending_claims_count already is above,
+    # rather than pre-filtering by role and silently returning 0 for a valid approver.
+    pending_travel_requests_count = len(await list_pending_travel_requests_for_approver(user.id, db))
+    # Relocation requests waiting on this user (Relocation Approval workflow — stage roles decide,
+    # e.g. any Recruiter), same stage-aware check as above.
+    pending_relocation_count = len(await list_pending_relocations(user.id, db))
+
+    travel_desk_queue_count = 0
+    if user.role == Role.HRBP_HR or Role.HRBP_HR in delegated_roles:
+        travel_desk_queue_count = await count_pending_travel_requests_for_desk(db)
+
+    pq_total_str: str | None = None
+    if (user.role == Role.FINANCE or Role.FINANCE in delegated_roles) and pending_rows:
+        total = sum(Decimal(str(row.get("amount", "0") or "0")) for row in pending_rows)
+        pq_total_str = _fmt_inr(total.quantize(Decimal("0.01")))
+
+    all_pending_exc = (
+        await db.execute(
+            select(ExceptionRequest).where(ExceptionRequest.status == ExceptionRequestStatus.PENDING.value)
+        )
+    ).scalars().all()
+    exc_pending = 0
+    for exc in all_pending_exc:
+        approvals = (
+            await db.execute(select(ExceptionApproval).where(ExceptionApproval.exception_request_id == exc.id))
+        ).scalars().all()
+        if await _can_user_act_on_exception(user, exc, approvals, db):
+            exc_pending += 1
+
+    return {
+        "pending_approvals_count": pending_claims_count + pending_travel_requests_count + pending_relocation_count,
+        "pending_claims_count": pending_claims_count,
+        "pending_travel_requests_count": pending_travel_requests_count,
+        "pending_relocation_count": pending_relocation_count,
+        "payment_queue_total_inr": pq_total_str,
+        "exception_requests_pending_count": exc_pending,
+        "travel_desk_queue_count": travel_desk_queue_count,
+    }
+
+
 async def build_me_profile(user_id: int, db: AsyncSession) -> MeOut:
     user = await db.get(User, user_id)
     if user is None:
@@ -155,51 +214,7 @@ async def build_me_profile(user_id: int, db: AsyncSession) -> MeOut:
     delegatable_matrix = await get_effective_delegatable_permissions(db)
     can_create_delegation = bool(delegatable_matrix.get(user.role, set()))
 
-    pending_rows = await list_pending_approvals(user_id, db)
-    pending_claims_count = len(pending_rows)
-
-    # Stage-aware, not role-gated here — the normal-flow approval chain is admin-configurable
-    # and can route a stage to any role (HRBP, Finance, CEO, ...), not just Reporting Manager,
-    # so this must be checked for every user the same way pending_claims_count already is above,
-    # rather than pre-filtering by role and silently returning 0 for a valid approver.
-    from app.services.travel_request_service import list_pending_travel_requests_for_approver
-    travel_reqs = await list_pending_travel_requests_for_approver(user_id, db)
-    pending_travel_requests_count = len(travel_reqs)
-
-    # Relocation requests waiting on this user (Relocation Approval workflow — stage roles decide,
-    # e.g. any Recruiter), same stage-aware check as above.
-    from app.services.relocation_service import list_pending_for_approver as list_pending_relocations
-    pending_relocation_count = len(await list_pending_relocations(user_id, db))
-
-    pending_count = pending_claims_count + pending_travel_requests_count + pending_relocation_count
-
-    travel_desk_queue_count = 0
-    if user.role == Role.HRBP_HR or Role.HRBP_HR in delegated_roles:
-        from app.services.travel_request_service import count_pending_travel_requests_for_desk
-        travel_desk_queue_count = await count_pending_travel_requests_for_desk(db)
-
-    pq_total_str: str | None = None
-    if (user.role == Role.FINANCE or Role.FINANCE in delegated_roles) and pending_rows:
-        total = sum(Decimal(str(row.get("amount", "0") or "0")) for row in pending_rows)
-        pq_total_str = _fmt_inr(total.quantize(Decimal("0.01")))
-
-    from app.services.workflow_service import _can_user_act_on_exception
-    all_pending_exc = (
-        await db.execute(
-            select(ExceptionRequest)
-            .where(ExceptionRequest.status == ExceptionRequestStatus.PENDING.value)
-        )
-    ).scalars().all()
-
-    exc_pending = 0
-    for exc in all_pending_exc:
-        approvals = (
-            await db.execute(
-                select(ExceptionApproval).where(ExceptionApproval.exception_request_id == exc.id)
-            )
-        ).scalars().all()
-        if await _can_user_act_on_exception(user, exc, approvals, db):
-            exc_pending += 1
+    counts = await build_me_counts(user, db, delegated_roles=delegated_roles)
 
     company_profile = (await db.execute(select(CompanyProfile))).scalar_one_or_none()
     company_office_locations: list[str] = list(company_profile.office_locations or []) if company_profile else []
@@ -281,14 +296,8 @@ async def build_me_profile(user_id: int, db: AsyncSession) -> MeOut:
         office_location=emp.office_location if emp else None,
         reporting_manager_id=emp.reporting_manager_id if emp else None,
         reporting_manager_name=reporting_manager_name,
-        pending_approvals_count=pending_count,
-        pending_claims_count=pending_claims_count,
-        pending_travel_requests_count=pending_travel_requests_count,
-        pending_relocation_count=pending_relocation_count,
+        **counts,
         hotel_cap_group_a=hotel_cap_group_a,
-        payment_queue_total_inr=pq_total_str,
-        exception_requests_pending_count=int(exc_pending),
-        travel_desk_queue_count=travel_desk_queue_count,
         company_office_locations=company_office_locations,
         workflow_claim_late_after_days=late_after_days,
         workflow_claim_archive_after_days=archive_after_days,

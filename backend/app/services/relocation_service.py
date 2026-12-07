@@ -218,10 +218,52 @@ async def _notify_stage_approvers(row: RelocationRequest, stage_def: dict, owner
         )
 
 
+async def _approve_fully(row: RelocationRequest, now, db: AsyncSession) -> None:
+    """Every step approved: the employee can raise their relocation claim. Doesn't commit."""
+    row.status = RelocationRequestStatus.APPROVED.value
+    row.current_approval_stage = None
+    row.decided_at = now
+    await create_notification(
+        user_id=row.employee_user_id,
+        title=f"Relocation approved: {relocation_ref(row)}",
+        body=(
+            f"Your relocation ({row.origin_city} → {row.destination_city}) has been approved. You can now "
+            "raise your claim from New Claim → Relocation Claim."
+        ),
+        link=RELOCATION_CLAIM_LINK,
+        category=NotificationCategory.CLAIM_UPDATE.value,
+        db=db,
+    )
+
+
 async def activate_stage(row: RelocationRequest, stages: list[RelocationApprovalStage], stage_defs: list[dict],
                          stage_number: int, db: AsyncSession, note: str | None = None) -> None:
-    """Open `stage_number`: PENDING, SLA clock started (working hours), approvers notified."""
+    """Open `stage_number`: PENDING, SLA clock started (working hours), approvers notified. The
+    CEO's stage is skipped instead when the CEO already approved an earlier one
+    (ws.ceo_approved_earlier_stage): the next stage opens, or after the last it's approved."""
     now = now_ist()
+    ceo_ids = await ws.ceo_user_ids(db)
+    earlier = ws.ceo_approved_earlier_stage(stages, stage_number, ceo_ids)
+    if earlier:
+        note_text = ws.ceo_skip_note(earlier)
+        for stage in [s for s in stages if s.stage_number == stage_number]:
+            stage.status = ws.STAGE_STATUS_SKIPPED_ALREADY_APPROVED
+            stage.decided_at = now
+            stage.comment = note_text
+            stage.sla_deadline_at = None
+        later = sorted({s.stage_number for s in stages if s.stage_number > stage_number})
+        await log_event(
+            entity_type="relocation_request", entity_id=str(row.id), action="stage_skipped_ceo_already_approved",
+            actor_id=None, old={"current_approval_stage": stage_number},
+            new={"stage_number": stage_number, "current_approval_stage": later[0] if later else None,
+                 "comment": note_text},
+            db=db,
+        )
+        if later:
+            await activate_stage(row, stages, stage_defs, later[0], db, note=note)
+        else:
+            await _approve_fully(row, now, db)
+        return
     owner = await _employee(row.employee_user_id, db)
     deadline = await sla_deadline(db, ws._stage_hours(stage_defs, stage_number), now)
     row.current_approval_stage = stage_number
@@ -559,20 +601,7 @@ async def approve_relocation(
         stage_defs = ws.relocation_request_stage_defs(await ws.get_workflow_config(db))
         await activate_stage(row, stages, stage_defs, later[0], db)
     else:
-        row.status = RelocationRequestStatus.APPROVED.value
-        row.current_approval_stage = None
-        row.decided_at = now
-        await create_notification(
-            user_id=row.employee_user_id,
-            title=f"Relocation approved: {relocation_ref(row)}",
-            body=(
-                f"Your relocation ({row.origin_city} → {row.destination_city}) has been approved. You can now "
-                "raise your claim from New Claim → Relocation Claim."
-            ),
-            link=RELOCATION_CLAIM_LINK,
-            category=NotificationCategory.CLAIM_UPDATE.value,
-            db=db,
-        )
+        await _approve_fully(row, now, db)
     await log_event(
         entity_type="relocation_request", entity_id=str(row.id), action="approve_stage", actor_id=user_id,
         old=None,

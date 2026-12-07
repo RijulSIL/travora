@@ -2,7 +2,7 @@ import { Bell, ChevronDown, Compass, LogOut, Menu, User } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 
-import api, { currentRefreshToken } from '../../services/api';
+import api, { DATA_CHANGED_EVENT, currentRefreshToken } from '../../services/api';
 import { reimbursementApi } from '../../services/reimbursementApi';
 import { clearSession, selectResolvedRole, useAuthStore } from '../../store/authStore';
 import { useTourStore } from '../../store/tourStore';
@@ -79,7 +79,18 @@ export default function AppNavbar({ onOpenSidebar }) {
   useEffect(() => {
     refresh();
     const id = setInterval(refresh, 60000);
-    return () => clearInterval(id);
+    // After an approval, rejection or any other change, the bell catches up too (not a minute later).
+    let soon = null;
+    const onChange = () => {
+      clearTimeout(soon);
+      soon = setTimeout(refresh, 800);
+    };
+    window.addEventListener(DATA_CHANGED_EVENT, onChange);
+    return () => {
+      clearInterval(id);
+      clearTimeout(soon);
+      window.removeEventListener(DATA_CHANGED_EVENT, onChange);
+    };
   }, []);
 
   // Close user-menu dropdown on outside click

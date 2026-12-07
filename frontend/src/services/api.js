@@ -73,10 +73,26 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+// Announced after every change made through the API (an approval, a rejection, a send-back, an
+// upload, ...), so what's shown elsewhere — the sidebar's counts, the bell — catches up straight
+// away (hooks/useLiveNavCounts). A 409 counts too: someone else got there first.
+export const DATA_CHANGED_EVENT = 'travora:data-changed';
+const CHANGES = new Set(['post', 'put', 'patch', 'delete']);
+
+function announceChange(config) {
+  const method = String(config?.method || '').toLowerCase();
+  if (!CHANGES.has(method) || String(config?.url || '').includes('/auth/')) return;
+  window.dispatchEvent(new Event(DATA_CHANGED_EVENT));
+}
+
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    announceChange(response.config);
+    return response;
+  },
   async (error) => {
     const originalRequest = error.config;
+    if (error.response?.status === 409) announceChange(originalRequest);
     if (
       error.response?.status !== 401 ||
       originalRequest?._retry ||

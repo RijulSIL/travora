@@ -75,6 +75,8 @@ function routeItems(row, { canDecide, decided, now }) {
       items.push({ key, state: 'skipped', title, sub: 'Passed on after the SLA was missed' });
     } else if (d.status === 'OVERRIDE_SKIPPED') {
       items.push({ key, state: 'skipped', title, sub: 'Skipped by an admin override', detail: d.comment });
+    } else if (d.status === 'SKIPPED_ALREADY_APPROVED') {
+      items.push({ key, state: 'skipped', title, sub: 'Skipped — the CEO already approved it earlier', detail: d.comment });
     } else if (d.status === 'PENDING' && !ended) {
       items.push({
         key,

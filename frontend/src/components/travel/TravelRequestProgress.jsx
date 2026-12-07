@@ -73,6 +73,9 @@ function buildApprovalSteps(request, chain) {
       } else if (a.status === 'OVERRIDE_SKIPPED') {
         state = 'skipped';
         stateLabel = 'Skipped by an admin override';
+      } else if (a.status === 'SKIPPED_ALREADY_APPROVED') {
+        state = 'skipped';
+        stateLabel = 'Skipped — the CEO already approved it earlier';
       } else if (a.status === 'CANCELLED') {
         state = 'skipped';
         stateLabel = 'Cancelled — request withdrawn';
@@ -124,6 +127,9 @@ function buildApprovalSteps(request, chain) {
       } else if (s.status === 'OVERRIDE_SKIPPED') {
         state = 'skipped';
         stateLabel = 'Skipped by an admin override';
+      } else if (s.status === 'SKIPPED_ALREADY_APPROVED') {
+        state = 'skipped';
+        stateLabel = 'Skipped — the CEO already approved it earlier';
       } else if (s.status === 'PENDING') {
         state = 'current';
         stateLabel = s.pending_approver_names?.length

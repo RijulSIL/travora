@@ -55,6 +55,18 @@ class TravellerProfileIn(BaseModel):
     id_proof_filename: str | None = Field(default=None, max_length=255)
 
 
+class MeCountsOut(BaseModel):
+    """What's waiting on the signed-in user: the sidebar's counts (me_service.build_me_counts)."""
+
+    pending_approvals_count: int = 0
+    pending_claims_count: int = 0
+    pending_travel_requests_count: int = 0
+    pending_relocation_count: int = 0
+    payment_queue_total_inr: str | None = None
+    exception_requests_pending_count: int = 0
+    travel_desk_queue_count: int = 0
+
+
 class MeOut(BaseModel):
     """Current user profile enriched for shell and dashboards."""
 

@@ -39,6 +39,7 @@ const DECISION = {
   REJECTED: ['bg-rose-600', '✕', (d) => `Rejected${d.acted_by_name ? ` by ${d.acted_by_name}` : ''}`],
   SLA_SKIPPED: ['bg-orange-600', 'skip', () => 'Missed its SLA, passed on'],
   OVERRIDE_SKIPPED: ['bg-slate-500', 'skip', () => 'Skipped by an admin override'],
+  SKIPPED_ALREADY_APPROVED: ['bg-slate-500', 'skip', () => 'Skipped — the CEO already approved it earlier'],
   PENDING: ['bg-amber-500', '●', () => 'Deciding now'],
   AWAITING: ['bg-slate-400', '', () => 'Still to come'],
 };

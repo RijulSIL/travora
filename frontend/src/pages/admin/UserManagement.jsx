@@ -261,8 +261,9 @@ export default function UserManagement() {
   }, [all, query, roleFilter, deptFilter, levelFilter, managerFilter]);
   const shown = useMemo(() => matching.filter((u) => tab === 'all' || (tab === 'active' ? u.is_active : !u.is_active)), [matching, tab]);
   const { page, setPage, totalPages, pageItems, startIndex, pageSize, total } = usePagination(shown);
-  // Still on the temporary password: the only people a welcome email is for.
-  const waitingFirstSignIn = (u) => u.is_active && u.must_change_password;
+  // Never signed in and still on the temporary password: the only people a welcome email is for.
+  // (Someone can sign in and leave before setting their own password: they've signed in.)
+  const waitingFirstSignIn = (u) => u.is_active && u.must_change_password && !u.last_login_at;
   const anyWaiting = all.some(waitingFirstSignIn);
   const waitingShown = shown.filter(waitingFirstSignIn);
   const pickedWaiting = all.filter((u) => picked.has(u.user_id) && waitingFirstSignIn(u));
@@ -789,12 +790,19 @@ export default function UserManagement() {
               <div className="mt-1 flex flex-wrap gap-[5px]">
                 <RolePill role={selected.role} />
                 {selected.is_manager ? <ManagerPill /> : null}
-                {selected.must_change_password && selected.is_active ? <Pill tone="amber">Waiting for first sign-in</Pill> : null}
+                {waitingFirstSignIn(selected) ? <Pill tone="amber">Waiting for first sign-in</Pill> : null}
+                {selected.is_active && selected.must_change_password && selected.last_login_at ? <Pill tone="amber">Password not set yet</Pill> : null}
                 <Pill tone={selected.is_active ? 'ok' : 'slate'}>{selected.is_active ? 'Active' : 'Inactive'}</Pill>
               </div>
             </div>
           </div>
-          {selected.must_change_password && selected.is_active ? (
+          {selected.is_active && selected.must_change_password && selected.last_login_at ? (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-900">
+              <b className="text-ink">Signed in {formatDatetime(selected.last_login_at)}, but hasn&apos;t set their own password yet.</b> They&apos;ll be
+              asked to set it the next time they sign in. If they&apos;ve lost the temporary password, they can use Forgot password on the sign-in page.
+            </div>
+          ) : null}
+          {waitingFirstSignIn(selected) ? (
             <div className="flex flex-col gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-900">
               <div>
                 <b className="text-ink">Hasn&apos;t signed in yet.</b> Their password is still <span className="font-mono">{TEMPORARY_PASSWORD}</span>.{' '}
@@ -826,6 +834,9 @@ export default function UserManagement() {
             </Fact>
             <Fact label="Department">{selected.department || '—'}</Fact>
             <Fact label="Office">{selected.office_location || '—'}</Fact>
+            <Fact label="Last signed in" wide>
+              {selected.last_login_at ? formatDatetime(selected.last_login_at) : <span className="text-slate-400">Never</span>}
+            </Fact>
             <Fact label="Reporting manager" wide>
               {manager ? (
                 <>

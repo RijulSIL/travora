@@ -10,7 +10,7 @@ function statusMeta(status) {
   if (status === 'AWAITING') return { icon: Circle, className: 'bg-slate-50/60 text-slate-400 border-slate-200/40' };
   // Approver didn't act within the SLA, so it passed to the next approver.
   if (status === 'SLA_SKIPPED') return { icon: SkipForward, className: 'bg-orange-50 text-orange-600 border-orange-200/60' };
-  if (status === 'SKIPPED_OWN' || status === 'OVERRIDE_SKIPPED') {
+  if (status === 'SKIPPED_OWN' || status === 'OVERRIDE_SKIPPED' || status === 'SKIPPED_ALREADY_APPROVED') {
     return { icon: SkipForward, className: 'bg-slate-50 text-slate-500 border-slate-200/60' };
   }
   return { icon: Circle, className: 'bg-slate-50/60 text-slate-400 border-slate-200/40' };
@@ -21,6 +21,7 @@ function statusText(status) {
   // Only the claimant could have approved this step, so it was passed over.
   if (status === 'SKIPPED_OWN') return "Skipped — can't approve own claim";
   if (status === 'OVERRIDE_SKIPPED') return 'Skipped by an admin override';
+  if (status === 'SKIPPED_ALREADY_APPROVED') return 'Skipped — the CEO already approved it earlier';
   return status;
 }
 

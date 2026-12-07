@@ -54,6 +54,8 @@ export function travelRouteItems(request, chain, { employeeName, decided, now })
       items.push({ key: `exc-${s.exception_request_id}-${s.required_role}`, state: 'skipped', title, sub: 'Passed on after the SLA was missed' });
     } else if (s.status === 'OVERRIDE_SKIPPED') {
       items.push({ key: `exc-${s.exception_request_id}-${s.required_role}`, state: 'skipped', title, sub: 'Skipped by an admin override', detail: s.comment });
+    } else if (s.status === 'SKIPPED_ALREADY_APPROVED') {
+      items.push({ key: `exc-${s.exception_request_id}-${s.required_role}`, state: 'skipped', title, sub: 'Skipped — the CEO already approved it earlier', detail: s.comment });
     } else if (s.status === 'PENDING') {
       items.push({ key: `exc-${s.exception_request_id}-${s.required_role}`, state: 'current', title,
         sub: s.pending_approver_names?.length ? `Waiting on ${s.pending_approver_names.join(', ')}` : 'Waiting on a decision' });
@@ -77,6 +79,8 @@ export function travelRouteItems(request, chain, { employeeName, decided, now })
       items.push({ key: `stage-${s.stage_number}`, state: 'skipped', title: s.label, sub: 'Passed on after the SLA was missed' });
     } else if (s.status === 'OVERRIDE_SKIPPED') {
       items.push({ key: `stage-${s.stage_number}`, state: 'skipped', title: s.label, sub: 'Skipped by an admin override', detail: s.comment });
+    } else if (s.status === 'SKIPPED_ALREADY_APPROVED') {
+      items.push({ key: `stage-${s.stage_number}`, state: 'skipped', title: s.label, sub: 'Skipped — the CEO already approved it earlier', detail: s.comment });
     } else if (s.status === 'PENDING') {
       const names = s.pending_approver_names?.length ? s.pending_approver_names.join(', ') : null;
       items.push({ key: `stage-${s.stage_number}`, state: 'current', title: s.label,
