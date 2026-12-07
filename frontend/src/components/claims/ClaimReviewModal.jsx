@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import {
   ChevronDown,
   CreditCard,
-  FileDown,
   FileText,
   History as HistoryIcon,
   Plane,
@@ -23,6 +22,7 @@ import Skeleton from '../ui/Skeleton';
 import TicketPreviewDrawer from '../ui/TicketPreviewDrawer';
 import useBodyScrollLock from '../../hooks/useBodyScrollLock';
 import { useAsyncAction } from '../../hooks/useAsyncAction';
+import ClaimSummaryButton from './ClaimSummaryButton';
 import useToast from '../../hooks/useToast';
 import { normalizeApiError } from '../../utils/apiErrors';
 import { formatDate } from '../../utils/formatters';
@@ -247,19 +247,6 @@ export default function ClaimReviewModal({ claimId, onClose }) {
     setReloadKey((k) => k + 1);
   });
 
-  // The claim summary PDF: totals, taxes and a row per invoice, then every bill as uploaded.
-  const { run: downloadSummary, loading: downloadingSummary } = useAsyncAction(async () => {
-    const res = await reimbursementApi.claimSummaryPdfBlob(claimId);
-    const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${(claim?.claim_reference || `claim-${claimId}`).replace(/[^A-Za-z0-9._-]+/g, '-')}-summary.pdf`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-  });
-
   const linkedInvoices = claim?.linked_invoices ?? [];
   const linkedTrips = claim?.linked_trips ?? [];
   const hasTripDetails = Boolean(
@@ -300,14 +287,24 @@ export default function ClaimReviewModal({ claimId, onClose }) {
           ) : (
             <div className="h-9 w-40 animate-pulse rounded-lg bg-slate-100" />
           )}
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
-            aria-label="Close"
-          >
-            <X size={20} />
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {/* The claim summary PDF (totals, taxes, a row per invoice, then the bills), from any tab. */}
+            {claim ? (
+              <ClaimSummaryButton
+                claimId={claim.id}
+                reference={claim.claim_reference}
+                className="btn-secondary inline-flex items-center gap-1.5 text-xs disabled:opacity-60"
+              />
+            ) : null}
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+              aria-label="Close"
+            >
+              <X size={20} />
+            </button>
+          </div>
         </div>
 
         {claim === false ? (
@@ -352,17 +349,12 @@ export default function ClaimReviewModal({ claimId, onClose }) {
                       <p className="text-xs text-slate-600">
                         Claim summary with every invoice&apos;s taxes and the bills attached, in one PDF.
                       </p>
-                      <button
-                        type="button"
-                        className="btn-secondary inline-flex shrink-0 items-center gap-1.5 text-xs"
-                        disabled={downloadingSummary}
-                        onClick={() =>
-                          downloadSummary().catch(() => showToast('Couldn’t prepare the claim summary. Try again.', 'error'))
-                        }
-                      >
-                        <FileDown size={14} />
-                        {downloadingSummary ? 'Preparing…' : 'Download claim summary'}
-                      </button>
+                      <ClaimSummaryButton
+                        claimId={claim.id}
+                        reference={claim.claim_reference}
+                        label="Download claim summary"
+                        className="btn-secondary inline-flex shrink-0 items-center gap-1.5 text-xs disabled:opacity-60"
+                      />
                     </div>
                   ) : null}
                   {linkedInvoices.map((invoice) => {

@@ -246,6 +246,8 @@ class ClaimDraftOut(BaseModel):
     submitted_at: datetime | None = None
     compliance_report: dict | None = None
     created_at: datetime
+    # When it was last saved — the Travel claim form reopens the most recently saved draft.
+    updated_at: datetime | None = None
     expenses: list[ClaimExpenseOut] = Field(default_factory=list)
     invoice_ids: list[int] = Field(default_factory=list)
     trip_ids: list[int] = Field(default_factory=list)

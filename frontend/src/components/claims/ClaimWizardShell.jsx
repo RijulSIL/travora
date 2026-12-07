@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, Info, MapPin } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, Info, MapPin, Save } from 'lucide-react';
 
 import { formatDate } from '../../utils/formatters';
 
@@ -74,7 +74,19 @@ export function Card({ title, sub, action, children, bodyClass = 'space-y-3.5' }
 }
 
 /** Back / Next bar under a step. */
-export function StepActions({ onBack, onNext, nextLabel, nextIcon, nextDisabled = false, busy = false, busyLabel = 'Saving…', title }) {
+export function StepActions({
+  onBack,
+  onNext,
+  nextLabel,
+  nextIcon,
+  nextDisabled = false,
+  busy = false,
+  busyLabel = 'Saving…',
+  title,
+  // Optional "Save draft": keep what's filled in so far and come back to it later.
+  onSaveDraft,
+  savingDraft = false,
+}) {
   return (
     <div className="flex items-center justify-between gap-2.5 rounded-[14px] border border-slate-200 bg-white px-4 py-3">
       {onBack ? (
@@ -88,17 +100,30 @@ export function StepActions({ onBack, onNext, nextLabel, nextIcon, nextDisabled 
       ) : (
         <span />
       )}
-      <button
-        type="button"
-        onClick={onNext}
-        disabled={nextDisabled || busy}
-        title={title}
-        className="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-brand px-3.5 text-[12.5px] font-bold text-white hover:bg-brand/90 disabled:cursor-not-allowed disabled:opacity-45"
-      >
-        {nextIcon || null}
-        {busy ? busyLabel : nextLabel}
-        {!nextIcon && !busy ? <ArrowRight size={14} /> : null}
-      </button>
+      <span className="flex flex-wrap items-center justify-end gap-2">
+        {onSaveDraft ? (
+          <button
+            type="button"
+            onClick={onSaveDraft}
+            disabled={busy || savingDraft}
+            title="Keep what you've filled in and finish it later. It's under My claims, and Travel claim opens it again."
+            className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-slate-200 bg-white px-3.5 text-[12.5px] font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Save size={14} /> {savingDraft ? 'Saving…' : 'Save draft'}
+          </button>
+        ) : null}
+        <button
+          type="button"
+          onClick={onNext}
+          disabled={nextDisabled || busy || savingDraft}
+          title={title}
+          className="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-brand px-3.5 text-[12.5px] font-bold text-white hover:bg-brand/90 disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          {nextIcon || null}
+          {busy ? busyLabel : nextLabel}
+          {!nextIcon && !busy ? <ArrowRight size={14} /> : null}
+        </button>
+      </span>
     </div>
   );
 }

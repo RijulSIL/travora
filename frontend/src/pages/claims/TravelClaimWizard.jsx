@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import {
   RELOCATION_PURPOSE,
@@ -39,6 +39,22 @@ function isoDate(value) {
   return String(value).slice(0, 10);
 }
 
+/** Whether a copy of the form kept in this browser (see "Draft Auto-Save") has anything filled
+ * in — not just the office the form starts with. */
+function hasLocalWork(raw) {
+  try {
+    const saved = JSON.parse(raw || 'null');
+    if (!saved) return false;
+    const f = saved.form || {};
+    return Boolean(
+      f.destination_city || f.departure_date || f.return_date || f.trip_purpose || f.project_code ||
+        saved.selectedTripIds?.length || saved.selectedInvoiceIds?.length,
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** A set of trip ids as one comparable string, whatever order they're in. */
 function tripKey(ids) {
   return [...ids].sort((a, b) => a - b).join(',');
@@ -50,9 +66,12 @@ export default function TravelClaimWizard({ relocation = false }) {
   const isRelocation = relocation;
   useSetPageTitle(isRelocation ? 'Relocation Claim' : 'Travel Claim');
   const navigate = useNavigate();
+  const location = useLocation();
   const { id } = useParams();
   const [searchParams] = useSearchParams();
   const effectiveEditId = id || null;
+  // "Start a new claim instead": don't reopen the latest draft this time.
+  const freshStart = searchParams.get('fresh') === '1';
   const invoiceIdsFromUrl = useMemo(
     () =>
       (searchParams.get('invoiceIds') || '')
@@ -72,6 +91,8 @@ export default function TravelClaimWizard({ relocation = false }) {
   const { showToast } = useToast();
   // Each form keeps its own unsaved draft, so starting one never resumes the other.
   const draftKey = isRelocation ? 'travora_relocation_claim_draft' : 'travora_claim_draft';
+  // The office the form starts with (their profile's), for "Start a new claim instead".
+  const profileOffice = useRef('');
 
   // Links from before relocation had its own form (/claims/travel/new?purpose=Relocation).
   useEffect(() => {
@@ -118,6 +139,7 @@ export default function TravelClaimWizard({ relocation = false }) {
   });
   const [drawer, setDrawer] = useState({ open: false, blob: null, name: '', type: '', title: '' });
   const [saving, setSaving] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [declarationChecked, setDeclarationChecked] = useState(false);
   const [exceptionsOpen, setExceptionsOpen] = useState(false);
@@ -181,6 +203,7 @@ export default function TravelClaimWizard({ relocation = false }) {
         if (meOutcome.status === 'fulfilled') {
           const data = meOutcome.value.data;
           setOfficeLocations(data?.company_office_locations || []);
+          profileOffice.current = data?.office_location || '';
           if (!effectiveEditId) {
             setForm((prev) => ({
               ...prev,
@@ -289,6 +312,36 @@ export default function TravelClaimWizard({ relocation = false }) {
       // ignore parse errors
     }
   }, [effectiveEditId, draftKey, isRelocation]);
+
+  // New travel claim opens your most recently saved draft, filled in, so you carry on where you
+  // left off — unless you're starting from a particular trip or bill, have unsaved work in this
+  // browser, or chose "Start a new claim instead". Every draft is also under My claims.
+  useEffect(() => {
+    if (isRelocation || effectiveEditId || freshStart || tripIdsFromUrl.length || invoiceIdsFromUrl.length) return undefined;
+    // Unsaved work in this browser wins. Read now, before this render's auto-save writes the copy
+    // (that effect runs after this one).
+    try {
+      if (hasLocalWork(localStorage.getItem(draftKey))) return undefined;
+    } catch {
+      // no browser storage: nothing unsaved to keep
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await reimbursementApi.claims();
+        const drafts = (data || []).filter((c) => c.status === 'DRAFT' && (c.reimbursement_category || 'TRAVEL') === 'TRAVEL');
+        if (cancelled || !drafts.length) return;
+        const savedAt = (c) => String(c.updated_at || c.created_at || '');
+        const latest = drafts.reduce((a, b) => (savedAt(b) > savedAt(a) ? b : a));
+        navigate(`/claims/travel/${latest.id}/edit`, { replace: true, state: { resumedDraft: true, draftCount: drafts.length } });
+      } catch {
+        // Couldn't check: start a new one as usual.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isRelocation, effectiveEditId, freshStart, tripIdsFromUrl, invoiceIdsFromUrl, navigate, draftKey]);
 
   // Draft Auto-Save: Save to localStorage on change
   useEffect(() => {
@@ -554,6 +607,62 @@ export default function TravelClaimWizard({ relocation = false }) {
     }
   };
 
+  // "Save draft" on the first pages: keep what's filled in so far — under My claims, and New travel
+  // claim opens it again. The draft gets its own address so a reload keeps it.
+  const saveDraftNow = async () => {
+    const filled =
+      isRelocation ||
+      form.destination_city || form.departure_date || form.return_date || form.trip_purpose || form.project_code ||
+      selectedTripIds.length || selectedInvoiceIds.length;
+    if (!filled) {
+      showToast('Fill in something first, then save it as a draft.', 'error');
+      return;
+    }
+    setSavingDraft(true);
+    try {
+      const draft = await saveDraft();
+      if (!draft?.id) return;
+      showToast(
+        isRelocation
+          ? 'Draft saved. Open it from My claims to carry on.'
+          : 'Draft saved. Open Travel claim (or My claims) any time to carry on from here.',
+        'success',
+      );
+      if (!effectiveEditId) {
+        navigate(`/claims/${isRelocation ? 'relocation' : 'travel'}/${draft.id}/edit`, { replace: true });
+      }
+    } catch (error) {
+      showToast(errorDetail(error, 'Could not save the draft'), 'error');
+    } finally {
+      setSavingDraft(false);
+    }
+  };
+
+  // Leave the reopened draft as it is (it stays under My claims) and start a blank claim.
+  const startNewClaim = () => {
+    try {
+      localStorage.removeItem(draftKey);
+    } catch {
+      // nothing kept in this browser
+    }
+    setClaim(null);
+    setValidationErrors({});
+    setSelectedTripIds([]);
+    setSelectedInvoiceIds([]);
+    setCurrentStep(1);
+    setForm({
+      trip_purpose: '',
+      travel_type: 'NON_PROJECT',
+      project_code: '',
+      office_location: profileOffice.current,
+      from_city: profileOffice.current,
+      destination_city: '',
+      departure_date: '',
+      return_date: '',
+    });
+    navigate('/claims/travel/new?fresh=1');
+  };
+
   const previewTicket = async (trip) => {
     try {
       const response = await reimbursementApi.travelTicketFileBlob(trip.desk_ticket_id);
@@ -737,7 +846,23 @@ export default function TravelClaimWizard({ relocation = false }) {
       steps={stepLabels}
       current={currentStep}
       onStepClick={setCurrentStep}
-      notice={<SentBackNote claim={claim} />}
+      notice={
+        <>
+          {location.state?.resumedDraft && claim?.status === 'DRAFT' ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-sky-200 bg-sky-50 px-4 py-2.5 text-[12.5px] text-sky-900">
+              <span>
+                <b>Carrying on from your draft</b>
+                {claim.updated_at || claim.created_at ? `, saved ${formatDate(String(claim.updated_at || claim.created_at).slice(0, 10))}` : ''}.
+                {location.state.draftCount > 1 ? ` Your other ${location.state.draftCount - 1} ${location.state.draftCount - 1 === 1 ? 'draft is' : 'drafts are'} under My claims.` : ''}
+              </span>
+              <button type="button" onClick={startNewClaim} className="text-[12.5px] font-bold text-sky-800 underline hover:text-sky-950">
+                Start a new claim instead
+              </button>
+            </div>
+          ) : null}
+          <SentBackNote claim={claim} />
+        </>
+      }
       aside={summary}
     >
       {currentStep === 1 && isRelocation ? (
@@ -773,6 +898,9 @@ export default function TravelClaimWizard({ relocation = false }) {
           // A claim covers one trip (all its legs): picking another replaces it; null clears it.
           onSelectTripGroup={(tripIds) => setSelectedTripIds(tripIds ? [...tripIds] : [])}
           onPreviewTicket={previewTicket}
+          // A sent-back claim isn't a draft: it's corrected and sent again.
+          onSaveDraft={claim && claim.status !== 'DRAFT' ? undefined : saveDraftNow}
+          savingDraft={savingDraft}
         />
       ) : null}
 
@@ -791,6 +919,8 @@ export default function TravelClaimWizard({ relocation = false }) {
           busy={saving}
           onBack={() => setCurrentStep(1)}
           onNext={goStep3}
+          onSaveDraft={claim && claim.status !== 'DRAFT' ? undefined : saveDraftNow}
+          savingDraft={savingDraft}
           {...(isRelocation
             ? {
               title: 'Relocation Invoices',

@@ -19,6 +19,7 @@ import {
 } from './ApprovalDetail';
 import TravelPicksSummary from '../travel/TravelPicksSummary';
 import TravellerId from '../travel/TravellerId';
+import ClaimSummaryButton from '../claims/ClaimSummaryButton';
 import { describeExceptionType, formatDate, formatDatetime, formatExceptionType, formatRole } from '../../utils/formatters';
 
 const MODE_ICONS = { FLIGHT: Plane, TRAIN: TrainFront, BUS: Bus };
@@ -299,6 +300,10 @@ function ItemDecisionBox({ row, waiting, alreadyAccepted, busy, onSubmit, nextSt
  * the exception's approval route, and this approver's decision — the same layout as the
  * Pending Approvals panels. A claim's request lists each of its exceptions, decided one by one.
  */
+// The claim summary PDF beside the claim's reference, as a small link-style button.
+const SUMMARY_LINK =
+  'inline-flex items-center gap-1 rounded-md border border-brand/25 bg-white px-1.5 py-0.5 text-[11px] font-bold text-brand hover:bg-brand/5 disabled:opacity-60';
+
 export default function ExceptionApprovalPanel({
   row,
   canDecide,
@@ -416,9 +421,12 @@ export default function ExceptionApprovalPanel({
                 {
                   label: 'Claim',
                   value: (
-                    <Link to={`/claims/${row.claim_id}`} className="text-brand hover:underline">
-                      {row.claim_ref} ↗
-                    </Link>
+                    <span className="inline-flex flex-wrap items-center gap-2">
+                      <Link to={`/claims/${row.claim_id}`} className="text-brand hover:underline">
+                        {row.claim_ref} ↗
+                      </Link>
+                      <ClaimSummaryButton claimId={row.claim_id} reference={row.claim_ref} label="Summary PDF" className={SUMMARY_LINK} />
+                    </span>
                   ),
                 },
                 { label: 'Exceptions', value: items.length },
@@ -481,9 +489,12 @@ export default function ExceptionApprovalPanel({
               {
                 label: 'Claim',
                 value: row.claim_id ? (
-                  <Link to={`/claims/${row.claim_id}`} className="text-brand hover:underline">
-                    {row.claim_ref} ↗
-                  </Link>
+                  <span className="inline-flex flex-wrap items-center gap-2">
+                    <Link to={`/claims/${row.claim_id}`} className="text-brand hover:underline">
+                      {row.claim_ref} ↗
+                    </Link>
+                    <ClaimSummaryButton claimId={row.claim_id} reference={row.claim_ref} label="Summary PDF" className={SUMMARY_LINK} />
+                  </span>
                 ) : (
                   row.claim_ref
                 ),

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 
 import { BTN_PLAIN, PageHead, Pill, QueueRow, RowSub, RowTitle, SlaBlock } from '../../components/approvals/ApprovalQueueParts';
 import ClaimReviewModal from '../../components/claims/ClaimReviewModal';
+import ClaimSummaryButton from '../../components/claims/ClaimSummaryButton';
 import { Empty, Figure, Modal, PaidTotal, day, errorText, money, rupees } from '../../components/finance/FinanceParts';
 import { BTN_GHOST, BTN_MAIN, CARD, FIELD, LABEL } from '../../components/policy/PolicyAdminParts';
 import Pagination from '../../components/ui/Pagination';
@@ -240,6 +241,7 @@ export default function PaymentQueuePage() {
                     <button type="button" className={BTN_PLAIN} onClick={() => setReviewClaimId(row.claim_id)}>
                       Review
                     </button>
+                    <ClaimSummaryButton claimId={row.claim_id} reference={row.claim_reference} label="Summary" className={BTN_PLAIN} />
                     <button type="button" className={`${BTN_MAIN} h-[30px] rounded-lg px-[11px] text-xs`} onClick={() => setActive(row)}>
                       Pay
                     </button>

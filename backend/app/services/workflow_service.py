@@ -2206,6 +2206,22 @@ async def assert_user_can_view_claim_workflow(claim_id: int, user_id: int, db: A
             user, claim, stage_def, db, stage_row=pending, active_delegator_ids=active_delegator_ids
         ):
             return claim
+    # Whoever is deciding one of its policy exceptions now (the exception route, e.g. Manager →
+    # HRBP → CEO) sees the claim they're deciding on — its Review window and summary PDF.
+    open_exceptions = (
+        await db.execute(
+            select(ExceptionRequest).where(
+                ExceptionRequest.claim_id == claim_id,
+                ExceptionRequest.status == ExceptionRequestStatus.PENDING.value,
+            )
+        )
+    ).scalars().all()
+    for exc in open_exceptions:
+        approvals = (
+            await db.execute(select(ExceptionApproval).where(ExceptionApproval.exception_request_id == exc.id))
+        ).scalars().all()
+        if await _can_user_act_on_exception(user, exc, approvals, db):
+            return claim
     raise HTTPException(status_code=403, detail="Cannot view this claim")
 
 

@@ -115,6 +115,9 @@ export default function ClaimWizardStepEvidence({
   title = 'Which bills are you claiming?',
   description = "Tick the invoices for this claim, or upload new ones. Invoices already on another claim don't show here.",
   nextLabel = 'Next: Policy check',
+  // Save what's chosen so far as a draft (optional).
+  onSaveDraft,
+  savingDraft = false,
 }) {
   const [query, setQuery] = useState('');
   // The bills being reviewed, one after another: { queue: [invoice ids], at, kind }.
@@ -374,6 +377,8 @@ export default function ClaimWizardStepEvidence({
         busy={busy || Boolean(upload)}
         busyLabel={upload ? 'Wait, the bill is uploading…' : 'Saving…'}
         title={upload ? 'Wait for the bill to finish uploading' : undefined}
+        onSaveDraft={onSaveDraft}
+        savingDraft={savingDraft}
       />
 
       {run ? (

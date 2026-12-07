@@ -116,7 +116,7 @@ export const reimbursementApi = {
   claimRelocationEvidenceBlob: (claimId) =>
     api.get(`claims/${claimId}/relocation-evidence`, { responseType: 'blob' }),
   // One PDF on the letterhead: the claim summary (a row per invoice), then every bill as uploaded.
-  claimSummaryPdfBlob: (claimId) => api.get(`claims/${claimId}/summary-pdf`, { responseType: 'blob' }),
+  claimSummaryPdfBlob: (claimId, config = {}) => api.get(`claims/${claimId}/summary-pdf`, { responseType: 'blob', ...config }),
 
   // Relocation approvals (New Claim → Relocation Claim; approvers in Pending Approvals)
   relocationMine: () => api.get('relocation/mine'),

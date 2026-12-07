@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 
 import ClaimReviewModal from '../components/claims/ClaimReviewModal';
+import ClaimSummaryButton from '../components/claims/ClaimSummaryButton';
 import { relocationRef } from '../components/claims/ClaimRelocationSteps';
 import RelocationApprovalPanel from '../components/claims/RelocationApprovalPanel';
 import {
@@ -389,6 +390,7 @@ export default function PendingApprovals() {
             <button type="button" className={BTN_PLAIN} onClick={() => setReviewClaimId(r.claim_id)}>
               <Eye size={13} /> Review
             </button>
+            <ClaimSummaryButton claimId={r.claim_id} reference={r.claim_reference} label="Summary" className={BTN_PLAIN} />
             <button
               type="button"
               disabled={acting || !quickApproveEligible}

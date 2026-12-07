@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   Check,
   Clock,
-  Download,
   Eye,
   FileText,
   PencilLine,
@@ -18,6 +17,7 @@ import {
 import OverridePanel, { waitingFor } from '../../components/admin/OverridePanel';
 import { EYEBROW, RouteTimeline, slaRemaining } from '../../components/approvals/ApprovalDetail';
 import ClaimExceptionList from '../../components/claims/ClaimExceptionList';
+import ClaimSummaryButton from '../../components/claims/ClaimSummaryButton';
 import { RelocationClaimPanel } from '../../components/claims/ClaimRelocationSteps';
 import { claimRouteItems } from '../../components/claims/claimRoute';
 import ClaimStatusBadge from '../../components/ui/ClaimStatusBadge';
@@ -405,13 +405,13 @@ export default function ClaimDetail() {
             <div className="text-[10.5px] font-bold uppercase tracking-[0.06em] text-slate-500">Total claimed</div>
             <div className="font-mono text-[22px] font-semibold text-brand">{inr(totalClaimed)}</div>
           </div>
-          <button
-            type="button"
-            className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 print:hidden"
-            onClick={() => window.print()}
-          >
-            <Download size={13} /> Download PDF
-          </button>
+          {/* The claim summary on the letterhead (as Finance and approvers download it), not a print of this page. */}
+          <ClaimSummaryButton
+            claimId={claim.id}
+            reference={claim.claim_reference}
+            label="Download PDF"
+            className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60 print:hidden"
+          />
         </div>
       </section>
 

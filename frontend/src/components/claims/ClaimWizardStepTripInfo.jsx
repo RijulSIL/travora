@@ -178,6 +178,9 @@ export default function ClaimWizardStepTripInfo({
   selectedTripIds = [],
   onSelectTripGroup,
   onPreviewTicket,
+  // Save what's filled in so far as a draft (optional).
+  onSaveDraft,
+  savingDraft = false,
 }) {
   const getError = (name) => validationErrors?.[name];
   const err = (name) => (getError(name) ? <p className="mt-1 text-[11px] font-bold text-rose-600">{getError(name)}</p> : null);
@@ -395,7 +398,7 @@ export default function ClaimWizardStepTripInfo({
         </div>
       </Card>
 
-      <StepActions onNext={onNext} nextLabel="Next: Invoices" />
+      <StepActions onNext={onNext} nextLabel="Next: Invoices" onSaveDraft={onSaveDraft} savingDraft={savingDraft} />
     </>
   );
 }
