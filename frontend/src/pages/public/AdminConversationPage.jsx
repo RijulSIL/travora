@@ -17,6 +17,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 
 import { MessageComposer, MessageThread, PUBLIC_API, errorText, optionParts } from '../../components/agentChat/Conversation';
 import { ModeIcon, TravelerPick } from '../../components/travel/SegmentUploadForm';
+import { TripChanges, TripSwitchedNotice } from '../../components/travel/TripChanges';
 import useToast from '../../hooks/useToast';
 import { formatDatetime, formatWeekdayDate } from '../../utils/formatters';
 
@@ -326,6 +327,8 @@ export default function AdminConversationPage() {
 
   return (
     <Shell wide>
+      {data.switched_to_self ? <TripSwitchedNotice notice={data.notice} switchedAt={data.switched_at} className="mb-4" /> : null}
+      <TripChanges changes={data.changes} className="mb-6" />
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
         <aside aria-label="Trip details" className="space-y-3 lg:sticky lg:top-6">
           <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -506,7 +509,13 @@ export default function AdminConversationPage() {
                   ) : (
                     <p className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-500">
                       <Lock size={14} className="flex-none" />
-                      {data.open ? 'This agent no longer has this trip, so the conversation is closed.' : 'Every ticket is booked, so this conversation is closed.'}
+                      {data.switched_to_self
+                        ? 'This trip has been changed to self booking, so the conversation is closed.'
+                        : current.link_cancelled
+                          ? `The ${current.title.toLowerCase()}'s booking link was cancelled when this trip was changed to self booking. Once the Travel Desk sends it to them again, you can write here.`
+                          : data.open
+                          ? 'This agent no longer has this trip, so the conversation is closed.'
+                          : 'Every ticket is booked, so this conversation is closed.'}
                     </p>
                   )}
                 </div>

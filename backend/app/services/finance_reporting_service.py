@@ -1113,6 +1113,10 @@ async def list_exception_requests_log(
         ).scalars().all()
         for leg in leg_rows:
             legs_map.setdefault(leg.travel_request_id, []).append(leg)
+    # "Edited by IT Admin with permission" on a trip, as its approvers see it (admin_edit_service).
+    from app.services.admin_edit_service import TRAVEL, edits_for_many, public_note
+
+    edits_map = await edits_for_many(TRAVEL, travel_request_ids, db)
 
     # Someone without a company-wide view (HR, Finance, Payroll, CEO, admins have one) only sees
     # exceptions from people who report to them, ones they raised or acted on, and ones waiting on
@@ -1223,6 +1227,7 @@ async def list_exception_requests_log(
                         "id_type": travel_request.id_type,
                         "has_id_proof": travel_request.has_id_proof,
                         "requested_at": travel_request.requested_at,
+                        "admin_edits": [public_note(edit) for edit in edits_map.get(travel_request.id, [])],
                         "legs": [
                             {
                                 "from_city": leg.from_city,

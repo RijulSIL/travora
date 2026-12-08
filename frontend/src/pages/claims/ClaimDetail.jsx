@@ -14,6 +14,8 @@ import {
   X,
 } from 'lucide-react';
 
+import { EditedByAdminNote } from '../../components/admin/AdminEditParts';
+import ClaimEdit from '../../components/admin/ClaimEdit';
 import OverridePanel, { waitingFor } from '../../components/admin/OverridePanel';
 import { EYEBROW, RouteTimeline, slaRemaining } from '../../components/approvals/ApprovalDetail';
 import ClaimExceptionList from '../../components/claims/ClaimExceptionList';
@@ -417,11 +419,22 @@ export default function ClaimDetail() {
 
       <StatusBanner {...banner} />
 
+      <EditedByAdminNote edits={claim.admin_edits} />
+
       <AdminOverride
         key={`${id}-${reloadKey}`}
         claimId={id}
         onDone={() => {
           showToast('Override applied', 'success');
+          setReloadKey((k) => k + 1);
+        }}
+      />
+
+      <ClaimEdit
+        key={`edit-${id}-${reloadKey}`}
+        claim={claim}
+        onEdited={() => {
+          showToast(`${claim.claim_reference || 'The claim'} saved. ${claim.employee_name || 'The employee'} has been told in Travora; nobody was emailed.`, 'success');
           setReloadKey((k) => k + 1);
         }}
       />

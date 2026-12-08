@@ -235,10 +235,22 @@ async def _shares(req_id: int, db: AsyncSession) -> list[TravelTravellerShare]:
     )
 
 
+def booking_open(req: TravelRequest) -> bool:
+    """The trip is still being booked by the company: approved or partly booked, and not switched
+    to self booking by an IT admin (admin_edit_service) — then the conversation only says so."""
+    return req.status in _OPEN_STATUSES and (getattr(req, "booked_by", None) or "COMPANY") != "SELF"
+
+
+CANCELLED_LINK_DETAIL = (
+    "This agent's booking link was cancelled when the trip was changed to self booking. Send it to "
+    "them again from the Travel Desk first."
+)
+
+
 def share_open(req: TravelRequest, message: TravelAgentMessage, messages: list[TravelAgentMessage]) -> bool:
     """Whether the traveller can still answer a message sent to them: the trip is still being
     booked and, for ticket options, that leg isn't booked and no admin has chosen one of them yet."""
-    if req.status not in _OPEN_STATUSES:
+    if not booking_open(req):
         return False
     if message.kind != KIND_OPTIONS:
         return True
@@ -390,10 +402,13 @@ async def agreed_choices(req_id: int, mode: str, db: AsyncSession) -> dict[int, 
 
 
 async def agent_thread(token: str, db: AsyncSession) -> dict:
-    """The agent's side: their conversation with the admins about this trip."""
-    req, link = await trs.resolve_agent_link(token, db)
+    """The agent's side: their conversation with the admins about this trip — read only once an IT
+    admin switched the trip to self booking."""
+    req, link = await trs.resolve_agent_link(token, db, switched_ok=True)
     return {
-        "can_post": True,  # resolve_agent_link only lets an open trip through
+        # resolve_agent_link only lets an open trip through, or one whose booking is no longer
+        # valid (switched to self booking, or this link cancelled by such a switch).
+        "can_post": booking_open(req) and not trs.link_cancelled(req, link),
         "admins_reachable": bool(await _admin_users(db)),
         "messages": await _thread_out(req, await _messages(req.id, db, link.mode), db),
     }
@@ -407,7 +422,10 @@ async def admin_conversations(token: str, db: AsyncSession) -> dict:
     entitlement = await trs.travel_entitlement(req.employee_user_id, db)
     links = await _agent_links(req.id, db)
     messages = await _messages(req.id, db)
-    open_trip = req.status in _OPEN_STATUSES
+    open_trip = booking_open(req)
+    from app.services.admin_edit_service import admin_switch_notice, switched_to_self_at, trip_changes
+
+    switched = (req.booked_by or "COMPANY") == "SELF"
     modes = [m for m in (*trs.AGENT_MODES, trs.LEGACY_ALL_LEGS) if m in links or any(x.mode == m for x in messages)]
     conversations = []
     for mode in modes:
@@ -417,7 +435,9 @@ async def admin_conversations(token: str, db: AsyncSession) -> dict:
                 "mode": mode,
                 "title": AGENT_TITLES.get(mode, "Travel agent"),
                 "agent_email": link.agent_email if link else None,
-                "can_post": open_trip and link is not None,
+                "can_post": open_trip and link is not None and link.voided_at is None,
+                # Cancelled when the trip was switched to self booking, and not sent again since.
+                "link_cancelled": link is not None and link.voided_at is not None,
                 "legs": [s["seq"] for s in trs.agent_segments(req, mode)],
                 "messages": await _thread_out(
                     req, [m for m in messages if m.mode == mode], db, viewer_user_id=user.id
@@ -429,6 +449,12 @@ async def admin_conversations(token: str, db: AsyncSession) -> dict:
         "reference": f"TR-{req.id:04d}",
         "status": req.status,
         "open": open_trip,
+        # Switched to self booking by an IT admin: the page says so, and nothing more can be sent.
+        "switched_to_self": switched,
+        "switched_at": await switched_to_self_at(req.id, db) if switched else None,
+        "notice": admin_switch_notice(owner) if switched else None,
+        # What IT admins changed on the trip, newest first (nobody was emailed about them).
+        "changes": await trip_changes(req.id, db),
         "viewer_name": user.full_name or user.email,
         "employee_name": (owner.full_name or owner.email) if owner else "Traveller",
         "trip_type": req.trip_type,
@@ -674,11 +700,18 @@ async def agent_read_sheet(token: str, file: UploadFile, db: AsyncSession) -> di
 
 
 async def _open_conversation(req: TravelRequest, mode: str, db: AsyncSession) -> TravelAgentLink:
+    if (req.booked_by or "COMPANY") == "SELF":
+        from app.services.admin_edit_service import admin_switch_notice
+
+        owner = await db.get(User, req.employee_user_id)
+        raise HTTPException(status_code=409, detail=admin_switch_notice(owner))
     if req.status not in _OPEN_STATUSES:
         raise HTTPException(status_code=409, detail=CLOSED_DETAIL)
     link = (await _agent_links(req.id, db)).get(str(mode or "").upper())
     if link is None:
         raise HTTPException(status_code=404, detail="That agent hasn't been sent this trip")
+    if link.voided_at is not None:
+        raise HTTPException(status_code=409, detail=CANCELLED_LINK_DETAIL)
     return link
 
 

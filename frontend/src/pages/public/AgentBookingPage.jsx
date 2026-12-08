@@ -5,6 +5,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 
 import { MessageComposer, MessageThread, OptionsComposer, legHeading, optionParts } from '../../components/agentChat/Conversation';
 import SegmentUploadForm, { EMPTY_UPLOAD_FIELDS, ModeIcon, TravelerPick } from '../../components/travel/SegmentUploadForm';
+import { BookingInvalidNotice, TripChanges } from '../../components/travel/TripChanges';
 import useToast from '../../hooks/useToast';
 import { formatDate, formatDatetime, formatWeekdayDate } from '../../utils/formatters';
 
@@ -339,7 +340,7 @@ export default function AgentBookingPage() {
   }
 
   useEffect(() => {
-    if (trip && trip.segments.every((s) => s.ticketed)) {
+    if (trip && !trip.booking_invalid && !trip.switched_to_self && trip.segments?.every((s) => s.ticketed)) {
       setDoneBanner(true);
     }
   }, [trip]);
@@ -399,12 +400,23 @@ export default function AgentBookingPage() {
     );
   }
 
+  // Changed to self booking by an IT admin: the page only says the booking for this traveller is
+  // no longer valid; nothing can be uploaded or sent from it any more.
+  if (trip.booking_invalid || trip.switched_to_self) {
+    return (
+      <Shell>
+        <BookingInvalidNotice traveller={trip.employee_name} reference={trip.reference} notice={trip.notice} />
+      </Shell>
+    );
+  }
+
   const total = trip.segments.length;
   const booked = trip.segments.filter((s) => s.ticketed);
   const toBook = trip.segments.filter((s) => !s.ticketed);
 
   return (
     <Shell wide>
+      <TripChanges changes={trip.changes} className="mb-6" />
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
         {/* Left: everything about the trip, to book from. Stays in view while the forms scroll. */}
         <aside aria-label="Trip details" className="space-y-3 lg:sticky lg:top-6">

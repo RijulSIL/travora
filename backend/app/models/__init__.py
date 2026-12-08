@@ -1,3 +1,4 @@
+from app.models.admin_edit import RequestAdminEdit
 from app.models.auth import RefreshToken, Role, User
 from app.models.budget import BudgetConfig, DepartmentBudget, ManagerBudget
 from app.models.claim_workflow import (
@@ -66,6 +67,7 @@ from app.models.travel_request import (
 )
 
 __all__ = [
+    "RequestAdminEdit",
     "RelocationApprovalStage",
     "RelocationRequest",
     "AdvanceRequest",

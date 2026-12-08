@@ -15,6 +15,7 @@ import {
 import ClaimStatusBadge from '../ui/ClaimStatusBadge';
 import ReimbursementCategoryBadge from '../ui/ReimbursementCategoryBadge';
 import ClaimSummaryDetails from './ClaimSummaryDetails';
+import { EditedByAdminNote } from '../admin/AdminEditParts';
 import ClaimTimeline from './ClaimTimeline';
 import { claimRouteItems } from './claimRoute';
 import InvoicePreviewDrawer from '../ui/InvoicePreviewDrawer';
@@ -332,6 +333,8 @@ export default function ClaimReviewModal({ claimId, onClose }) {
                   </button>
                 ))}
               </div>
+
+              <EditedByAdminNote edits={claim.admin_edits} />
 
               {activeTab === 'summary' ? (
                 <ClaimSummaryDetails

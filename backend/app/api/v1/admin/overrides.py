@@ -12,6 +12,7 @@ from app.core.rbac import (
     require_permission,
 )
 from app.services import override_service as svc
+from app.services.admin_edit_service import EDIT_PERMISSION
 from app.services.travel_request_deletion_service import DELETE_PERMISSION as DELETE_TRAVEL_PERMISSION
 
 # Admin override of stuck approvals (Admin -> Stuck items, and the Override panel on a claim) —
@@ -48,7 +49,9 @@ async def waiting_item(kind: str, item_id: int, db: AsyncSession = Depends(get_d
 
 @router.get(
     "/{kind}/{item_id}/details",
-    dependencies=[Depends(require_any_permission(svc.OVERRIDE_PERMISSION, DELETE_TRAVEL_PERMISSION))],
+    dependencies=[
+        Depends(require_any_permission(svc.OVERRIDE_PERMISSION, DELETE_TRAVEL_PERMISSION, EDIT_PERMISSION))
+    ],
 )
 async def item_details(
     kind: str, item_id: int, claims: dict = Depends(get_current_claims), db: AsyncSession = Depends(get_db)

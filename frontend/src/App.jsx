@@ -235,7 +235,7 @@ export default function App() {
  
             {/* Every claim (and, for whoever can override approvals, every travel and relocation
                 request); All Claims lived at /claims/all. */}
-            <Route element={<RoleGuard anyOf={['view_reports', 'process_payments', 'delete_claims', 'override_approvals', 'delete_travel_requests']} />}>
+            <Route element={<RoleGuard anyOf={['view_reports', 'process_payments', 'delete_claims', 'override_approvals', 'delete_travel_requests', 'edit_requests']} />}>
               <Route path="requests" element={<AllRequestsPage />} />
             </Route>
             <Route path="claims/all" element={<Navigate to="/requests" replace />} />

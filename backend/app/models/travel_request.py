@@ -134,9 +134,9 @@ class TravelRequest(Base):
     # ClaimDraft.current_approval_stage. None once the request leaves PENDING (approved/
     # rejected/cancelled) or while it's gated behind an exception (same as claims).
     current_approval_stage: Mapped[int | None] = mapped_column(Integer)
-    # "CEO_REQUESTS" on the CEO's own requests (the Approval Matrix's CEO's requests route),
-    # "SELF_BOOKED_TRAVEL" on trips the employee booked themselves; NULL = the travel request
-    # route. Set when the route is set up.
+    # "CEO_REQUESTS" on the CEO's own requests (the Approval Matrix's CEO's requests route); NULL =
+    # the travel request route, whoever books the trip. "SELF_BOOKED_TRAVEL" only on self-booked
+    # trips whose route was set up before 08/12/2026 (they finish on it). Set when the route is set up.
     approval_route: Mapped[str | None] = mapped_column(String(32))
     # COMPANY: the travel agent books it once approved. SELF: the employee booked their own tickets
     # and attached one per leg with the request — booked as soon as it's approved, no agent.
@@ -177,22 +177,43 @@ class TravelRequest(Base):
         viewonly=True,
     )
 
+    # IT admins' edits of this request (admin_edit_service) — everyone who sees it is told it was
+    # edited with permission, and which fields.
+    admin_edits = relationship(
+        "RequestAdminEdit",
+        primaryjoin="and_(foreign(RequestAdminEdit.entity_id) == TravelRequest.id, "
+        "RequestAdminEdit.entity_type == 'TRAVEL_REQUEST')",
+        order_by="RequestAdminEdit.id",
+        lazy="selectin",
+        viewonly=True,
+    )
+
     @property
     def has_id_proof(self) -> bool:
         return bool(self.id_proof_ref)
 
     @property
+    def live_agent_links(self) -> list:
+        """The agents' booking links still in force: none while the trip is self booked, and never
+        one cancelled when it was switched to self booking (voided_at) — that stays cancelled even
+        if the trip goes back to company booking, until the Travel Desk sends the agent a new one."""
+        if (self.booked_by or "COMPANY") == "SELF":
+            return []
+        return [link for link in self.agent_links or [] if link.voided_at is None]
+
+    @property
     def sent_to_agent(self) -> bool:
-        """Whether any agent has been sent a booking link for this request — the Travel Desk's
+        """Whether any agent has a booking link in force for this request — the Travel Desk's
         "With agent" pill shows while this is true AND the request is still APPROVED/
-        PARTIALLY_BOOKED."""
-        return bool(self.agent_links)
+        PARTIALLY_BOOKED. Not once it's been switched to self booking: the agents' links only say
+        the booking is no longer valid."""
+        return bool(self.live_agent_links)
 
     @property
     def agent_modes(self) -> list[str]:
-        """Which agents have a link for this request: FLIGHT, TRAIN, or ALL (one sent before
-        agents were split, covering every leg)."""
-        return [link.mode for link in self.agent_links or []]
+        """Which agents have a link in force for this request: FLIGHT, TRAIN, or ALL (one sent
+        before agents were split, covering every leg)."""
+        return [link.mode for link in self.live_agent_links]
 
 
 class TravelAgentLink(Base):
@@ -211,6 +232,9 @@ class TravelAgentLink(Base):
     agent_email: Mapped[str | None] = mapped_column(String(255))
     sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
     sent_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    # Set when an IT admin switched the trip to self booking: the link then only says the booking is
+    # no longer valid. A fresh send (issue_agent_booking_links) clears it.
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class TravelAdminLink(Base):

@@ -74,8 +74,8 @@ async def employee_claims(
 
         matrix = await get_effective_permission_matrix(db)
         allowed = matrix.get(role, set())
-        # Whoever can delete or override claims has to be able to find them (All Requests).
-        if not (allowed & {"view_reports", "process_payments", "delete_claims", "override_approvals"}):
+        # Whoever can delete, override or edit claims has to be able to find them (All Requests).
+        if not (allowed & {"view_reports", "process_payments", "delete_claims", "override_approvals", "edit_requests"}):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
         rows = await list_claims_all(db, viewer_user_id=current_user_id)
         employee_ids = {claim.employee_id for claim in rows if claim.employee_id}

@@ -175,6 +175,20 @@ class TravelExceptionSummaryOut(BaseModel):
     approvals: list[TravelExceptionApprovalOut] = Field(default_factory=list)
 
 
+class AdminEditNoteOut(BaseModel):
+    """An IT admin's edit of a request, as everyone who sees the request is told of it: when, that
+    it was IT Admin with permission, and which fields — never the reason or the proof (those are on
+    Audit Logs)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    edited_at: datetime
+    edited_by: str = "IT Admin"
+    changed_fields: list[str] = Field(default_factory=list)
+    switched_to_self: bool = False
+    switched_to_company: bool = False
+
+
 class TravelRequestOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -218,6 +232,8 @@ class TravelRequestOut(BaseModel):
     # Which agents have a link: FLIGHT, TRAIN, or ALL (one sent before agents were split) — the
     # desk's "Send to / Resend to flight agent" etc.
     agent_modes: list[str] = Field(default_factory=list)
+    # "Edited by IT Admin with permission" (admin_edit_service), oldest first.
+    admin_edits: list[AdminEditNoteOut] = Field(default_factory=list)
 
 
 class TravelRequestListItemOut(BaseModel):
@@ -383,3 +399,13 @@ class PublicAgentBookingOut(BaseModel):
     impact_level: str
     entitlement_text: str
     segments: list[PublicAgentBookingSegmentOut] = Field(default_factory=list)
+    # An IT admin switched the trip to self booking (admin_edit_service), or this link was
+    # cancelled by such a switch: the booking for this traveller is no longer valid. The page shows
+    # only `notice` (who and the trip's reference) — no legs, nothing to book.
+    switched_to_self: bool = False
+    booking_invalid: bool = False
+    switched_at: datetime | None = None
+    notice: str | None = None
+    # What IT admins changed on the trip (only this agent's legs, nothing internal), newest first:
+    # [{changed_at, switched_to_self, changes: [{label, before, after}]}].
+    changes: list[dict] = Field(default_factory=list)

@@ -29,6 +29,7 @@ from app.api.v1.admin import (
     expense_categories,
     overrides,
     policy,
+    request_edits,
     requests,
     travel_options,
     travel_request_delete,
@@ -66,3 +67,4 @@ api_router.include_router(overrides.router)
 api_router.include_router(claim_delete.router)
 api_router.include_router(travel_request_delete.router)
 api_router.include_router(requests.router)
+api_router.include_router(request_edits.router)

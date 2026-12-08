@@ -62,6 +62,7 @@ ALL_KNOWN_PERMISSIONS = {
     "override_approvals",
     "delete_claims",
     "delete_travel_requests",
+    "edit_requests",
 }
 
 # IT_ADMIN must always retain enough to administer users and recover this very config — the

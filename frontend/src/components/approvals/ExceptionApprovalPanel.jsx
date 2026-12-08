@@ -19,6 +19,7 @@ import {
 } from './ApprovalDetail';
 import TravelPicksSummary from '../travel/TravelPicksSummary';
 import TravellerId from '../travel/TravellerId';
+import { EditedByAdminNote } from '../admin/AdminEditParts';
 import ClaimSummaryButton from '../claims/ClaimSummaryButton';
 import { describeExceptionType, formatDate, formatDatetime, formatExceptionType, formatRole } from '../../utils/formatters';
 
@@ -505,6 +506,7 @@ export default function ExceptionApprovalPanel({
           />
         )}
 
+        {tr ? <EditedByAdminNote edits={tr.admin_edits} /> : null}
         {tr ? <TravellerId request={tr} /> : null}
         {tr ? <TravelPicksSummary request={tr} name={name} /> : null}
         {row.itemized ? null : <Quote title={`Reason from ${name}`} text={row.description} empty="No reason given" />}

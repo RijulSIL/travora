@@ -1,6 +1,7 @@
 import { AlertTriangle, Bus, Check, ChevronDown, FileText, Paperclip, Plane, TrainFront, X } from 'lucide-react';
 
 import { formatDate, formatDatetime } from '../../utils/formatters';
+import { EditedByAdminNote } from '../admin/AdminEditParts';
 import { RouteTimeline } from '../approvals/ApprovalDetail';
 import { DateBox, dayOf, shortDate, today, weekdayDate } from '../home/HomeParts';
 import { travelRouteItems } from './TravelApprovalPanel';
@@ -231,6 +232,7 @@ export function TravelRequestDetail({ request, view, chain, onViewTicket, onView
           {banner.text}
         </div>
       </div>
+      <EditedByAdminNote edits={request.admin_edits} className="mb-3" />
       <div className="grid gap-4 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
         <div className="min-w-0">
           <p className={EYEBROW}>Trip{segs.length > 1 ? ` · ${segs.length} legs` : ''}</p>

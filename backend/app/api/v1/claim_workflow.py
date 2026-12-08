@@ -97,6 +97,8 @@ async def claim_detail_payload(claim, db: AsyncSession) -> dict:
     # the accepted undertaking — so approvers and Finance review it all in one place.
     relocation = await relocation_summary_for_claim(_claim, db)
     owner = await db.get(User, _claim.employee_user_id)
+    from app.services.admin_edit_service import CLAIM, edits_for, public_note
+
     return jsonable_encoder(
         {
             **bundle,
@@ -104,6 +106,8 @@ async def claim_detail_payload(claim, db: AsyncSession) -> dict:
             "linked_trips": linked_trips,
             "relocation": relocation,
             "employee_name": (owner.full_name or owner.email) if owner else None,
+            # "Edited by IT Admin with permission" — when and which fields, never why or the proof.
+            "admin_edits": [public_note(edit) for edit in await edits_for(CLAIM, _claim.id, db)],
         }
     )
 

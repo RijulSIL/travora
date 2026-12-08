@@ -21,10 +21,16 @@ import { BUS_TYPES, leaveWindowsText, MAX_FLIGHTS, pickedOptions, RANK, TIME_WIN
  * Train and bus legs aren't searched (TimesCard): they choose when they want to leave (and, for a
  * bus, what kind of bus), and whoever books finds one. Trains stopped being searched on 2026-11-23.
  *
- * `segments`: [{ key, mode, from, to, date }];
+ * `segments`: [{ key, mode, from, to, date, index?, count? }] (index / count: the leg's place in the
+ *   whole trip, when only some of its legs are shown);
  * `picks`: { [key]: { time_windows, choice, options, option, note, searched_at, bus_types } } —
  * `options`: the picked flights, best first; `option`: the 1st (what a single-choice reader shows).
+ * `search`: how a leg is searched — the traveller's own search by default; an IT admin editing
+ * someone's request searches in that traveller's classes (keys must then differ from the form's,
+ * as results are kept per key).
  */
+
+const defaultSearch = (payload) => reimbursementApi.travelSearchOptions(payload);
 
 const MODE_PLURAL = { FLIGHT: 'flights', TRAIN: 'trains', BUS: 'buses' };
 // `${seg.key}|${window}` -> { status, options, classes, searched_at, message } (shared across renders)
@@ -51,7 +57,7 @@ const minutes = (clock) => {
 /** One search per chosen window; returns [{ code, status, options, ... }] in the day's order.
  * While `paused` (a city is still being typed) nothing new is searched: a half-typed name would be
  * looked up as a place of its own. */
-function useSearches(seg, windows, paused) {
+function useSearches(seg, windows, paused, search) {
   const [, bump] = useState(0);
   const ready = segmentComplete(seg);
   const wanted = windows.join(',');
@@ -64,8 +70,7 @@ function useSearches(seg, windows, paused) {
         const key = `${seg.key}|${w}`;
         if (results.has(key)) return;
         results.set(key, { status: 'loading' });
-        reimbursementApi
-          .travelSearchOptions({ mode: seg.mode, from_city: seg.from.trim(), to_city: seg.to.trim(), travel_date: seg.date, time_windows: [w] })
+        search({ mode: seg.mode, from_city: seg.from.trim(), to_city: seg.to.trim(), travel_date: seg.date, time_windows: [w] })
           .then(({ data }) => results.set(key, { status: 'done', ...data }))
           .catch((err) => {
             const d = err.response?.data?.detail;
@@ -81,7 +86,7 @@ function useSearches(seg, windows, paused) {
       bump((n) => n + 1);
     }, 700);
     return () => clearTimeout(timer);
-  }, [ready, paused, wanted, seg.key, seg.mode, seg.from, seg.to, seg.date]);
+  }, [ready, paused, wanted, seg.key, seg.mode, seg.from, seg.to, seg.date, search]);
   return ready
     ? windows.map((code) => ({ code, ...(results.get(`${seg.key}|${code}`) || { status: paused ? 'waiting' : 'loading' }) }))
     : [];
@@ -229,9 +234,9 @@ function TimesCard({ seg, index, count, pick, onPick, showErrors }) {
   );
 }
 
-function LegCard({ seg, index, count, pick, onPick, showErrors, paused }) {
+function LegCard({ seg, index, count, pick, onPick, showErrors, paused, search }) {
   const windows = pick?.time_windows || [];
-  const searches = useSearches(seg, windows, paused);
+  const searches = useSearches(seg, windows, paused, search);
   const done = pickDone(pick);
   const loading = searches.filter((s) => s.status === 'loading');
   const waiting = searches.filter((s) => s.status === 'waiting');
@@ -468,7 +473,7 @@ function LegCard({ seg, index, count, pick, onPick, showErrors, paused }) {
   );
 }
 
-export default function LegPicker({ segments, picks, onChange, showErrors, paused = false }) {
+export default function LegPicker({ segments, picks, onChange, showErrors, paused = false, search = defaultSearch }) {
   const modes = new Set(segments.map((s) => s.mode));
   const allBus = modes.size === 1 && modes.has('BUS');
   const allTrain = modes.size === 1 && modes.has('TRAIN');
@@ -487,12 +492,13 @@ export default function LegPicker({ segments, picks, onChange, showErrors, pause
           <Card
             key={seg.key}
             seg={seg}
-            index={i}
-            count={segments.length}
+            index={seg.index ?? i}
+            count={seg.count ?? segments.length}
             pick={picks[seg.key]}
             onPick={(pick) => onChange({ ...picks, [seg.key]: pick })}
             showErrors={showErrors}
             paused={paused}
+            search={search}
           />
         );
       })}

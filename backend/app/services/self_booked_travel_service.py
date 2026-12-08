@@ -1,7 +1,8 @@
 """Travel requests the employee books themselves (booked_by = SELF).
 
-They book first and raise the request without tickets. It follows the Approval Matrix's
-"Self-booked travel" route (HRBP, then CEO by default). Once it's fully approved the employee is
+They book first and raise the request without tickets. It's approved on the same Travel requests
+route as a trip the company books (Manager → HRBP → CEO by default, since 08/12/2026; before, it
+had a route of its own, which trips already on it still finish). Once it's fully approved the employee is
 told to upload their tickets: one for every leg of the journey (there and back on a round trip,
 or each multi-city leg). Each ticket is read with Gemini as it's attached, so its booking
 reference, airline/railway/operator and fare fill in; the employee checks every field and then

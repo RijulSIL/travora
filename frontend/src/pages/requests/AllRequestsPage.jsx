@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import OverridePanel, { RequestDetails, waitingFor } from '../../components/admin/OverridePanel';
 import TravelRequestDelete from '../../components/admin/TravelRequestDelete';
+import TravelRequestEdit from '../../components/admin/TravelRequestEdit';
 import { PageHead, Pill, Tabs } from '../../components/approvals/ApprovalQueueParts';
 import { Empty, day, errorText, money, rupees } from '../../components/finance/FinanceParts';
 import { CARD } from '../../components/policy/PolicyAdminParts';
@@ -29,8 +30,9 @@ import { formatDate, formatRole } from '../../utils/formatters';
  *
  * Who sees what follows their permissions: claims for anyone allowed here; travel and relocation
  * requests, and what's waiting, for whoever can override approvals (IT Admin by default); travel
- * requests for whoever can delete them (an opened trip has "Delete travel request"). Finance and
- * Payroll keep their view-only claims list ("All Claims").
+ * requests for whoever can delete them (an opened trip has "Delete travel request") or edit them
+ * (edit_requests: an opened trip has "Edit travel request" until it's booked; a claim is edited on
+ * its own page until it's paid). Finance and Payroll keep their view-only claims list ("All Claims").
  */
 
 const RELOCATION_STATUS = {
@@ -126,10 +128,11 @@ export default function AllRequestsPage() {
   const canOverride = hasPermission(permissions, 'override_approvals');
   const canDelete = hasPermission(permissions, 'delete_claims');
   const canDeleteTrips = hasPermission(permissions, 'delete_travel_requests');
-  // Travel requests: whoever can override approvals, or delete them (only trips, then).
-  const seesTrips = canOverride || canDeleteTrips;
+  const canEdit = hasPermission(permissions, 'edit_requests');
+  // Travel requests: whoever can override approvals, or delete or edit them (only trips, then).
+  const seesTrips = canOverride || canDeleteTrips || canEdit;
   // Claims: the same permissions the server's all-claims list takes.
-  const seesClaims = ['view_reports', 'process_payments', 'delete_claims', 'override_approvals'].some((p) => hasPermission(permissions, p));
+  const seesClaims = ['view_reports', 'process_payments', 'delete_claims', 'override_approvals', 'edit_requests'].some((p) => hasPermission(permissions, p));
   const { showToast } = useToast();
   useSetPageTitle(seesTrips ? 'All Requests' : 'All Claims');
 
@@ -149,6 +152,8 @@ export default function AllRequestsPage() {
   // Where an opened trip / move was waiting when it was opened: its override stays in view (with
   // its outcome) after acting, until the row is closed.
   const [openItem, setOpenItem] = useState(null);
+  // Bumped after an edit, so the opened trip's details are fetched again.
+  const [editCount, setEditCount] = useState(0);
 
   const loadRequests = useCallback(async () => {
     if (!seesTrips) return;
@@ -247,11 +252,12 @@ export default function AllRequestsPage() {
   if (canOverride) {
     sub =
       'Every claim, travel request and relocation request, past and in progress. Anything waiting on an approver can be moved along: open a claim to override or delete it, or open a trip or relocation to override it here.';
-  } else if (canDeleteTrips) {
-    sub = 'Every claim and travel request across the company, past and in progress. Open a claim to see it in full, or a trip to delete it.';
+  } else if (canDeleteTrips || canEdit) {
+    sub = `Every claim and travel request across the company, past and in progress. Open a claim to see it in full${canEdit ? ' or edit it' : ''}, or a trip to ${[canEdit && 'edit', canDeleteTrips && 'delete'].filter(Boolean).join(' or ')} it.`;
   } else if (canDelete) {
     sub = 'Every claim across the company, past and in approval. Open one to see it in full, or to delete it.';
   }
+  if (canOverride && canEdit) sub += ' A trip opened here can be edited until it is booked, and a claim on its page until it is paid.';
   if (canOverride && canDeleteTrips) sub += ' A trip opened here can also be deleted for good.';
 
   const toggle = (r) => {
@@ -285,7 +291,12 @@ export default function AllRequestsPage() {
     loadRequests().catch(() => {});
   };
 
-  const typeOptions = Object.entries(TYPES).filter(([key]) => canOverride || key.startsWith('claim:') || (canDeleteTrips && key === 'travel'));
+  const onTripEdited = () => {
+    setEditCount((n) => n + 1);
+    loadRequests().catch(() => {});
+  };
+
+  const typeOptions = Object.entries(TYPES).filter(([key]) => canOverride || key.startsWith('claim:') || ((canDeleteTrips || canEdit) && key === 'travel'));
 
   return (
     <section className="flex flex-col gap-3.5">
@@ -394,10 +405,11 @@ export default function AllRequestsPage() {
                 {open ? (
                   <div className="border-t border-slate-100 bg-slate-50/60 p-3">
                     {openItem ? (
-                      <OverridePanel key={r.key} item={openItem} onDone={(now) => onOverridden(r, now)} />
+                      <OverridePanel key={`${r.key}-${editCount}`} item={openItem} onDone={(now) => onOverridden(r, now)} />
                     ) : (
-                      <RequestDetails kind={r.kind} id={r.id} summary={r.summary} />
+                      <RequestDetails key={`${r.key}-${editCount}`} kind={r.kind} id={r.id} summary={r.summary} />
                     )}
+                    <TravelRequestEdit key={`edit-${r.key}`} row={r} onEdited={onTripEdited} />
                     <TravelRequestDelete key={`delete-${r.key}`} row={r} onDeleted={onTripDeleted} />
                   </div>
                 ) : null}

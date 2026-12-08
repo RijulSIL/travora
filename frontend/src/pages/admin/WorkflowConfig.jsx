@@ -45,9 +45,14 @@ import { canEditWorkflowConfig } from '../../services/permissions';
 import { useAuthStore } from '../../store/authStore';
 import { formatRole } from '../../utils/formatters';
 
-const STAGE_FLOWS = ['CLAIMS', 'TRAVEL_REQUEST', 'SELF_BOOKED_TRAVEL', 'RELOCATION_REQUEST', 'CEO_REQUESTS'];
+// Travel requests is every trip's route, whoever books it (company and self booking were merged on
+// 08/12/2026: only what happens after the last approval differs).
+const STAGE_FLOWS = ['CLAIMS', 'TRAVEL_REQUEST', 'RELOCATION_REQUEST', 'CEO_REQUESTS'];
 // Flows with their own step list kept in category_overrides (not split by claim category).
-const OWN_ROUTE_FLOWS = ['TRAVEL_REQUEST', 'SELF_BOOKED_TRAVEL', 'RELOCATION_REQUEST', 'CEO_REQUESTS'];
+const OWN_ROUTE_FLOWS = ['TRAVEL_REQUEST', 'RELOCATION_REQUEST', 'CEO_REQUESTS'];
+// The old "Self-booked travel" route: no longer shown, but kept as saved (if it ever was) for the
+// trips that started on it and still finish on it (workflow_service.SELF_BOOKED_ROUTE_KEY).
+const KEPT_ROUTES = ['SELF_BOOKED_TRAVEL'];
 const FILTER = FIELD.replace('w-full', '');
 const j = (x) => JSON.stringify(x ?? null);
 
@@ -67,7 +72,7 @@ function normalize(cfg) {
       sla_hours: sanitizeSlaHours(s.sla_hours),
     }));
   const overrides = {};
-  for (const key of ['TRAVEL', 'GENERAL', 'RELOCATION', ...OWN_ROUTE_FLOWS]) {
+  for (const key of ['TRAVEL', 'GENERAL', 'RELOCATION', ...OWN_ROUTE_FLOWS, ...KEPT_ROUTES]) {
     const list = cfg.category_overrides?.[key]?.stages;
     if (list?.length) overrides[key] = { stages: stageList(list) };
   }
@@ -422,7 +427,6 @@ export default function WorkflowConfig() {
       items: [
         ['CLAIMS', summary(cfg.stages), ['TRAVEL', 'GENERAL', 'RELOCATION'].some((c) => cfg.category_overrides[c]) ? <Pill tone="brand">Custom by category</Pill> : null],
         ['TRAVEL_REQUEST', summary(stagesOf('TRAVEL_REQUEST')), cfg.category_overrides.TRAVEL_REQUEST ? null : <Pill>Default</Pill>],
-        ['SELF_BOOKED_TRAVEL', summary(stagesOf('SELF_BOOKED_TRAVEL')), cfg.category_overrides.SELF_BOOKED_TRAVEL ? null : <Pill>Default</Pill>],
         ['RELOCATION_REQUEST', summary(stagesOf('RELOCATION_REQUEST')), cfg.category_overrides.RELOCATION_REQUEST ? null : <Pill>Default</Pill>],
         ['CEO_REQUESTS', summary(stagesOf('CEO_REQUESTS')), cfg.category_overrides.CEO_REQUESTS ? null : <Pill>Default</Pill>],
         ['POLICY_APPROVAL', summary(chainOf('POLICY_APPROVAL')), null],
@@ -459,18 +463,16 @@ export default function WorkflowConfig() {
     sel === 'CLAIMS'
       ? 'Every claim goes through these steps in order. There must be a Finance step.'
       : sel === 'TRAVEL_REQUEST'
-        ? `A trip the company books goes through these steps. Once the last one approves, it goes to the travel agent for booking. ${ADMIN_EMAIL_NOTE}`
-        : sel === 'SELF_BOOKED_TRAVEL'
-          ? 'A trip the employee has booked themselves goes through these steps, with their tickets attached for every leg. Once the last one approves, it’s booked with those tickets; nothing goes to the travel agent. Admins don’t approve trips, so there’s no Admin step.'
+        ? `Every trip goes through these steps, whoever books it. Once the last one approves, a trip the company books goes to the travel agent for booking, and one the employee books themselves goes back to them to upload their tickets. ${ADMIN_EMAIL_NOTE}`
         : sel === 'RELOCATION_REQUEST'
           ? 'Someone without relocation approval asks for it here; once the last step approves, they can raise relocation claims (which then follow Claims → Relocation). Someone who already has approval uploads it and needs no approval here.'
           : sel === 'CEO_REQUESTS'
-            ? "The CEO's own claims and travel requests go through these steps instead of the usual routes. The CEO has no policy limits, so nothing of theirs is flagged as an exception. After the last step, a claim goes to Finance for payment and a trip to the travel agent. An Admin step here applies to the CEO’s claims only: admins are emailed about trips instead."
+            ? "The CEO's own claims and travel requests go through these steps instead of the usual routes. The CEO has no policy limits, so nothing of theirs is flagged as an exception. After the last step, a claim goes to Finance for payment and a trip to the travel agent (or back to the CEO to upload their tickets, if they book it themselves). An Admin step here applies to the CEO’s claims only: admins are emailed about trips instead."
             : isPolicy
             ? 'A new policy version needs these approvals before it can take effect.'
             : sel === CLAIM_EXCEPTION_FLOW
               ? 'A claim with any switched-on exception below goes to these approvers instead of the Claims route: one request listing every exception, and each approver accepts, rejects or sends back each one. After the last step it goes to Finance.'
-              : `A travel request with any switched-on exception below goes to these approvers instead of the Travel requests route, with one approve or reject for the whole request. After the last step it goes to the travel agent for booking. ${ADMIN_EMAIL_NOTE}`;
+              : `A travel request with any switched-on exception below goes to these approvers instead of the Travel requests route, with one approve or reject for the whole request. After the last step it goes to the travel agent for booking, or back to the employee to upload their tickets if they book it themselves. ${ADMIN_EMAIL_NOTE}`;
   const roleOptions = (current) =>
     STEP_ROLES.filter((r) => {
       if (r === current) return true;

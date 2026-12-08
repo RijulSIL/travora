@@ -277,6 +277,8 @@ class ExceptionTravelRequestOut(BaseModel):
     has_id_proof: bool = False
     requested_at: datetime
     legs: list[ExceptionTravelRequestLegOut] = Field(default_factory=list)
+    # IT admin edits, as everyone but the IT admins sees them (admin_edit_service.public_note).
+    admin_edits: list[dict] = Field(default_factory=list)
 
 
 class ExceptionRequestLogOut(BaseModel):

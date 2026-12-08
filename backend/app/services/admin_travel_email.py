@@ -1,9 +1,10 @@
 """What admins get about trips the company books, now that they don't approve travel requests
 (workflow_service.NO_ADMIN_TRAVEL_ROUTES): an email when an approved trip goes to the travel agent,
 and a final one once every leg is booked, with the tickets and any other booking documents
-attached and the notes that came with them.
+attached and the notes that came with them. And one whenever an IT admin switches a trip between
+company and self booking (admin_edit_service).
 
-Every active user with the Admin role gets both. Neither ever gets in the way of the booking: a
+Every active user with the Admin role gets each. Neither ever gets in the way of the booking: a
 failure is logged, not raised. Email-client safe, in the same style as the agent's email
 (agent_booking_email): tables and inline styles only."""
 
@@ -35,6 +36,7 @@ from app.services.agent_booking_email import (
     _day,
     _fact,
     _leg_rows,
+    pick_lines,
 )
 
 logger = logging.getLogger(__name__)
@@ -479,6 +481,183 @@ async def email_admins_sent_to_agent(
         return sent
     except Exception as e:  # noqa: BLE001 — never undo or block sending the trip for booking
         logger.exception("Failed to email admins that TR-%s was sent for booking: %s", req.id, e)
+        return 0
+
+
+SWITCH_STATUS_TEXT = {
+    "PENDING": "Waiting for approval",
+    "PENDING_EXCEPTION": "Waiting for exception approval",
+    "APPROVED": "Approved",
+    "PARTIALLY_BOOKED": "Partly booked",
+}
+
+
+def _changes_rows(changes: list[dict]) -> str:
+    rows = []
+    for i, c in enumerate(changes):
+        top = "" if i == 0 else f"border-top:1px solid {LINE};"
+        rows.append(
+            f"""<tr><td style="padding:10px 16px;{top}font-size:13px;line-height:19px;color:{INK};">
+              <b>{escape(str(c.get('label') or ''))}:</b>
+              <span style="color:{MUTED};text-decoration:line-through;">{escape(str(c.get('before') or '—'))}</span>
+              &rarr; <b>{escape(str(c.get('after') or '—'))}</b>
+            </td></tr>"""
+        )
+    return "".join(rows)
+
+
+def build_booking_switch_email(
+    *,
+    reference: str,
+    traveller: str,
+    route: str,
+    trip_type: str | None,
+    status: str,
+    to_self: bool,
+    legs: list[dict],
+    other_changes: list[dict],
+    agents_had_it: list[str],
+    agents_book_it: bool,
+    changed_at: datetime,
+) -> tuple[str, str, str]:
+    """(subject, plain text, html): an IT admin switched a trip between company and self booking.
+    `legs` as for the agent's email; `other_changes`: what else that edit changed, [{label, before,
+    after}]; `agents_had_it`: the agents (FLIGHT / TRAIN) whose booking link it cancelled (to self
+    booking); `agents_book_it`: some leg is the travel agent's to book (to company booking)."""
+    approved = status in ("APPROVED", "PARTIALLY_BOOKED")
+    when = format_datetime(changed_at)
+    if to_self:
+        subject = f"Changed to self booking: {traveller}, {route} — {reference}"
+        heading = f"{traveller} is booking their own tickets now"
+        badge = f"Self booking · {reference}"
+        lead = f"{reference} has been changed from company booking to self booking by IT Admin, with permission."
+        what = (
+            f"It stays approved, and {traveller} books and uploads their own tickets."
+            if approved
+            else f"It's still waiting for approval; once it's approved, {traveller} books and uploads their own "
+            "tickets."
+        )
+        whose = [f"the {AGENT_TITLES.get(m, 'Travel agent').lower()}'s" for m in agents_had_it]
+        links = "booking links now say" if len(whose) > 1 else "booking link now says"
+        agent_line = (
+            f"{' and '.join(whose).capitalize()} {links} the booking for {traveller} is no longer valid, so "
+            "it won't be booked there."
+            if whose
+            else ""
+        )
+        sentences = [lead, what, agent_line, "There's nothing you have to do."]
+    else:
+        subject = f"Changed to company booking: {traveller}, {route} — {reference}"
+        heading = f"The company is booking {traveller}'s trip now"
+        badge = f"Company booking · {reference}"
+        lead = f"{reference} has been changed from self booking to company booking by IT Admin, with permission."
+        if approved:
+            what = (
+                "It stays approved. The Travel Desk sends it to the travel agent, who'll send you ticket "
+                "options to choose from; you'll get the tickets by email once it's booked."
+                if agents_book_it
+                else "It stays approved, and the Travel Desk books it; you'll get the tickets by email once it's "
+                "booked."
+            )
+        else:
+            what = (
+                "It's still waiting for approval; once it's approved it goes for booking and you'll get the "
+                "usual emails."
+            )
+        sentences = [lead, what]
+    intro_text = " ".join(s for s in sentences if s)
+
+    text_lines = [
+        intro_text,
+        "",
+        f"Traveller: {traveller}",
+        f"Trip: {_trip_label(trip_type)}",
+        f"Status: {SWITCH_STATUS_TEXT.get(status, status.replace('_', ' ').title())}",
+        f"Changed: {when}",
+        "",
+        "The trip:",
+    ]
+    for leg in legs:
+        text_lines.append(
+            f"  {leg['label']} ({MODE_LABELS.get(leg['mode'], leg['mode'])}): "
+            f"{leg['from_city']} -> {leg['to_city']}, {_day(leg.get('travel_date'))}"
+        )
+        asked = pick_lines(leg.get("pick"))
+        if asked:
+            text_lines.append("    Traveller asked for:")
+            text_lines += [f"      {line}" for line in asked]
+    if other_changes:
+        text_lines += ["", "Also changed:"]
+        text_lines += [
+            f"  {c.get('label')}: {c.get('before') or '—'} -> {c.get('after') or '—'}" for c in other_changes
+        ]
+
+    body = _facts_block(
+        [
+            ("Traveller", escape(traveller)),
+            ("Trip", escape(_trip_label(trip_type))),
+            ("Status", escape(SWITCH_STATUS_TEXT.get(status, status.replace("_", " ").title()))),
+            ("Changed", escape(when)),
+            ("Changed by", "IT Admin, with permission"),
+        ]
+    )
+    if legs:
+        body += _section("The trip", _leg_rows(legs))
+    if other_changes:
+        body += _section("Also changed", _changes_rows(other_changes))
+    body += '<tr><td style="height:22px;line-height:22px;font-size:0;">&nbsp;</td></tr>'
+    html = _shell(
+        subject=subject,
+        preheader=f"{reference} · {traveller} · {route} · now {'self' if to_self else 'company'} booking",
+        badge=badge,
+        heading=heading,
+        intro=escape(intro_text),
+        body=body,
+        footer="Sent to admins whenever a trip is switched between company and self booking.",
+    )
+    return subject, "\n".join(text_lines), html
+
+
+async def email_admins_booking_switched(
+    req, *, to_self: bool, changes: list[dict], agents_had_it: list[str], db: AsyncSession
+) -> int:
+    """Tell every active admin, once, that an IT admin switched this trip between company and self
+    booking (build_booking_switch_email). `req` with its legs loaded. Returns how many got it;
+    never raises."""
+    from app.core.timezone import now_ist
+    from app.services.travel_request_service import (
+        AGENT_MODES,
+        _agent_email_legs,
+        _segments_for_request,
+        _trip_route_and_dates,
+        segment_mode,
+    )
+
+    try:
+        owner = await db.get(User, req.employee_user_id)
+        from_city, to_city, _start, _end = _trip_route_and_dates(req)
+        segments = _segments_for_request(req)
+        subject, text, html = build_booking_switch_email(
+            reference=f"TR-{req.id:04d}",
+            traveller=(owner.full_name or owner.email) if owner else "An employee",
+            route=f"{from_city or '—'} → {to_city or '—'}",
+            trip_type=req.trip_type,
+            status=req.status,
+            to_self=to_self,
+            legs=_agent_email_legs(req, segments),
+            # The switch itself, and the choices of travel it drops or needs (the legs show those).
+            other_changes=[
+                {k: c.get(k) for k in ("label", "before", "after")}
+                for c in changes
+                if c.get("field") != "booked_by" and not str(c.get("field") or "").startswith("pick_")
+            ],
+            agents_had_it=agents_had_it,
+            agents_book_it=any(segment_mode(req, s) in AGENT_MODES for s in segments),
+            changed_at=now_ist(),
+        )
+        return await _send_to_admins(db, subject, text, html)
+    except Exception as e:  # noqa: BLE001 — the edit is saved either way
+        logger.exception("Failed to email admins that TR-%s switched company / self booking: %s", req.id, e)
         return 0
 
 

@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     relocation_evidence_storage_dir: str = "storage/relocation_evidence"
     travel_id_proof_storage_dir: str = "storage/travel_id_proofs"
     boarding_pass_storage_dir: str = "storage/boarding_passes"
+    # Proofs an IT admin attaches when editing someone's travel request or claim (admin_edit_service).
+    admin_edit_proof_storage_dir: str = "storage/admin_edit_proofs"
     # Claim auto-approve (the Approval Matrix's "Auto-approve up to" amount and each manager's own
     # amount on My profile) is hidden for now (2026-11-19): while off, no claim is auto-approved and
     # the settings aren't shown. Their saved values are kept, so turning this on brings it back.

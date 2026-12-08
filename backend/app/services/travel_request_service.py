@@ -2500,12 +2500,17 @@ async def upload_ticket_for_request(
     leg_sequence: int = 1,
     db: AsyncSession,
     booking_source: str | None = None,
+    agent_mode: str | None = None,
+    agent_email: str | None = None,
 ) -> tuple[TravelRequest, TravelRequestTicket, TravelTrip]:
     """HRBP uploads a ticket PDF/image for one segment of the request (the whole trip for
     ONE_WAY, or one of the onward/return/multi-city legs). The request becomes PARTIALLY_BOOKED
     once at least one segment is ticketed, and BOOKED once every segment has one — then the
     admins are emailed the tickets (admin_travel_email). `booking_source`: "agent" for the travel
-    agent's upload (upload_ticket_via_agent)."""
+    agent's upload (upload_ticket_via_agent), with `agent_mode` / `agent_email` (their link's).
+
+    Emails (ticket_upload_email): the traveller gets the ticket attached; when the agent uploaded
+    it, every HRBP and the agent are told it's booked and uploaded. Nobody else."""
     req = (
         await db.execute(
             select(TravelRequest).options(selectinload(TravelRequest.legs), selectinload(TravelRequest.tickets)).where(TravelRequest.id == request_id)
@@ -2616,6 +2621,21 @@ async def upload_ticket_for_request(
 
     req.status, legs_pending = _compute_booking_status(req, newly_ticketed_seq=leg_sequence)
     fully_booked = req.status == TravelRequestStatus.BOOKED.value
+    # For the emails, worked out before the commit expires the request's relationships.
+    from app.services.ticket_upload_email import email_ticket_uploaded, leg_name
+
+    leg_index = next(i for i, s in enumerate(segments) if s["seq"] == leg_sequence)
+    email_leg = {
+        "name": leg_name(leg_index, len(segments)),
+        "mode": mode_str,
+        "from_city": segment["from_city"],
+        "to_city": segment["to_city"],
+        "travel_date": segment["travel_date"],
+    }
+    ticketed_now = {t.leg_sequence for t in (req.tickets or [])} | {leg_sequence}
+    agent_legs_left = (
+        sum(1 for s in agent_segments(req, agent_mode) if s["seq"] not in ticketed_now) if agent_mode else 0
+    )
 
     # Create notification for employee
     try:
@@ -2633,13 +2653,15 @@ async def upload_ticket_for_request(
         else:
             title = "Travel Partially Booked"
             body = f"{segment['label']} has been ticketed. {legs_pending} leg(s) still pending."
+        # In Travora only: the traveller's email is the one with the ticket attached (below).
         await create_notification(
             user_id=req.employee_user_id,
             title=title,
             body=body,
             link="/travel-requests",
             category="CLAIM_UPDATE",
-            db=db
+            db=db,
+            send_email=False,
         )
     except Exception as e:
         print(f"Failed to create notification: {e}")
@@ -2648,6 +2670,24 @@ async def upload_ticket_for_request(
     await db.refresh(req)
     await db.refresh(ticket_row)
     await db.refresh(trip)
+    await email_ticket_uploaded(
+        request_id=req.id,
+        traveller_name=(getattr(owner, "full_name", None) or getattr(owner, "email", None) or "The traveller"),
+        traveller_email=getattr(owner, "email", None),
+        leg=email_leg,
+        pnr=ticket_row.pnr_or_booking_ref,
+        provider=provider,
+        amount=ticket_amount,
+        notes=ticket_row.notes_for_employee,
+        file_name=file.filename,
+        content=content,
+        legs_left=legs_pending,
+        replaced=replacing is not None,
+        agent_mode=agent_mode,
+        agent_email=agent_email,
+        agent_legs_left=agent_legs_left,
+        db=db,
+    )
     if fully_booked and not was_booked:
         await _notify_stakeholders_once_booked(req, db)
         from app.services.admin_travel_email import email_admins_trip_booked
@@ -2795,6 +2835,7 @@ async def upload_supporting_document(
             link="/travel-requests",
             category="CLAIM_UPDATE",
             db=db,
+            send_email=False,  # in Travora only (the user, 08/12/2026), like a removed document
         )
     except Exception as e:
         print(f"Failed to create notification: {e}")
@@ -3093,6 +3134,8 @@ async def issue_agent_booking_links(
         link.agent_email = address
         link.sent_at = now_ist()
         link.sent_by_user_id = sent_by_user_id
+        # A link cancelled when the trip went to self booking is in force again once it's re-sent.
+        link.voided_at = None
         await db.flush()
 
         legs = _agent_email_legs(req, segments)
@@ -3193,12 +3236,18 @@ async def assert_can_view_id_proof(req: TravelRequest, viewer_user_id: int, view
     raise HTTPException(status_code=403, detail="You can't view this traveller's ID")
 
 
-async def resolve_agent_link(token: str, db: AsyncSession):
+async def resolve_agent_link(token: str, db: AsyncSession, *, switched_ok: bool = False):
     """The single gate every public /book/{token} endpoint goes through: resolves a token to its
     agent link and travel request (loaded with legs/tickets). Raises a plain, generic 404 — same
     shape whether the token is unknown, was superseded by a resend (the link's token is replaced,
     so a stale one simply matches no row), or the request is no longer bookable (already fully
-    BOOKED, cancelled, or rejected) — so the response never reveals which case it is."""
+    BOOKED, cancelled, or rejected) — so the response never reveals which case it is.
+
+    A trip an IT admin switched to self booking (admin_edit_service) is no longer the agent's to
+    book, and nor is a link cancelled by such a switch (voided_at) even once the trip is back with
+    the company, until the agent is sent a new one: every action answers 409 saying the booking is
+    no longer valid. Only reading the page (`switched_ok`) still opens it, to show that notice —
+    also once the trip has been booked."""
     from app.models.travel_request import TravelAgentLink
 
     link = req = None
@@ -3214,9 +3263,23 @@ async def resolve_agent_link(token: str, db: AsyncSession):
                     .where(TravelRequest.id == link.travel_request_id)
                 )
             ).scalar_one_or_none()
+    switched = req is not None and link_cancelled(req, link)
+    if switched and switched_ok and req.status in (*_AGENT_BOOKABLE_STATUSES, "BOOKED"):
+        return req, link
     if link is None or req is None or req.status not in _AGENT_BOOKABLE_STATUSES:
         raise HTTPException(status_code=404, detail="This link is no longer valid")
+    if switched:
+        from app.services.admin_edit_service import booking_invalid_notice
+
+        owner = await db.get(User, req.employee_user_id)
+        raise HTTPException(status_code=409, detail=booking_invalid_notice(owner, req))
     return req, link
+
+
+def link_cancelled(req: TravelRequest, link) -> bool:
+    """An agent's link whose booking is no longer valid: the trip is self booked now, or the link
+    was cancelled when it was switched to self booking (and not sent again since)."""
+    return (req.booked_by or "COMPANY") == "SELF" or getattr(link, "voided_at", None) is not None
 
 
 async def resolve_agent_booking_request(token: str, db: AsyncSession) -> TravelRequest:
@@ -3255,14 +3318,33 @@ async def agent_booking_summary(token: str, db: AsyncSession) -> dict:
     traveller's entitlement for that mode — nothing else (no employee id, no other requests, no
     claims or pay data). Reuses travel_entitlement/entitlement_note_text, the same policy-in-effect
     helpers the Travel Desk's own detail panel is built from."""
+    from app.services.admin_edit_service import booking_invalid_notice, trip_changes
     from app.services.agent_conversation_service import agreed_choices
 
-    req, link = await resolve_agent_link(token, db)
+    req, link = await resolve_agent_link(token, db, switched_ok=True)
     owner = await db.get(User, req.employee_user_id)
     employee_name = (owner.full_name or owner.email) if owner else "Traveller"
+    if link_cancelled(req, link):
+        # Changed to self booking: the page only says the booking for this traveller is no longer
+        # valid — not why, when, which legs or what else changed (the user, 08/12/2026).
+        return {
+            "reference": f"TR-{req.id:04d}",
+            "agent_mode": link.mode,
+            "employee_name": employee_name,
+            "trip_type": "",
+            "impact_level": "",
+            "entitlement_text": "",
+            "segments": [],
+            "switched_to_self": True,
+            "booking_invalid": True,
+            "notice": booking_invalid_notice(owner, req),
+            "changes": [],
+        }
+    mine = {s["seq"] for s in agent_segments(req, link.mode)}
+    # What IT admins changed on the trip since — only what's this agent's (nothing emailed it).
+    changes = await trip_changes(req.id, db, agent_mode=link.mode)
     agreed = await agreed_choices(req.id, link.mode, db)
     entitlement = await travel_entitlement(req.employee_user_id, db)
-    mine = {s["seq"] for s in agent_segments(req, link.mode)}
     segments = [s for s in build_segments_out(req) if s["seq"] in mine]
     from app.services.travel_id_proof_service import id_type_label, meal_label
 
@@ -3299,6 +3381,7 @@ async def agent_booking_summary(token: str, db: AsyncSession) -> dict:
             }
             for s in segments
         ],
+        "changes": changes,
     }
 
 
@@ -3329,6 +3412,8 @@ async def upload_ticket_via_agent(
         # upload to nobody.
         raise HTTPException(status_code=404, detail="This link is no longer valid")
 
+    agent_mode = link.mode
+    agent_address = getattr(link, "agent_email", None) or (await agent_emails(db)).get(agent_mode) or None
     updated_req, ticket, trip = await upload_ticket_for_request(
         request_id=req.id,
         uploader_user_id=sender_id,
@@ -3337,24 +3422,34 @@ async def upload_ticket_via_agent(
         leg_sequence=leg_sequence,
         db=db,
         booking_source="agent",
+        agent_mode=agent_mode,
+        agent_email=agent_address,
     )
 
+    # The HRBPs see it in Travora too (their email went with the upload). Not whoever sent the trip
+    # to the agent, nor any approver: only the traveller, the HRBPs and the agent hear of a ticket.
     try:
         from app.services.notification_service import create_notification
 
         segment = next((s for s in _segments_for_request(updated_req) if s["seq"] == leg_sequence), None)
         leg_label = segment["label"] if segment else f"leg {leg_sequence}"
-        await create_notification(
-            user_id=sender_id,
-            title=f"Agent booked {leg_label} on TR-{updated_req.id:04d}",
-            body=f"The {AGENT_NAMES.get(link.mode, 'travel agent')} uploaded a ticket for {leg_label} on TR-{updated_req.id:04d}.",
-            link="/travel-desk",
-            category="CLAIM_UPDATE",
-            db=db,
-        )
+        reference = f"TR-{updated_req.id:04d}"
+        hrbps = (
+            await db.execute(select(User.id).where(User.role == Role.HRBP_HR, User.is_active.is_(True)))
+        ).scalars().all()
+        for hrbp_id in hrbps:
+            await create_notification(
+                user_id=hrbp_id,
+                title=f"Agent booked {leg_label} on {reference}",
+                body=f"The {AGENT_NAMES.get(agent_mode, 'travel agent')} uploaded a ticket for {leg_label} on {reference}.",
+                link=f"/travel-desk?view=all&open={updated_req.id}",
+                category="CLAIM_UPDATE",
+                db=db,
+                send_email=False,
+            )
         await db.commit()
     except Exception as e:  # noqa: BLE001 — a notification failure must never undo the upload
-        logger.exception("Failed to notify %s of agent booking on TR-%s: %s", sender_id, updated_req.id, e)
+        logger.exception("Failed to tell the HRBPs of the agent's booking on TR-%s: %s", updated_req.id, e)
 
     return updated_req, ticket, trip
 

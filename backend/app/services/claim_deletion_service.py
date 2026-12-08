@@ -301,6 +301,10 @@ async def delete_claim_for_good(claim_id: int, reason: str | None, actor_id: int
         await db.execute(delete(ExceptionRequest).where(ExceptionRequest.id.in_(exception_ids)))
     await db.execute(delete(ClaimApprovalStage).where(ClaimApprovalStage.claim_id == claim.id))
     await db.execute(delete(ClaimExpense).where(ClaimExpense.claim_id == claim.id))
+    # IT admins' edits of it (admin_edit_service); their proofs are deleted once this is saved.
+    from app.services.admin_edit_service import CLAIM, delete_files, erase_edits
+
+    proof_files = await erase_edits(CLAIM, claim.id, db)
     # Bills and trip go back to the employee: only the links go.
     await db.execute(delete(ClaimInvoice).where(ClaimInvoice.claim_id == claim.id))
     await db.execute(delete(ClaimTrip).where(ClaimTrip.claim_id == claim.id))
@@ -338,3 +342,4 @@ async def delete_claim_for_good(claim_id: int, reason: str | None, actor_id: int
         send_email=False,
     )
     await db.commit()
+    await delete_files(proof_files)

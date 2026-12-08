@@ -48,6 +48,7 @@ ROOT_SETTINGS = (
     "relocation_evidence_storage_dir",
     "travel_id_proof_storage_dir",
     "boarding_pass_storage_dir",
+    "admin_edit_proof_storage_dir",
 )
 # S3 error codes that mean "no such object" (a 403 instead means the IAM policy lacks s3:ListBucket).
 _MISSING = {"404", "NoSuchKey", "NotFound"}

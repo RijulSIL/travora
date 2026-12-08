@@ -10,6 +10,7 @@ import SegmentUploadForm, { EMPTY_UPLOAD_FIELDS, ModeIcon } from '../../componen
 import RequestTickets, { CARD_EYEBROW } from '../../components/travel/RequestTickets';
 import { awaitingSelfTickets } from '../../components/travel/selfTickets';
 import TravellerId from '../../components/travel/TravellerId';
+import { EditedByAdminNote } from '../../components/admin/AdminEditParts';
 import { deskCanCancel, isCancelledBooking } from '../../components/travel/travelRequestView';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import DateInput from '../../components/ui/DateInput';
@@ -973,6 +974,8 @@ export default function TravelDeskPage() {
                     </button>
                   </div>
                 ) : null}
+
+                <EditedByAdminNote edits={selectedRow.request.admin_edits} />
 
                 {selectedRow.request.purpose && (
                   <div className="space-y-0.5">

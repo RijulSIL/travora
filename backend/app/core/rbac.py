@@ -84,6 +84,9 @@ PERMISSION_MATRIX: dict[Role, set[str]] = {
         "delete_claims",
         # Delete any travel request for good (travel_request_deletion_service).
         "delete_travel_requests",
+        # Edit anyone's travel request until it's booked, or claim until it's paid, with a reason
+        # and optional proof — approvals stand (admin_edit_service).
+        "edit_requests",
     },
     Role.CEO: {
         "submit_claim",

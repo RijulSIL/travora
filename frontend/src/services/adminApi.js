@@ -1,5 +1,14 @@
 import api from './api';
 
+/** An admin edit as multipart: the request as JSON, the reason, and the proof if there is one. */
+function editForm(data, reason, proof) {
+  const form = new FormData();
+  form.append('data', JSON.stringify(data));
+  form.append('reason', reason);
+  if (proof) form.append('proof', proof);
+  return form;
+}
+
 export const adminApi = {
   dashboardStats: () => api.get('/admin/dashboard/stats'),
   users: (params) => api.get('/admin/users', { params }),
@@ -93,6 +102,26 @@ export const adminApi = {
   deleteClaim: (id, reason) => api.post(`/admin/claims/${id}/delete`, { reason }),
   // Delete a travel request for good (All Requests → a trip; delete_travel_requests permission).
   deleteTravelRequest: (id, reason) => api.post(`/admin/travel-requests/${id}/delete`, { reason }, { suppressErrorToast: true }),
+  // IT admin edits of someone's travel request (until it's booked) or claim (until it's paid):
+  // edit_requests permission. Saving sends the whole request as JSON, a reason and an optional
+  // proof (an image or PDF); it stays approved and nobody is emailed (admin_edit_service).
+  travelEditForm: (id) => api.get(`/admin/request-edits/travel/${id}`, { suppressErrorToast: true }),
+  editTravelRequest: (id, data, reason, proof) =>
+    api.post(`/admin/request-edits/travel/${id}`, editForm(data, reason, proof), {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      suppressErrorToast: true,
+    }),
+  // Flights for a leg being edited, in the classes the traveller may book.
+  travelEditSearch: (id, payload) =>
+    api.post(`/admin/request-edits/travel/${id}/search-options`, payload, { suppressErrorToast: true }),
+  claimEditForm: (id) => api.get(`/admin/request-edits/claims/${id}`, { suppressErrorToast: true }),
+  editClaim: (id, data, reason, proof) =>
+    api.post(`/admin/request-edits/claims/${id}`, editForm(data, reason, proof), {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      suppressErrorToast: true,
+    }),
+  // The proof attached to an edit (for whoever can edit, or read the audit log).
+  adminEditProof: (editId) => api.get(`/admin/request-edits/${editId}/proof`, { responseType: 'blob' }),
   holidays: () => api.get('/admin/holidays'),
   createHoliday: (payload) => api.post('/admin/holidays', payload),
   updateHoliday: (id, payload) => api.put(`/admin/holidays/${id}`, payload),

@@ -224,6 +224,11 @@ async def delete_travel_request_for_good(request_id: int, reason: str | None, ac
         ),
     ]
 
+    # IT admins' edits of it (admin_edit_service) and their proofs.
+    from app.services.admin_edit_service import TRAVEL, erase_edits
+
+    files += await erase_edits(TRAVEL, req.id, db)
+
     # The request and everything hanging off it, children first (most have no ON DELETE CASCADE).
     await db.execute(delete(TravelTravellerShare).where(TravelTravellerShare.travel_request_id == req.id))
     if message_ids:

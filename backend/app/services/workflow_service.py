@@ -917,8 +917,12 @@ CEO_REQUESTS_DEFAULT_STAGES = [
 # CEO reports to nobody), and Finance (added after the route for claims).
 _CEO_ROUTE_EXCLUDED_ROLES = {Role.CEO.value, Role.FINANCE.value, Role.REPORTING_MANAGER.value, "FUNCTION_HEAD", DEPARTMENT_HEAD}
 
-# Trips the employee books themselves (booked_by SELF) follow their own route: HRBP, then CEO by
-# default (Approval Matrix → "Self-booked travel"). Approved, they're booked straight away.
+# Since 08/12/2026 every trip follows the one travel request route (Manager → HRBP → CEO by
+# default, configurable), whoever books it — only what happens after the last approval differs
+# (company: the travel agent; self: the employee uploads their tickets). Before that, trips the
+# employee booked themselves had a route of their own ("Self-booked travel", HRBP then CEO). It's
+# no longer given to any trip or shown in the Approval Matrix; it's kept only so trips that
+# started on it (approval_route = SELF_BOOKED_TRAVEL) finish on it.
 SELF_BOOKED_ROUTE_KEY = "SELF_BOOKED_TRAVEL"
 SELF_BOOKED_DEFAULT_STAGES = [
     {"number": 1, "label": "HRBP Review", "sla_hours": 48, "route_role": Role.HRBP_HR.value},
@@ -1277,7 +1281,8 @@ async def get_approver_scope(role: Role, db: AsyncSession) -> dict:
         str(s.get("route_role") or "") for s in relocation_request_stage_defs(base_cfg)
     )
 
-    # On the self-booked travel route: they approve travel requests.
+    # On the old self-booked travel route (trips that started on it still finish on it): they
+    # approve travel requests.
     if role_val in with_no_manager_fallback(
         d["route_role"] for d in _without_admin_step(self_booked_stage_defs(base_cfg), SELF_BOOKED_DEFAULT_STAGES)
     ):
@@ -1492,7 +1497,7 @@ async def _reassign_pending_travel_stages(swaps: dict[int, tuple[str, str, dict]
         if stage.required_role != old_role:
             continue
         if getattr(travel_request, "approval_route", None):
-            continue  # the CEO's own / self-booked requests follow their own route, not this one
+            continue  # the CEO's own (and old self-booked-route) requests follow their own route, not this one
         stage.required_role = new_role
         stage.stage_label = str(new_def.get("label") or stage.stage_label)
         stage.sla_deadline_at = await sla_deadline(db, _sla_hours_value(new_def.get("sla_hours", DEFAULT_SLA_HOURS)), now)
@@ -2192,6 +2197,8 @@ async def assert_user_can_view_claim_workflow(claim_id: int, user_id: int, db: A
         "process_payments",
         "override_approvals",
         "delete_claims",
+        # IT admins who edit claims (admin_edit_service) open the claim they're correcting.
+        "edit_requests",
     }
     if viewer_ok:
         return claim
@@ -2471,13 +2478,32 @@ async def get_claim_timeline(claim: ClaimDraft, db: AsyncSession) -> list[dict]:
         "record_payment": "payment_processed",
         "sla_passed_on": "sla_passed_on",
         "sla_breached": "sla_breached",
+        "edited_by_admin": "edited_by_admin",
     }
     for log in logs:
         event_name = event_by_action.get(log.action)
         if event_name is None:
             continue
-        actor, role = await _user_identity(log.actor_id, db)
         new_value = log.new_value or {}
+        if event_name == "edited_by_admin":
+            # Shown as done by IT Admin with permission, with which fields changed — the reason and
+            # the proof stay on Audit Logs.
+            changed = (new_value.get("admin_edit") or {}).get("fields") or [
+                key for key in new_value if key != "admin_edit"
+            ]
+            events.append(
+                {
+                    "event": event_name,
+                    "actor": "IT Admin",
+                    "role": "With permission",
+                    "timestamp": log.timestamp,
+                    "comment": f"Changed: {', '.join(changed)}" if changed else None,
+                    "stage": None,
+                    "utr": None,
+                }
+            )
+            continue
+        actor, role = await _user_identity(log.actor_id, db)
         if log.action in ("approve_stage", "approve_stage_partial", "approve_stage_auto"):
             stage = new_value.get("approved_stage_number")
             comment = new_value.get("comment")
@@ -3241,7 +3267,7 @@ TRAVEL_REQUEST_DEFAULT_STAGES: list[dict] = [
 
 # Admins don't approve travel requests (since 30/11/2026): they're emailed when a trip goes to
 # the travel agent and again once it's booked, with the tickets attached (admin_travel_email).
-# So no travel route has an Admin step — not the travel request or self-booked route, nor the
+# So no travel route has an Admin step — not the travel request (or old self-booked) route, nor the
 # travel exception route, and the CEO's route skips one for their trips (it still applies to the
 # CEO's claims). Saving the Approval Matrix refuses one on the travel routes.
 NO_ADMIN_TRAVEL_ROUTES = {"TRAVEL_REQUEST", SELF_BOOKED_ROUTE_KEY}
@@ -3319,19 +3345,17 @@ def on_ceo_route(item) -> bool:
 
 async def set_approval_route(item, db: AsyncSession) -> None:
     """Records which route a claim / travel request follows, as its route is set up: the CEO's
-    route for the CEO's own, the self-booked travel route for a trip the employee booked
-    themselves, otherwise the usual one (NULL). Recorded rather than worked out each time, so
-    items already in progress keep the route they started on."""
+    route for the CEO's own, otherwise the usual one (NULL) — for a trip, whoever books it (the
+    user, 08/12/2026: company and self booking share one route). Recorded rather than worked out
+    each time, so items already in progress keep the route they started on."""
     if await is_ceo_user(getattr(item, "employee_user_id", None), db):
         item.approval_route = CEO_ROUTE_KEY
-    elif getattr(item, "booked_by", None) == "SELF":
-        item.approval_route = SELF_BOOKED_ROUTE_KEY
     else:
         item.approval_route = None
 
 
 def self_booked_stage_defs(config: dict) -> list[dict]:
-    """The approval steps of trips the employee books themselves, or the default (HRBP, CEO)."""
+    """The old self-booked route's steps (HRBP, CEO by default), for trips that started on it."""
     override = (config.get("category_overrides") or {}).get(SELF_BOOKED_ROUTE_KEY)
     raw_stages = override.get("stages") if isinstance(override, dict) else None
     return _normalize_stage_defs({"stages": raw_stages or SELF_BOOKED_DEFAULT_STAGES})
@@ -3347,8 +3371,8 @@ async def claim_stage_defs(claim: ClaimDraft, cfg: dict, db: AsyncSession) -> li
 
 async def travel_stage_defs(travel_request, cfg: dict, db: AsyncSession) -> list[dict]:
     """The stage definitions this travel request follows: the CEO's route for the CEO's own
-    requests, the self-booked route for trips the employee booked themselves, otherwise the
-    travel request route — never with an Admin step (NO_ADMIN_TRAVEL_ROUTES)."""
+    requests, otherwise the travel request route, whoever books the trip — never with an Admin
+    step (NO_ADMIN_TRAVEL_ROUTES). A trip that started on the old self-booked route finishes on it."""
     if on_ceo_route(travel_request):
         return _without_admin_step(ceo_route_stage_defs(cfg), CEO_REQUESTS_DEFAULT_STAGES)
     if getattr(travel_request, "approval_route", None) == SELF_BOOKED_ROUTE_KEY:
@@ -3614,6 +3638,9 @@ async def _finalize_travel_request_approval(
             link="/travel-desk",
             category="ACTION_REQUIRED" if desk_legs else NotificationCategory.CLAIM_UPDATE.value,
             db=db,
+            # "Sent to travel agent" is just for their information: in Travora only (the user,
+            # 08/12/2026). "Pending Travel Booking" asks them to book legs, so it's still emailed.
+            send_email=bool(desk_legs),
         )
     # Project stakeholders (site visit email) are told later, once the Travel Desk has actually
     # booked the trip — see travel_request_service._notify_stakeholders_once_booked.

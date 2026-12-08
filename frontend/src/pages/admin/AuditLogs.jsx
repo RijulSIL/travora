@@ -1,6 +1,7 @@
-import { ChevronRight, Download, Search, X } from 'lucide-react';
+import { ChevronRight, Download, Paperclip, Search, X } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState } from 'react';
 
+import { openEditProof } from '../../components/admin/AdminEditParts';
 import { Pill } from '../../components/approvals/ApprovalQueueParts';
 import { BTN_GHOST, BTN_SM, CARD, ErrorNote, FIELD, PolicyHead } from '../../components/policy/PolicyAdminParts';
 import DateInput from '../../components/ui/DateInput';
@@ -63,6 +64,7 @@ const ACTION = {
   report_schedule_created: 'Scheduled a report',
   sla_passed_on: 'Passed on after a missed deadline',
   claim_deleted: 'Deleted a claim',
+  edited_by_admin: 'Edited with permission (IT Admin)',
 };
 
 const sentenceCase = (text) => {
@@ -178,10 +180,48 @@ function Integrity({ integrity }) {
   );
 }
 
+/**
+ * An IT admin's edit of someone's travel request or claim (admin_edit_service): done with the
+ * edit_requests permission, with the reason and, if one was attached, the proof to open.
+ */
+function AdminEditNote({ edit }) {
+  return (
+    <div className="mb-2 mt-2 rounded-[10px] border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-950">
+      <p>
+        <b>Edited with permission</b> · <span className="font-mono">{edit.permission || 'edit_requests'}</span>
+        {edit.switched_to_self ? ' · switched the trip to self booking' : ''}
+        {edit.switched_to_company ? ' · switched the trip to company booking' : ''}
+      </p>
+      <p className="mt-1">
+        <span className="font-semibold">Reason:</span> {edit.reason || '—'}
+      </p>
+      <p className="mt-1 flex flex-wrap items-center gap-1.5">
+        <span className="font-semibold">Proof:</span>
+        {edit.proof_filename && edit.edit_id ? (
+          <button type="button" className="inline-flex items-center gap-1 font-bold text-brand hover:underline" onClick={() => openEditProof(edit.edit_id)}>
+            <Paperclip size={12} /> {edit.proof_filename}
+          </button>
+        ) : (
+          <span className="text-slate-500">none attached</span>
+        )}
+      </p>
+    </div>
+  );
+}
+
 function Changes({ entry, gap }) {
   const before = entry.old_value || {};
-  const after = entry.new_value || {};
-  const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])];
+  const { admin_edit: adminEdit, ...after } = entry.new_value || {};
+  let keys = [...new Set([...Object.keys(before), ...Object.keys(after)])];
+  // An admin edit's fields are labels already, kept in the edit's order (the database may reorder keys).
+  const labels = adminEdit ? adminEdit.fields || [] : null;
+  if (labels) {
+    const rank = (key) => {
+      const i = labels.indexOf(key.replace(/ \(\d+\)$/, ''));
+      return i < 0 ? labels.length : i;
+    };
+    keys = keys.sort((a, b) => rank(a) - rank(b));
+  }
   const changed = keys.filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
   const same = keys.filter((k) => !changed.includes(k));
   const show = (has, value) => {
@@ -195,6 +235,7 @@ function Changes({ entry, gap }) {
 
   return (
     <div className="border-t border-slate-100 bg-emerald-50/40 px-3.5 pb-3.5 pt-1">
+      {adminEdit ? <AdminEditNote edit={adminEdit} /> : null}
       <div className="overflow-x-auto">
         <table className="w-full min-w-[420px] border-collapse overflow-hidden rounded-[10px] border border-slate-200 bg-white text-xs">
           <thead>
@@ -209,7 +250,7 @@ function Changes({ entry, gap }) {
               const isSame = same.includes(key);
               return (
                 <tr key={key} className="border-t border-slate-100 align-top">
-                  <td className="w-[26%] break-words px-2.5 py-[7px] font-bold text-ink">{sentenceCase(key)}</td>
+                  <td className="w-[26%] break-words px-2.5 py-[7px] font-bold text-ink">{labels ? key : sentenceCase(key)}</td>
                   <td className={`break-all px-2.5 py-[7px] ${isSame ? 'text-slate-500' : 'text-rose-800'}`}>{show(key in before, before[key])}</td>
                   <td className={`break-all px-2.5 py-[7px] ${isSame ? 'text-slate-500' : 'text-emerald-800'}`}>{show(key in after, after[key])}</td>
                 </tr>

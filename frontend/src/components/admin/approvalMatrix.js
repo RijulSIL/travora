@@ -106,11 +106,6 @@ export const STANDALONE_DEFAULTS = {
   ],
   // The CEO's own claims and travel requests (workflow_service.CEO_REQUESTS_DEFAULT_STAGES).
   CEO_REQUESTS: [{ number: 1, label: 'HRBP Review', route_role: 'HRBP_HR', sla_hours: 48 }],
-  // Trips the employee booked themselves (workflow_service.SELF_BOOKED_DEFAULT_STAGES).
-  SELF_BOOKED_TRAVEL: [
-    { number: 1, label: 'HRBP Review', route_role: 'HRBP_HR', sla_hours: 48 },
-    { number: 2, label: 'CEO Approval', route_role: 'CEO', sla_hours: 48 },
-  ],
 };
 
 // Steps the CEO's route can't have: the CEO themselves, the per-person manager / department head
@@ -119,7 +114,7 @@ export const CEO_ROUTE_EXCLUDED_ROLES = new Set(['CEO', 'FINANCE', 'REPORTING_MA
 
 // Routes with no Admin step (workflow_service.NO_ADMIN_TRAVEL_ROUTES): admins don't approve trips;
 // they're emailed when one goes to the travel agent and again once it's booked, with the tickets.
-export const NO_ADMIN_FLOWS = new Set(['TRAVEL_REQUEST', 'SELF_BOOKED_TRAVEL', TRAVEL_EXCEPTION_FLOW]);
+export const NO_ADMIN_FLOWS = new Set(['TRAVEL_REQUEST', TRAVEL_EXCEPTION_FLOW]);
 export const ADMIN_EMAIL_NOTE =
   'Admins aren’t a step here: they get an email when a trip goes to the travel agent, and another with the tickets once it’s booked.';
 
@@ -128,7 +123,6 @@ export const FLOW_NAMES = {
   TRAVEL_REQUEST: 'Travel requests',
   RELOCATION_REQUEST: 'Relocation requests',
   CEO_REQUESTS: "CEO's requests",
-  SELF_BOOKED_TRAVEL: 'Self-booked travel',
   POLICY_APPROVAL: 'Policy versions',
   [CLAIM_EXCEPTION_FLOW]: EXCEPTION_FLOWS[CLAIM_EXCEPTION_FLOW].name,
   [TRAVEL_EXCEPTION_FLOW]: EXCEPTION_FLOWS[TRAVEL_EXCEPTION_FLOW].name,

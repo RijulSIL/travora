@@ -16,6 +16,7 @@ import {
   waitingOnYou,
 } from '../approvals/ApprovalDetail';
 import { reimbursementApi } from '../../services/reimbursementApi';
+import { EditedByAdminNote } from '../admin/AdminEditParts';
 import RequestTickets from './RequestTickets';
 import TravelPicksSummary from './TravelPicksSummary';
 import TravellerId from './TravellerId';
@@ -175,6 +176,7 @@ export function TravelTripDetails({ request, employeeName, entitlementText = nul
           { label: 'Purpose', value: request.purpose },
         ]}
       />
+      <EditedByAdminNote edits={request.admin_edits} />
       <TravellerId request={request} />
       <RequestTickets request={request} name={name} />
       <TravelPicksSummary request={request} name={name} />
