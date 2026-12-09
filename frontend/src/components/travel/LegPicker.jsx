@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { ArrowUp, Clock, X } from 'lucide-react';
 
 import { reimbursementApi } from '../../services/reimbursementApi';
-import { formatWeekdayDate } from '../../utils/formatters';
-import { EYEBROW } from './TravelRequestFormParts';
-import { BUS_TYPES, leaveWindowsText, MAX_FLIGHTS, pickedOptions, RANK, TIME_WINDOWS } from './travelRequestView';
+import { formatWeekdayDate, toIsoDay } from '../../utils/formatters';
+import DateInput from '../ui/DateInput';
+import { EYEBROW, FIELD } from './TravelRequestFormParts';
+import { BUS_TYPES, isJourneyTime, leaveWindowsText, MAX_FLIGHTS, pickedOptions, RANK, TIME_WINDOWS } from './travelRequestView';
 
 /*
  * "Choose your flights" on the travel request form: for each ticketable flight leg, real options
@@ -18,12 +19,16 @@ import { BUS_TYPES, leaveWindowsText, MAX_FLIGHTS, pickedOptions, RANK, TIME_WIN
  * A place the search doesn't know (e.g. Paradeep) is searched from/to its nearest airports or
  * railway stations; the reply's `nearby` says which, shown above the list.
  *
- * Train and bus legs aren't searched (TimesCard): they choose when they want to leave (and, for a
- * bus, what kind of bus), and whoever books finds one. Trains stopped being searched on 2026-11-23.
+ * Train and bus legs aren't searched (TimesCard): they say the date and time they can leave after
+ * and/or the date and time they need to reach by — at least one, either will do — (and, for a bus,
+ * what kind of bus), and whoever books finds one that fits. Trains stopped being searched on
+ * 2026-11-23; since 08/12/2026 Leave after / Reach by replace the 6-hour windows, with dates so an
+ * overnight journey is clear.
  *
  * `segments`: [{ key, mode, from, to, date, index?, count? }] (index / count: the leg's place in the
  *   whole trip, when only some of its legs are shown);
- * `picks`: { [key]: { time_windows, choice, options, option, note, searched_at, bus_types } } —
+ * `picks`: { [key]: { time_windows, choice, options, option, note, searched_at, bus_types, leave_after,
+ *   reach_by } } — leave_after / reach_by: 'YYYY-MM-DDTHH:MM' (IST);
  * `options`: the picked flights, best first; `option`: the 1st (what a single-choice reader shows).
  * `search`: how a leg is searched — the traveller's own search by default; an IT admin editing
  * someone's request searches in that traveller's classes (keys must then differ from the form's,
@@ -38,13 +43,81 @@ const results = new Map();
 
 export const segmentComplete = (seg) => Boolean(seg.mode && seg.from?.trim() && seg.to?.trim() && seg.date);
 const sameOption = (a, b) => a.name === b.name && a.number === b.number && a.depart_time === b.depart_time;
-export const pickDone = (pick) =>
+
+// A train or bus journey can't run longer than this (travel_request_service.JOURNEY_MAX_DAYS).
+const JOURNEY_MAX_DAYS = 4;
+/** 'YYYY-MM-DD' `n` days after an ISO day. */
+const addDays = (iso, n) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  return toIsoDay(new Date(y, m - 1, d + n));
+};
+/** A stored Leave after / Reach by ('YYYY-MM-DDTHH:MM', or half-filled: 'YYYY-MM-DDT' / 'T19:00') as
+ * [date, time]; nothing stored yet → the leg's own date and no time. */
+const splitTime = (value, day) => (value == null ? [day, ''] : [String(value).split('T')[0] || '', String(value).split('T')[1] || '']);
+// A Leave after / Reach by counts as filled in once it has a time: its date box starts on the leg's
+// date anyway. A date with no time is sent as it is and the server ignores it too.
+const hasTime = (value) => Boolean(String(value || '').split('T')[1]);
+/** A pick made before 08/12/2026: time windows, no Leave after / Reach by. Kept as it is until changed. */
+const olderTimes = (pick) => !pick?.leave_after && !pick?.reach_by && Boolean(pick?.time_windows?.length);
+
+/**
+ * What's wrong with a train or bus leg's Leave after / Reach by ('' when nothing is) — the same
+ * checks as the server (travel_request_service._journey_times). `day`: the leg's travel date.
+ */
+export function journeyProblem(pick, day) {
+  const leave = pick?.leave_after;
+  const reach = pick?.reach_by;
+  const leaveSet = hasTime(leave);
+  const reachSet = hasTime(reach);
+  // One of the two is needed; either will do (user, 08/12/2026).
+  if (!leaveSet && !reachSet) return 'Fill in Leave after or Reach by (or both)';
+  if (leaveSet && !isJourneyTime(leave)) return 'Choose a date for Leave after';
+  if (reachSet && !isJourneyTime(reach)) return 'Choose a date for Reach by';
+  const legDay = (day || '').slice(0, 10);
+  if (leaveSet && legDay && (leave.slice(0, 10) < legDay || leave.slice(0, 10) > addDays(legDay, 1))) {
+    return `Leave after should be on ${formatWeekdayDate(legDay)} (the travel date) or the day after`;
+  }
+  if (leaveSet && reachSet) {
+    // Both read 'YYYY-MM-DDTHH:MM', so comparing the text compares the times.
+    if (reach <= leave) return 'Reach by must be later than Leave after. For an overnight journey, choose the next day’s date';
+    if (reach > `${addDays(leave.slice(0, 10), JOURNEY_MAX_DAYS)}T${leave.slice(11)}`) {
+      return `Reach by is more than ${JOURNEY_MAX_DAYS} days after Leave after. Check the dates`;
+    }
+  } else if (reachSet && legDay) {
+    const last = addDays(legDay, JOURNEY_MAX_DAYS);
+    if (reach.slice(0, 10) < legDay || reach.slice(0, 10) > last) {
+      return `Reach by should be between ${formatWeekdayDate(legDay)} (the travel date) and ${formatWeekdayDate(last)}`;
+    }
+  }
+  return '';
+}
+
+/**
+ * A train or bus pick carried along when its leg's date moves from `fromDay` to `toDay`: Leave
+ * after and Reach by move by the same number of days, their times stay. Anything else is returned
+ * as it is.
+ */
+export function shiftJourney(pick, fromDay, toDay) {
+  const from = (fromDay || '').slice(0, 10);
+  const to = (toDay || '').slice(0, 10);
+  if (!pick || !from || !to || from === to) return pick;
+  const utc = (iso) => Date.UTC(...iso.split('-').map((n, i) => Number(n) - (i === 1 ? 1 : 0)));
+  const days = Math.round((utc(to) - utc(from)) / 86400000);
+  const move = (value) => (isJourneyTime(value) ? `${addDays(value.slice(0, 10), days)}${value.slice(10)}` : value);
+  if (!isJourneyTime(pick.leave_after) && !isJourneyTime(pick.reach_by)) return pick;
+  return { ...pick, leave_after: move(pick.leave_after), reach_by: move(pick.reach_by) };
+}
+
+const timesDone = (pick, seg) => olderTimes(pick) || !journeyProblem(pick, seg?.date);
+/** Whether a leg's choice is complete. `seg` (the leg) is needed for train and bus legs: their
+ * Leave after is checked against its date. */
+export const pickDone = (pick, seg) =>
   Boolean(
     pick &&
       ((pick.choice === 'option' && pickedOptions(pick).length) ||
         (pick.choice === 'own' && (pick.note || '').trim().length >= 5) ||
-        (pick.choice === 'times' && pick.time_windows?.length) ||
-        (pick.choice === 'bus' && pick.time_windows?.length && pick.bus_types?.length)),
+        (pick.choice === 'times' && timesDone(pick, seg)) ||
+        (pick.choice === 'bus' && timesDone(pick, seg) && pick.bus_types?.length)),
   );
 
 const inr = (n) => `₹${Number(n).toLocaleString('en-IN')}`;
@@ -152,21 +225,119 @@ function TimeChips({ seg, windows, onToggle }) {
   );
 }
 
-/** A train or bus leg: not searched — they say when they want to leave (and, for a bus, what kind
- * of bus), and whoever books finds one. */
+/** A train or bus leg's Leave after and Reach by, each a date and a time. The dates start on the
+ * leg's travel date; an overnight journey moves Reach by to the next day. */
+function JourneyTimes({ seg, pick, onChange, showErrors }) {
+  const day = (seg.date || '').slice(0, 10);
+  const [leaveDate, leaveTime] = splitTime(pick?.leave_after, day);
+  const [reachDate, reachTime] = splitTime(pick?.reach_by, day);
+  const older = olderTimes(pick);
+  const problem = older ? '' : journeyProblem(pick, day);
+  // Shown once a time is in (or on Submit), not before they've started.
+  const started = hasTime(pick?.leave_after) || hasTime(pick?.reach_by);
+  // Reach by is checked against Leave after when that's set, else against the travel date.
+  const reachFrom = isJourneyTime(pick?.leave_after) ? leaveDate : day;
+  const what = seg.mode === 'BUS' ? 'bus' : 'train';
+  const rows = [
+    {
+      field: 'leave_after',
+      label: 'Leave after',
+      hint: 'The earliest you can set off',
+      date: leaveDate,
+      time: leaveTime,
+      min: day,
+      max: day ? addDays(day, 1) : undefined,
+    },
+    {
+      field: 'reach_by',
+      label: 'Reach by',
+      hint: 'The latest you can arrive',
+      date: reachDate,
+      time: reachTime,
+      min: reachFrom,
+      max: reachFrom ? addDays(reachFrom, JOURNEY_MAX_DAYS) : undefined,
+    },
+  ];
+  return (
+    <div className="space-y-2 border-b border-slate-100 px-3 py-2.5">
+      <p className="text-xs font-bold text-slate-700">
+        When can you travel? <span className="font-medium text-slate-500">Fill in one or both · the travel desk books a {what} that fits</span>
+      </p>
+      {older ? (
+        <p className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11.5px] text-slate-600">
+          Chosen earlier: leave {leaveWindowsText(pick.time_windows)}. Set the dates and times below to change it.
+        </p>
+      ) : null}
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        {rows.map((r) => (
+          <div key={r.field} role="group" aria-label={`${r.label}, ${seg.from} to ${seg.to}`}>
+            <div className="mb-1 flex items-baseline justify-between gap-2">
+              <label className="text-[11.5px] font-bold text-slate-600" htmlFor={`${seg.key}-${r.field}`}>
+                {r.label}
+              </label>
+              {r.time ? (
+                <button
+                  type="button"
+                  className="text-[11px] font-semibold text-slate-500 hover:text-brand hover:underline"
+                  aria-label={`Clear ${r.label}`}
+                  onClick={() => onChange({ [r.field]: null })}
+                >
+                  Clear
+                </button>
+              ) : null}
+            </div>
+            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,7.25rem)] gap-1.5">
+              <DateInput
+                id={`${seg.key}-${r.field}`}
+                aria-label={`${r.label} date`}
+                value={r.date}
+                min={r.min || undefined}
+                max={r.max}
+                className={FIELD}
+                onChange={(e) => onChange({ [r.field]: `${e.target.value}T${r.time}` })}
+              />
+              <input
+                type="time"
+                aria-label={`${r.label} time`}
+                value={r.time}
+                className={`${FIELD} tabular-nums`}
+                onChange={(e) => onChange({ [r.field]: `${r.date}T${e.target.value}` })}
+              />
+            </div>
+            <p className="mt-0.5 text-[10.5px] text-slate-500">{r.hint}</p>
+          </div>
+        ))}
+      </div>
+      {problem && (started || showErrors) ? (
+        <p className="text-[11.5px] font-semibold text-rose-600">{problem}.</p>
+      ) : (
+        <p className="text-[11px] text-slate-500">Overnight journey? Set Reach by to the next day’s date.</p>
+      )}
+    </div>
+  );
+}
+
+/** A train or bus leg: not searched — they say when they can leave and/or when they must arrive
+ * (and, for a bus, what kind of bus), and whoever books finds one. */
 function TimesCard({ seg, index, count, pick, onPick, showErrors }) {
   const isBus = seg.mode === 'BUS';
-  const windows = pick?.time_windows || [];
   const types = pick?.bus_types || [];
-  const done = pickDone(pick);
+  const done = pickDone(pick, seg);
+  const timesOk = timesDone(pick, seg);
   const title = count > 1 ? `Leg ${index + 1} · ${seg.from} → ${seg.to}` : `${seg.from} → ${seg.to}`;
   const flip = (list, code, all) => all.filter((c) => (c === code ? !list.includes(c) : list.includes(c)));
+  // Keeps what's already chosen. An older pick's time windows go on any change: the server checks
+  // a changed pick as a new one, which needs Leave after and Reach by.
   const save = (next) =>
-    onPick(
-      isBus
-        ? { choice: 'bus', option: null, note: null, time_windows: windows, bus_types: types, ...next }
-        : { choice: 'times', option: null, note: null, time_windows: windows, ...next },
-    );
+    onPick({
+      ...(isBus ? { choice: 'bus', bus_types: types } : { choice: 'times' }),
+      option: null,
+      note: null,
+      time_windows: [],
+      leave_after: pick?.leave_after ?? null,
+      reach_by: pick?.reach_by ?? null,
+      ...next,
+    });
 
   if (!segmentComplete(seg)) {
     return (
@@ -185,17 +356,15 @@ function TimesCard({ seg, index, count, pick, onPick, showErrors }) {
         <span className={`rounded-full px-2 py-0.5 text-[10.5px] font-extrabold ${done ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
           {done
             ? '✓ Chosen'
-            : !isBus || windows.length
-              ? !windows.length
-                ? 'Choose a time'
-                : 'Choose a bus type'
-              : !types.length
-                ? 'Choose a time and bus type'
-                : 'Choose a time'}
+            : !isBus || types.length
+              ? 'Choose a time'
+              : timesOk
+                ? 'Choose a bus type'
+                : 'Choose a time and bus type'}
         </span>
       </div>
 
-      <TimeChips seg={seg} windows={windows} onToggle={(code) => save({ time_windows: flip(windows, code, TIME_WINDOWS.map((w) => w.code)) })} />
+      <JourneyTimes seg={seg} pick={pick} onChange={save} showErrors={showErrors} />
 
       {isBus ? (
       <div className="space-y-1.5 px-3 py-2.5">
@@ -228,7 +397,7 @@ function TimesCard({ seg, index, count, pick, onPick, showErrors }) {
       <div className="border-t border-slate-100 bg-slate-50 px-3 py-1.5 text-[11.5px] text-slate-500">
         {isBus
           ? 'There’s no bus search: the travel desk finds and books the bus.'
-          : 'There’s no train search: the travel desk books a train at these times, in a class your level allows.'}
+          : 'There’s no train search: the travel desk books a train that fits these times, in a class your level allows.'}
       </div>
     </div>
   );
@@ -237,7 +406,7 @@ function TimesCard({ seg, index, count, pick, onPick, showErrors }) {
 function LegCard({ seg, index, count, pick, onPick, showErrors, paused, search }) {
   const windows = pick?.time_windows || [];
   const searches = useSearches(seg, windows, paused, search);
-  const done = pickDone(pick);
+  const done = pickDone(pick, seg);
   const loading = searches.filter((s) => s.status === 'loading');
   const waiting = searches.filter((s) => s.status === 'waiting');
   const failed = searches.filter((s) => s.status === 'failed');
@@ -480,7 +649,7 @@ export default function LegPicker({ segments, picks, onChange, showErrors, pause
   // Only flights are searched; train and bus legs just say when (and what kind of bus).
   const anySearch = modes.has('FLIGHT');
   const what = modes.size === 1 ? MODE_PLURAL[[...modes][0]] || 'options' : 'how you’ll travel';
-  const left = segments.filter((s) => segmentComplete(s) && !pickDone(picks[s.key])).length;
+  const left = segments.filter((s) => segmentComplete(s) && !pickDone(picks[s.key], s)).length;
   return (
     <section className="space-y-2" aria-label="Choose your options">
       <p className={EYEBROW}>
@@ -505,9 +674,9 @@ export default function LegPicker({ segments, picks, onChange, showErrors, pause
       {showErrors && left ? (
         <p role="alert" className="text-xs font-semibold text-rose-600">
           {allBus
-            ? `Choose a time and bus type for ${left === 1 ? 'the leg' : `${left} legs`} above.`
+            ? `Fill in Leave after or Reach by, and a bus type, for ${left === 1 ? 'the leg' : `${left} legs`} above.`
             : !anySearch
-              ? `Choose when you want to leave for ${left === 1 ? 'the leg' : `${left} legs`} above.`
+              ? `Fill in Leave after or Reach by for ${left === 1 ? 'the leg' : `${left} legs`} above.`
               : `Complete ${left === 1 ? 'the leg' : `${left} legs`} above: choose an option, or describe what you want.`}
         </p>
       ) : null}

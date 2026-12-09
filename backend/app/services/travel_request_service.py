@@ -13,7 +13,7 @@ import logging
 import re
 import secrets
 from collections.abc import Sequence
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from uuid import uuid4
@@ -26,7 +26,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core import storage as file_storage
 from app.core.config import settings
-from app.core.timezone import format_date, now_ist, today_ist
+from app.core.timezone import format_date, format_time, format_weekday_date, now_ist, today_ist
 from app.models.auth import Delegation, Role, User
 from app.models.employee import AuditLog, Employee
 from app.models.policy import CityGroup, CityGroupTier, ImpactLevel
@@ -255,6 +255,96 @@ def clean_time_windows(windows) -> list[str]:
     """Known window codes, in the day's order, each once."""
     wanted = {str(w or "").strip().upper() for w in (windows or [])}
     return [code for code in TIME_WINDOWS if code in wanted]
+
+
+# Train and bus legs (since 08/12/2026, in place of the 6-hour windows): the earliest the traveller
+# can leave and/or the latest they must arrive, each a date AND a time, so an overnight journey can't
+# be misread. Stored as "YYYY-MM-DDTHH:MM" (IST). At least one is needed, either will do (user,
+# 08/12/2026). Leave after is on the leg's date or the day after; Reach by is later than Leave after
+# and within JOURNEY_MAX_DAYS of it (the longest trains take about 3 days) — or, on its own, within
+# JOURNEY_MAX_DAYS of the leg's date.
+JOURNEY_TIME_FORMAT = "%Y-%m-%dT%H:%M"
+JOURNEY_MAX_DAYS = 4
+# What the form sends for a field left without a time: its date (the form fills that in) or nothing.
+_NO_TIME = re.compile(r"^(\d{4}-\d{2}-\d{2})?T?$")
+
+
+def parse_journey_time(value) -> datetime | None:
+    """'2026-12-23T19:00' → that datetime; None when it isn't a full date and time."""
+    try:
+        return datetime.strptime(str(value or "").strip()[:16], JOURNEY_TIME_FORMAT)
+    except ValueError:
+        return None
+
+
+def journey_time_text(value) -> str:
+    """'2026-12-23T19:00' → 'Wed, 23/12/2026, 7:00 pm' ('' when it isn't a full date and time)."""
+    when = parse_journey_time(value)
+    return f"{format_weekday_date(when)}, {format_time(when)}" if when else ""
+
+
+def _as_day(value) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value or "")[:10])
+    except ValueError:
+        return None
+
+
+def _journey_value(raw, label: str, leg_name: str) -> datetime | None:
+    """One of a leg's journey times: None when it wasn't filled in (no time given), else the date and time."""
+    text = str(raw or "").strip()
+    if _NO_TIME.match(text):
+        return None
+    when = parse_journey_time(text)
+    if when is None:
+        raise HTTPException(status_code=422, detail=f"Give {label} a date and a time for {leg_name}")
+    return when
+
+
+def _journey_times(pick: dict, leg_name: str, leg_day: date | None) -> dict:
+    """A train or bus leg's Leave after / Reach by (one or both), checked; {leave_after, reach_by} to
+    store, each "YYYY-MM-DDTHH:MM" or None."""
+    leave = _journey_value(pick.get("leave_after"), "Leave after", leg_name)
+    reach = _journey_value(pick.get("reach_by"), "Reach by", leg_name)
+    if leave is None and reach is None:
+        raise HTTPException(
+            status_code=422, detail=f"Fill in Leave after or Reach by (or both) for {leg_name}"
+        )
+    if leave is not None and leg_day is not None and not leg_day <= leave.date() <= leg_day + timedelta(days=1):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Leave after for {leg_name} should be on {format_weekday_date(leg_day)} (its travel date) "
+            "or the day after",
+        )
+    if leave is not None and reach is not None:
+        if reach <= leave:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Reach by must be later than Leave after for {leg_name}. For an overnight journey, choose "
+                "the next day's date",
+            )
+        if reach - leave > timedelta(days=JOURNEY_MAX_DAYS):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Reach by is more than {JOURNEY_MAX_DAYS} days after Leave after for {leg_name}. "
+                "Check the dates",
+            )
+    elif reach is not None and leg_day is not None:
+        last = leg_day + timedelta(days=JOURNEY_MAX_DAYS)
+        if not leg_day <= reach.date() <= last:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Reach by for {leg_name} should be between {format_weekday_date(leg_day)} (its travel "
+                f"date) and {format_weekday_date(last)}",
+            )
+    return {
+        "leave_after": leave.strftime(JOURNEY_TIME_FORMAT) if leave else None,
+        "reach_by": reach.strftime(JOURNEY_TIME_FORMAT) if reach else None,
+    }
 
 
 def _minutes(clock: str) -> int | None:
@@ -836,16 +926,35 @@ def _leg_mode(seq: int, *, trip_type: str, mode: str | None, legs: list | None) 
     return mode_text
 
 
+def _leg_days(trip_type: str, travel_date, return_date, legs: list | None, count: int) -> dict[int, date | None]:
+    """Each ticketable leg's travel date, by seq (None when it isn't known)."""
+    if trip_type == TripType.MULTI_CITY.value and legs:
+        days = {}
+        for i, leg in enumerate(legs[:count]):
+            value = leg.get("travel_date") if isinstance(leg, dict) else getattr(leg, "travel_date", None)
+            days[i + 1] = _as_day(value)
+        return days
+    return {1: _as_day(travel_date), 2: _as_day(return_date)}
+
+
 def validate_leg_picks(
-    picks: list | None, *, trip_type: str, return_date: date | None, legs: list | None, mode: str | None = None
+    picks: list | None,
+    *,
+    trip_type: str,
+    return_date: date | None,
+    legs: list | None,
+    mode: str | None = None,
+    travel_date: date | None = None,
 ) -> list[dict]:
     """One choice per ticketable leg is required: for a flight leg a picked option, or a short note
-    saying what they'd like instead; for a train leg (not searched since 2026-11-23) when they want
-    to leave; for a bus leg (never searched) when they want to leave and what kind of bus. Returns
-    the cleaned list to store."""
+    saying what they'd like instead; for a train leg (not searched since 2026-11-23) when they can
+    leave and/or when they must arrive — at least one — each a date and time (since 2026-12-08;
+    before, 6-hour windows);
+    for a bus leg (never searched) the same, and what kind of bus. Returns the cleaned list to store."""
     from app.services.travel_option_finder import _clean
 
     count = _expected_leg_count(trip_type, return_date, legs)
+    leg_days = _leg_days(trip_type, travel_date, return_date, legs, count)
     by_seq: dict[int, dict] = {}
     for raw in picks or []:
         pick = raw.model_dump() if hasattr(raw, "model_dump") else dict(raw or {})
@@ -864,19 +973,17 @@ def validate_leg_picks(
         windows = clean_time_windows(pick.get("time_windows"))
         leg_mode = _leg_mode(seq, trip_type=trip_type, mode=mode, legs=legs)
         if leg_mode == TravelRequestMode.TRAIN.value:
-            # Trains aren't searched: the traveller says when they want to leave, and whoever
-            # books finds a train in a class their level allows.
-            if not windows:
-                raise HTTPException(status_code=422, detail=f"Choose when you want to leave for {leg_name}")
-            cleaned.append({"seq": seq, "choice": "times", "option": None, "note": None, "time_windows": windows})
+            # Trains aren't searched: the traveller says when they can leave and when they must
+            # arrive, and whoever books finds a train in between, in a class their level allows.
+            times = _journey_times(pick, leg_name, leg_days.get(seq))
+            cleaned.append({"seq": seq, "choice": "times", "option": None, "note": None, "time_windows": [], **times})
         elif leg_mode == TravelRequestMode.BUS.value:
+            times = _journey_times(pick, leg_name, leg_days.get(seq))
             bus_types = clean_bus_types(pick.get("bus_types"))
-            if not windows:
-                raise HTTPException(status_code=422, detail=f"Choose when you want to leave for {leg_name}")
             if not bus_types:
                 raise HTTPException(status_code=422, detail=f"Choose a bus type for {leg_name}")
             cleaned.append(
-                {"seq": seq, "choice": "bus", "option": None, "note": None, "time_windows": windows,
+                {"seq": seq, "choice": "bus", "option": None, "note": None, "time_windows": [], **times,
                  "bus_types": bus_types}
             )
         elif pick.get("choice") == "own":
@@ -1441,7 +1548,7 @@ async def create_travel_request(
     booked_by = clean_booked_by(booked_by)
     # A trip the employee already booked has no flight, train or bus to choose.
     picks = [] if booked_by == BOOKED_BY_SELF else validate_leg_picks(
-        leg_picks, trip_type=trip_type, return_date=return_date, legs=legs, mode=mode_val
+        leg_picks, trip_type=trip_type, return_date=return_date, legs=legs, mode=mode_val, travel_date=travel_date
     )
     ident, save_id = await _traveller_details(user_id, traveller_id, db)
 
@@ -1608,7 +1715,7 @@ async def create_travel_request_with_exception(
     )
     clean_by = clean_booked_by(booked_by)
     picks = [] if clean_by == BOOKED_BY_SELF else validate_leg_picks(
-        leg_picks, trip_type=trip_type, return_date=return_date, legs=legs, mode=mode_val
+        leg_picks, trip_type=trip_type, return_date=return_date, legs=legs, mode=mode_val, travel_date=travel_date
     )
     ident, save_id = await _traveller_details(user_id, traveller_id, db)
 
@@ -3012,6 +3119,9 @@ def agent_leg_pick(req: TravelRequest, seq: int) -> dict | None:
         "choice": pick.get("choice"),
         "note": pick.get("note"),
         "time_windows": clean_time_windows(pick.get("time_windows")),
+        # Train and bus legs: the earliest they can leave, the latest they must arrive (date + time).
+        "leave_after": pick.get("leave_after"),
+        "reach_by": pick.get("reach_by"),
         "bus_types": clean_bus_types(pick.get("bus_types")),
         "searched_at": pick.get("searched_at"),
         "option": options[0] if options else None,

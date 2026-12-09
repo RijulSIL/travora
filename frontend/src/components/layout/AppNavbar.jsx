@@ -129,7 +129,7 @@ export default function AppNavbar({ onOpenSidebar }) {
       /* proceed with local logout */
     }
     clearSession();
-    navigate('/', { replace: true });
+    navigate('/signed-out', { replace: true });
   };
 
   // Replaying a welcome tour (components/tour): they run on Home.

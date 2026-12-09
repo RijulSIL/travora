@@ -31,6 +31,17 @@ class Settings(BaseSettings):
     trusted_device_expire_days: int = 30
     refresh_cookie_secure: bool = False
     refresh_cookie_samesite: str = "lax"
+    # Sign in with Microsoft (Entra ID): the app registration's Directory (tenant) ID and
+    # Application (client) ID. With both set the login page shows "Sign in with Microsoft"; only
+    # people who already have an active Travora account get in (microsoft_auth_service).
+    microsoft_tenant_id: str = ""
+    microsoft_client_id: str = ""
+    # Sent to Microsoft as domain_hint, so it goes straight to the company's sign-in. Empty: not sent.
+    microsoft_domain_hint: str = "adventz.com"
+    # Email + password sign-in (with its emailed code). False: Microsoft only, except the
+    # ADMIN_EMAIL account, kept as a backup sign-in at /login?password=1. Ignored (passwords stay
+    # on) while Microsoft sign-in isn't set up, so nobody is ever locked out by it.
+    password_login_enabled: bool = True
     encryption_key: str | None = None
     cors_origins: str | list[str] = "http://localhost:3000"
 

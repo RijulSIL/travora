@@ -21,7 +21,7 @@ const INFO = {
   user_welcome: {
     name: 'Welcome email',
     when: 'Sent to a new person when they’re added (Add user or CSV import), and when you click Resend.',
-    extra: 'Their sign-in details (email, temporary password, role, department, manager) and a Sign in button are always added below your message.',
+    extra: 'Their sign-in details (the Microsoft work account to use — or, until Sign in with Microsoft is set up, their email and the temporary password — plus role, department, manager) and an Open Travora button are always added below your message.',
     to: 'rohan.malhotra@example.com',
     vars: {
       name: 'Rohan Malhotra',

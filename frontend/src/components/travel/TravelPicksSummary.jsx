@@ -1,6 +1,6 @@
 import { formatWeekdayDate } from '../../utils/formatters';
 import { EYEBROW } from '../approvals/ApprovalDetail';
-import { busTypesText, leaveWindowsText, pickedOptions, RANK } from './travelRequestView';
+import { busTypesText, journeyLines, leaveWindowsText, pickedOptions, RANK } from './travelRequestView';
 
 /*
  * The traveler's flight/train/bus choice for each leg (request.leg_picks), on the approval
@@ -50,6 +50,11 @@ export default function TravelPicksSummary({ request, name }) {
                   <b className="text-ink">
                     {pick.choice === 'times' ? 'Any train in their class' : busTypesText(pick.bus_types) || 'Any bus'}
                   </b>
+                  {journeyLines(pick).map((line) => (
+                    <div key={line} className="text-[11.5px] text-slate-500">
+                      {line}
+                    </div>
+                  ))}
                 </div>
               ) : pick?.choice === 'own' ? (
                 <div>
@@ -77,7 +82,7 @@ export default function TravelPicksSummary({ request, name }) {
               ) : (
                 <div className="italic text-slate-400">No choice recorded</div>
               )}
-              {leaveWindowsText(pick?.time_windows) ? (
+              {pick?.choice !== 'bus' && pick?.choice !== 'times' && leaveWindowsText(pick?.time_windows) ? (
                 <div className="text-[11.5px] text-slate-500">Wanted to leave {leaveWindowsText(pick.time_windows)}</div>
               ) : null}
             </div>

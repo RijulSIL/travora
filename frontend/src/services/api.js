@@ -17,6 +17,7 @@ let refreshPromise = null;
 const CREDENTIAL_CHECK_URLS = [
   '/auth/refresh',
   '/auth/login',
+  '/auth/microsoft',
   '/auth/forgot-password',
   '/auth/reset-password',
   '/auth/change-password',

@@ -1,5 +1,5 @@
 import { dayOf, daysBetween, shortDate, today, weekdayDate } from '../home/HomeParts';
-import { formatRole } from '../../utils/formatters';
+import { formatRole, formatTime, formatWeekdayDate } from '../../utils/formatters';
 import { awaitingSelfTickets } from './selfTickets';
 
 /*
@@ -43,6 +43,27 @@ export const leaveWindowsText = (codes) =>
   TIME_WINDOWS.filter((w) => (codes || []).includes(w.code))
     .map((w) => w.label)
     .join(' or ');
+
+// A train or bus leg's Leave after / Reach by: 'YYYY-MM-DDTHH:MM' in IST (since 08/12/2026; the
+// server checks them in travel_request_service._journey_times).
+const JOURNEY_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+export const isJourneyTime = (value) => JOURNEY_TIME.test(value || '');
+
+/** '2026-12-23T19:00' → 'Wed, 23/12/2026, 7:00 pm' ('' unless it's a full date and time). */
+export const journeyTimeText = (value) => (isJourneyTime(value) ? `${formatWeekdayDate(value)}, ${formatTime(value)}` : '');
+
+/**
+ * When a train or bus leg should run, as lines to show: ['Leave after Wed, 23/12/2026, 7:00 pm',
+ * 'Reach by Thu, 24/12/2026, 7:30 am']; for a pick made before 08/12/2026, its time windows
+ * ['Wanted to leave 6 PM–12 AM']; [] when there's neither.
+ */
+export function journeyLines(pick) {
+  const leave = journeyTimeText(pick?.leave_after);
+  const reach = journeyTimeText(pick?.reach_by);
+  if (leave || reach) return [leave && `Leave after ${leave}`, reach && `Reach by ${reach}`].filter(Boolean);
+  const when = leaveWindowsText(pick?.time_windows);
+  return when ? [`Wanted to leave ${when}`] : [];
+}
 
 const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 

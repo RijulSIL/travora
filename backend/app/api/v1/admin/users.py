@@ -1111,6 +1111,9 @@ async def delete_user(
         user.email = f"deleted-user-{user.id}@deleted.invalid"
         user.full_name = DELETED_NAME
         user.hashed_password = None
+        # Unlinked from their Microsoft account, so it can't sign in to this row (and it can be
+        # linked to a new account for them if they're added again).
+        user.microsoft_oid = None
         user.is_active = False
         user.is_manager = False
         user.mfa_verified = False

@@ -601,8 +601,9 @@ def request_state(req: TravelRequest) -> SimpleNamespace:
     )
 
 
-def validate_one_pick(pick: dict, *, seq: int, mode: str, count: int) -> dict:
-    """One leg's choice, checked as on the travel request form (validate_leg_picks)."""
+def validate_one_pick(pick: dict, *, seq: int, mode: str, count: int, day=None) -> dict:
+    """One leg's choice, checked as on the travel request form (validate_leg_picks). `day`: the
+    leg's travel date (a train or bus leg's Leave after is on it or the day after)."""
     from app.services.travel_request_service import validate_leg_picks
 
     try:
@@ -610,7 +611,7 @@ def validate_one_pick(pick: dict, *, seq: int, mode: str, count: int) -> dict:
             [{**pick, "seq": 1}],
             trip_type=TripType.MULTI_CITY.value,
             return_date=None,
-            legs=[{"travel_mode": mode}],
+            legs=[{"travel_mode": mode, "travel_date": day}],
             mode=mode,
         )[0]
     except HTTPException as exc:
@@ -773,7 +774,9 @@ async def plan_travel_edit(
             if pick is None:
                 leg_name = "the trip" if len(segments) == 1 else f"leg {seq}"
                 raise HTTPException(status_code=422, detail=f"Choose a flight, train or bus for {leg_name}")
-            picks[seq] = validate_one_pick(pick, seq=seq, mode=_mode(s["mode"]), count=len(segments))
+            picks[seq] = validate_one_pick(
+                pick, seq=seq, mode=_mode(s["mode"]), count=len(segments), day=s.get("travel_date")
+            )
 
     travel_type = _mode(data.travel_type) or TravelRequestTravelType.NON_PROJECT.value
     if travel_type not in TRAVEL_TYPE_LABELS:
@@ -839,6 +842,8 @@ def _pick_key(pick: dict | None) -> tuple:
         " ".join(str(pick.get("note") or "").split()),
         tuple(clean_time_windows(pick.get("time_windows"))),
         tuple(clean_bus_types(pick.get("bus_types"))),
+        str(pick.get("leave_after") or ""),
+        str(pick.get("reach_by") or ""),
     )
 
 

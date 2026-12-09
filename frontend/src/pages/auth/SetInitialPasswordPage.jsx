@@ -67,7 +67,7 @@ export default function SetInitialPasswordPage() {
       /* proceed with local sign-out */
     }
     clearSession();
-    navigate('/', { replace: true });
+    navigate('/signed-out', { replace: true });
   };
 
   const onType = (setter) => (e) => {

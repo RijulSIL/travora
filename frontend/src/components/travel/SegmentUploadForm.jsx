@@ -1,7 +1,7 @@
 import { CheckCircle2, Clock, Plane, Train, Bus, FileText } from 'lucide-react';
 
 import { formatDate } from '../../utils/formatters';
-import { busTypesText, leaveWindowsText, pickedOptions, RANK } from './travelRequestView';
+import { busTypesText, journeyLines, leaveWindowsText, pickedOptions, RANK } from './travelRequestView';
 
 /**
  * The per-leg ticket upload form shared by the Travel Desk's own page (TravelDeskPage.jsx) and
@@ -27,7 +27,8 @@ export const EMPTY_UPLOAD_FIELDS = {
 
 /** What the traveler chose for this leg when requesting: up to three flights from the schedules,
  * best first (whoever books takes the first one available), or their own description; for a train
- * or bus, when they want to leave. A suggestion — whoever books checks fare and seats first. */
+ * or bus, when they can leave and when they must arrive (each a date and time; older requests: a
+ * time window). A suggestion — whoever books checks fare and seats first. */
 export function TravelerPick({ pick }) {
   const options = pickedOptions(pick);
   if (!pick || (!['own', 'bus', 'times'].includes(pick.choice) && !options.length)) return null;
@@ -47,7 +48,11 @@ export function TravelerPick({ pick }) {
           <span className="font-semibold text-slate-800">
             {pick.choice === 'times' ? 'Any train in the traveler’s class' : busTypesText(pick.bus_types) || 'Any bus'}
           </span>
-          {when ? <span className="block text-[11px] text-slate-500">Wanted to leave {when}</span> : null}
+          {journeyLines(pick).map((line) => (
+            <span key={line} className="block text-[11px] text-slate-600">
+              {line}
+            </span>
+          ))}
         </div>
       </div>
     );

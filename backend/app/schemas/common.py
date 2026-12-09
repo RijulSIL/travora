@@ -23,6 +23,12 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class MicrosoftLoginRequest(BaseModel):
+    # The ID token the browser got from Microsoft, and the nonce it made for that sign-in.
+    id_token: str = Field(max_length=20000)
+    nonce: str | None = Field(default=None, max_length=200)
+
+
 class MFAVerifyRequest(BaseModel):
     mfa_token: str
     otp_code: str

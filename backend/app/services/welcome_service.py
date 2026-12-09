@@ -1,11 +1,15 @@
 # ruff: noqa: E501 — the email's inline-styled HTML (email clients ignore stylesheets) runs long.
 """The welcome email for people added to Travora (Add user, CSV import, Resend in User
-management). Everyone added starts with TEMPORARY_PASSWORD and must set their own at their first
-sign-in (users.must_change_password).
+management). Everyone added starts with TEMPORARY_PASSWORD (users.must_change_password).
+
+With Sign in with Microsoft set up (since 09/12/2026) the email tells them to sign in with their
+Microsoft work account and shows no password; otherwise it gives the temporary password, which they
+replace with their own at their first sign-in.
 
 The subject and message come from the editable "user_welcome" notification template; the details
-(sign-in email, temporary password, role, department, manager) and the Sign in button are always
-added below the message, so nobody gets a welcome email without their sign-in details.
+(sign-in email, how to sign in or the temporary password, role, department, manager) and the Sign in
+button are always added below the message, so nobody gets a welcome email without their sign-in
+details.
 
 Many at once (User management → select people → Send welcome email): one shared email instead of
 one each — addressed to the admin sending it, with everyone selected in Bcc (so nobody sees the
@@ -27,6 +31,7 @@ from app.models.auth import User
 from app.models.claim_workflow import NotificationTemplate
 from app.models.employee import Employee
 from app.models.expense_category import CompanyProfile
+from app.services.microsoft_auth_service import microsoft_configured
 from app.services.notification_service import send_email_async
 
 TEMPORARY_PASSWORD = "Welcome@123"
@@ -49,7 +54,23 @@ _ROLE_NAMES = {
 }
 
 _DEFAULT_SUBJECT = "Welcome to Travora, {{first_name}}"
-_DEFAULT_BODY = (
+# Used when the "user_welcome" template has no message saved. The Microsoft one is also what
+# migration e1c4a7b9d2f6 put in the saved template (where it hadn't been edited).
+_DEFAULT_BODY_MICROSOFT = (
+    "Hi {{first_name}},\n\nYour Travora account is ready. Travora is where you raise travel requests, "
+    "claim expenses and follow them through approval and payment.\n\nYour first sign-in\n"
+    "1. Click Open Travora below.\n"
+    "2. If Microsoft asks, sign in with your work account. There's no separate Travora password.\n"
+    "3. Add your meal preference and ID for travel, then take a 2-minute tour of Travora.\n\n"
+    "Didn't expect this email? Contact your HR or IT team."
+)
+
+
+def _login_link() -> str:
+    """Where the email's button goes. With Microsoft sign-in, the site itself: it signs them in
+    straight away (silently if they're already signed in to Microsoft). Otherwise the login page."""
+    return f"{settings.app_url}/" if microsoft_configured() else f"{settings.app_url}/login"
+_DEFAULT_BODY_PASSWORD = (
     "Hi {{first_name}},\n\nYour Travora account is ready.\n\nYour first sign-in\n"
     "1. Sign in with your email and the temporary password below.\n2. Enter the code we email you.\n"
     "3. Set your own password. The temporary one stops working after that.\n"
@@ -94,7 +115,7 @@ async def _values(user: User, db: AsyncSession) -> dict[str, str]:
         "department": (employee.department if employee else None) or "",
         "manager": manager_name or "",
         "company_name": (profile.company_name if profile else "") or "",
-        "login_link": f"{settings.app_url}/login",
+        "login_link": _login_link(),
     }
 
 
@@ -163,21 +184,29 @@ def _message_html(message: str) -> tuple[str, str]:
     return "".join(before), "".join(after)
 
 
-def _html(message: str, values: dict[str, str]) -> str:
+def _html(message: str, values: dict[str, str], microsoft: bool) -> str:
     e = {k: html.escape(v) for k, v in values.items()}
     body, small_print = _message_html(message)
     sign_in = f'<span style="font-size:15px;font-weight:700;color:{_INK};">{e["email"]}</span>'
     if values["email"] == SHARED_SIGN_IN_EMAIL:
         sign_in += f'<div style="font-size:12px;line-height:18px;color:{_MUTED};margin-top:2px;">The address this email came to.</div>'
-    details = [
-        ("Sign-in email", sign_in),
-        (
-            "Temporary password",
-            f'<span style="display:inline-block;padding:6px 12px;border:1px dashed {_BRAND};border-radius:8px;'
-            f"background:#ffffff;font-family:'SFMono-Regular',Consolas,'Courier New',monospace;font-size:17px;"
-            f'font-weight:700;letter-spacing:1px;color:{_INK};">{e["temporary_password"]}</span>',
-        ),
-    ]
+    if microsoft:
+        # Which account to use is all they need; the steps and the button say the rest.
+        details = [("Microsoft work account", sign_in)]
+        button = "Open Travora"
+        preheader = "Your Travora account is ready. Sign in with your Microsoft work account."
+    else:
+        details = [
+            ("Sign-in email", sign_in),
+            (
+                "Temporary password",
+                f'<span style="display:inline-block;padding:6px 12px;border:1px dashed {_BRAND};border-radius:8px;'
+                f"background:#ffffff;font-family:'SFMono-Regular',Consolas,'Courier New',monospace;font-size:17px;"
+                f'font-weight:700;letter-spacing:1px;color:{_INK};">{e["temporary_password"]}</span>',
+            ),
+        ]
+        button = "Sign in to Travora"
+        preheader = "Your Travora account is ready. Sign in with your work email and the temporary password inside."
     for label, key in (("Role", "role"), ("Department", "department"), ("Reports to", "manager")):
         if e[key]:
             details.append((label, f'<span style="font-size:14px;color:{_INK};">{e[key]}</span>'))
@@ -191,7 +220,6 @@ def _html(message: str, values: dict[str, str]) -> str:
     heading = f"Welcome aboard, {e['first_name']}" if e["first_name"] else "Welcome aboard"
     company = e["company_name"]
     sender = f"Sent by {company} through Travora." if company else "Sent by Travora."
-    preheader = "Your Travora account is ready. Sign in with your work email and the temporary password inside."
     small_print_row = (
         f'<tr><td align="center" style="padding:14px 32px 0 32px;text-align:center;">{small_print}</td></tr>'
         if small_print
@@ -233,7 +261,7 @@ def _html(message: str, values: dict[str, str]) -> str:
     <tr><td align="center" style="padding:22px 32px 6px 32px;">
       <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
         <td bgcolor="{_BRAND}" style="border-radius:10px;background:{_BRAND};">
-          <a href="{e["login_link"]}" style="display:inline-block;padding:14px 34px;font-size:15px;line-height:20px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:10px;">Sign in to Travora &rarr;</a>
+          <a href="{e["login_link"]}" style="display:inline-block;padding:14px 34px;font-size:15px;line-height:20px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:10px;">{button} &rarr;</a>
         </td>
       </tr></table>
       <div style="font-size:12px;line-height:18px;color:{_MUTED};margin-top:14px;">Button not working? Paste this link into your browser:<br>
@@ -258,21 +286,27 @@ async def _build(values: dict[str, str], db: AsyncSession) -> tuple[str, str, st
     template = (
         await db.execute(select(NotificationTemplate).where(NotificationTemplate.template_key == TEMPLATE_KEY))
     ).scalar_one_or_none()
+    microsoft = microsoft_configured()
+    default_body = _DEFAULT_BODY_MICROSOFT if microsoft else _DEFAULT_BODY_PASSWORD
     subject_template = template.subject if template and template.subject else _DEFAULT_SUBJECT
-    body_template = template.body_text if template and template.body_text else _DEFAULT_BODY
+    body_template = template.body_text if template and template.body_text else default_body
     if not values["first_name"]:
         subject_template, body_template = _without_names(subject_template), _without_names(body_template)
     subject = _render(subject_template, values)
     message = _render(body_template, values)
-    details = [f"Sign-in email: {values['email']}", f"Temporary password: {values['temporary_password']}"]
+    if microsoft:
+        details = [f"Microsoft work account: {values['email']}"]
+    else:
+        details = [f"Sign-in email: {values['email']}", f"Temporary password: {values['temporary_password']}"]
     if values["role"]:
         details.append(f"Role: {values['role']}")
     if values["department"]:
         details.append(f"Department: {values['department']}")
     if values["manager"]:
         details.append(f"Reports to: {values['manager']}")
-    text = f"{message}\n\n" + "\n".join(details) + f"\n\nSign in: {values['login_link']}"
-    return subject, text, _html(message, values)
+    link_label = "Open Travora" if microsoft else "Sign in"
+    text = f"{message}\n\n" + "\n".join(details) + f"\n\n{link_label}: {values['login_link']}"
+    return subject, text, _html(message, values, microsoft)
 
 
 async def send_welcome_email(user: User, db: AsyncSession) -> bool:
@@ -299,7 +333,7 @@ async def _shared_values(db: AsyncSession) -> dict[str, str]:
         "department": "",
         "manager": "",
         "company_name": (profile.company_name if profile else "") or "",
-        "login_link": f"{settings.app_url}/login",
+        "login_link": _login_link(),
     }
 
 

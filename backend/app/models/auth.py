@@ -39,6 +39,10 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
     full_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     hashed_password: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Their Microsoft (Entra ID) account's object ID, saved at their first "Sign in with Microsoft"
+    # (matched by email then). Later sign-ins match on it, so a renamed email still gets in and
+    # someone later given the same email doesn't. Cleared when the user is anonymised.
+    microsoft_oid: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True, index=True)
     role: Mapped[Role] = mapped_column(Enum(Role, native_enum=False, length=50), nullable=False, default=Role.EMPLOYEE)
     mfa_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

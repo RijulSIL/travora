@@ -6,7 +6,7 @@ import { RouteTimeline } from '../approvals/ApprovalDetail';
 import { DateBox, dayOf, shortDate, today, weekdayDate } from '../home/HomeParts';
 import { travelRouteItems } from './TravelApprovalPanel';
 import TravellerId from './TravellerId';
-import { busTypesText, leaveWindowsText, MODE_NAME, pickedOptions, RANK, requestBanner, travelRef } from './travelRequestView';
+import { busTypesText, journeyLines, leaveWindowsText, MODE_NAME, pickedOptions, RANK, requestBanner, travelRef } from './travelRequestView';
 
 /*
  * The employee's Travel Requests page: one line per request (calendar date, route, where it
@@ -164,7 +164,11 @@ function PickLine({ pick }) {
       <span className="mt-0.5 block text-[11.5px] text-slate-600">
         You asked for:{' '}
         <b className="text-ink">{pick.choice === 'times' ? 'Any train in your class' : busTypesText(pick.bus_types) || 'Any bus'}</b>
-        {wanted}
+        {journeyLines(pick).map((line) => (
+          <span key={line} className="block text-[11px] text-slate-500">
+            {line}
+          </span>
+        ))}
       </span>
     );
   }

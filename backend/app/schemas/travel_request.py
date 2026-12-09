@@ -82,8 +82,11 @@ class LegPickIn(BaseModel):
     options: list[dict] = Field(default_factory=list, max_length=3)
     note: str | None = Field(default=None, max_length=500)
     searched_at: str | None = None
-    time_windows: list[str] = Field(default_factory=list, max_length=4)  # when they wanted to leave
+    time_windows: list[str] = Field(default_factory=list, max_length=4)  # flights: when they want to leave
     bus_types: list[str] = Field(default_factory=list, max_length=5)  # bus legs (choice "bus"): kinds of bus
+    # Train and bus legs: the earliest they can leave and the latest they must arrive, "YYYY-MM-DDTHH:MM".
+    leave_after: str | None = Field(default=None, max_length=32)
+    reach_by: str | None = Field(default=None, max_length=32)
 
 
 class TravelOptionSearchIn(BaseModel):

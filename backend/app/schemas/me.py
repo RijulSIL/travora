@@ -116,6 +116,9 @@ class MeOut(BaseModel):
     is_manager: bool = False
     # Still on the temporary password: the app shows "Set your password" before anything else.
     must_change_password: bool = False
+    # Whether they use a password at all (False once passwords are off and they sign in with
+    # Microsoft): the Profile page's Password card is only shown when they do.
+    password_login: bool = True
     # No meal preference or ID saved yet: the app asks for them next, before anything else.
     needs_traveller_profile: bool = False
     # VEG / NON_VEG, and the saved ID — travel requests are filled in from these.

@@ -56,6 +56,15 @@ def pick_lines(pick: dict | None) -> list[str]:
         lines.append(f"Bus: {kinds}")
     elif choice == "times":
         lines.append("Train: any train in a class the traveller is entitled to")
+    if choice in ("bus", "times"):
+        # Since 08/12/2026: the earliest they can leave and the latest they must arrive, with dates.
+        from app.services.travel_request_service import journey_time_text
+
+        leave, reach = journey_time_text(pick.get("leave_after")), journey_time_text(pick.get("reach_by"))
+        if leave:
+            lines.append(f"Leave after {leave}")
+        if reach:
+            lines.append(f"Reach by {reach}")
     elif choice == "own":
         if pick.get("note"):
             lines.append(f"“{pick['note']}”")

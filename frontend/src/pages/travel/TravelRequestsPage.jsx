@@ -622,7 +622,7 @@ export default function TravelRequestsPage() {
     try {
       if (!form.validateAll()) return;
       if (form.values.trip_type === 'MULTI_CITY' && form.values.legs.some((_, i) => legDateError(form.values.legs, i))) return;
-      if (bookedBy !== 'SELF' && pickSegments.some((seg) => !segmentComplete(seg) || !pickDone(legPicks[seg.key]))) {
+      if (bookedBy !== 'SELF' && pickSegments.some((seg) => !segmentComplete(seg) || !pickDone(legPicks[seg.key], seg))) {
         setShowPickErrors(true);
         pickerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return;

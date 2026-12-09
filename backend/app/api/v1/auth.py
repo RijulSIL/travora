@@ -12,6 +12,7 @@ from app.schemas.common import (
     ForgotPasswordRequest,
     LoginRequest,
     MFAVerifyRequest,
+    MicrosoftLoginRequest,
     ResetPasswordRequest,
     SetInitialPasswordRequest,
     TokenResponse,
@@ -34,9 +35,34 @@ from app.services.auth_service import (
     rotate_refresh_token,
     verify_login_otp,
 )
+from app.services.microsoft_auth_service import (
+    MICROSOFT_ONLY,
+    find_microsoft_user,
+    microsoft_login_config,
+    password_login_allowed,
+    verify_id_token,
+)
 from app.services.welcome_service import TEMPORARY_PASSWORD
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+def _microsoft_only() -> HTTPException:
+    return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=MICROSOFT_ONLY)
+
+
+async def _require_password_login(user_id: int, db: AsyncSession) -> None:
+    """Changing a password is refused once passwords are off for this person (Microsoft only)."""
+    user = await db.get(User, user_id)
+    if user is not None and not password_login_allowed(user.email):
+        raise _microsoft_only()
+
+
+@router.get("/login-options")
+async def login_options() -> dict:
+    """What the login page shows: the Microsoft button (with what it needs to start a sign-in) when
+    that's set up, and whether the email + password form is shown to everyone."""
+    return {"microsoft": microsoft_login_config(), "password_login": password_login_allowed(None)}
 
 
 @router.post("/forgot-password")
@@ -44,7 +70,9 @@ async def forgot_password(
     payload: ForgotPasswordRequest,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    await request_password_reset_otp(payload.email, db)
+    # Same answer when passwords are off for this email, so it tells nobody which emails exist.
+    if password_login_allowed(payload.email):
+        await request_password_reset_otp(payload.email, db)
     return {"message": "If an account with that email exists, an OTP has been sent."}
 
 
@@ -53,6 +81,8 @@ async def reset_password(
     payload: ResetPasswordRequest,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
+    if not password_login_allowed(payload.email):
+        raise _microsoft_only()
     await confirm_password_reset(payload.email, payload.otp_code, payload.new_password, db)
     return {"message": "Password successfully reset."}
 
@@ -63,6 +93,7 @@ async def change_password_request_otp(
     claims: dict = Depends(get_current_claims),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
+    await _require_password_login(int(claims["sub"]), db)
     await request_password_change_otp(int(claims["sub"]), payload.current_password, db)
     return {"message": "OTP sent to your email."}
 
@@ -75,6 +106,7 @@ async def change_password_confirm(
     refresh_token: str | None = Cookie(default=None),
     x_refresh_token: str | None = Header(default=None),
 ) -> dict[str, str]:
+    await _require_password_login(int(claims["sub"]), db)
     # Other sessions are signed out; this one (its refresh token) stays.
     await confirm_password_change(
         int(claims["sub"]),
@@ -100,6 +132,8 @@ async def set_initial_password(
     user = await db.get(User, int(claims["sub"]))
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if not password_login_allowed(user.email):
+        raise _microsoft_only()
     if not user.must_change_password:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="Your password is already set — change it from your profile"
@@ -146,6 +180,8 @@ async def login(
     db: AsyncSession = Depends(get_db),
     device_token: str | None = Cookie(default=None),
 ) -> dict:
+    if not password_login_allowed(payload.email):
+        raise _microsoft_only()
     user = await authenticate_user(payload.email, payload.password, db)
 
     # Skip the OTP when it's switched off (LOGIN_OTP_ENABLED=false, for testing) or this device has
@@ -229,6 +265,40 @@ async def verify_otp(
 
 
 
+@router.post("/microsoft", response_model=TokenResponse)
+async def microsoft_login(
+    payload: MicrosoftLoginRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Sign in with Microsoft: the browser's Microsoft ID token in, a Travora session out — only for
+    someone who already has an active account. Microsoft did the checking (its own MFA included),
+    so there's no emailed code."""
+    claims = await verify_id_token(payload.id_token, payload.nonce)
+    user = await find_microsoft_user(claims, db)
+    if user.must_change_password:
+        # Still on the temporary password from the welcome email: they don't need a password now,
+        # and the temporary one (the same for everyone) stops working.
+        user.hashed_password = None
+        user.must_change_password = False
+    refresh_token = await create_refresh_token(user.id, db)
+    user.last_login_at = now_ist()
+    await db.commit()
+    access_token = create_access_token(user.id, user.role, mfa_verified=True)
+    _set_refresh_cookie(response, refresh_token)
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {
+            "id": user.id,
+            "email": user.email,
+            "full_name": user.full_name,
+            "role": user.role.value,
+        },
+        "refresh_token": refresh_token,
+    }
+
+
 @router.post("/refresh", response_model=TokenResponse)
 async def refresh_access_token(
     response: Response,
@@ -245,8 +315,8 @@ async def refresh_access_token(
     new_refresh, user = await rotate_refresh_token(token, db)
     await db.commit()
     _set_refresh_cookie(response, new_refresh)
-    # A refresh token is only ever issued at the end of a full login (password + OTP, or password
-    # alone when OTP is switched off), so the session it renews was already verified.
+    # A refresh token is only ever issued at the end of a full login (Microsoft, password + OTP, or
+    # password alone when OTP is switched off), so the session it renews was already verified.
     access_token = create_access_token(user.id, user.role, mfa_verified=True)
     return {
         "access_token": access_token,

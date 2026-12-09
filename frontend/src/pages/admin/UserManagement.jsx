@@ -15,6 +15,7 @@ import { useSetPageTitle } from '../../context/PageTitleContext';
 import useToast from '../../hooks/useToast';
 import { usePagination } from '../../hooks/usePagination';
 import { adminApi } from '../../services/adminApi';
+import { getLoginOptions } from '../../services/microsoftAuth';
 import { reimbursementApi } from '../../services/reimbursementApi';
 import { useAuthStore } from '../../store/authStore';
 import { formatDate, formatDatetime, formatRole, todayIst } from '../../utils/formatters';
@@ -183,6 +184,15 @@ export default function UserManagement() {
   const [moveBeforeDeactivate, setMoveBeforeDeactivate] = useState(null);
   const [movedNote, setMovedNote] = useState('');
   const [importOpen, setImportOpen] = useState(false);
+  // Sign in with Microsoft set up: new people sign in with it, and their welcome email says so
+  // instead of giving the temporary password (backend welcome_service).
+  const [microsoftSignIn, setMicrosoftSignIn] = useState(false);
+
+  useEffect(() => {
+    getLoginOptions()
+      .then((options) => setMicrosoftSignIn(Boolean(options?.microsoft)))
+      .catch(() => {});
+  }, []);
 
   const loadManagers = useCallback(() => {
     adminApi
@@ -568,7 +578,11 @@ export default function UserManagement() {
             <input type="email" required className={FIELD} value={createForm.email} onChange={(e) => setCreateForm({ ...createForm, email: e.target.value })} />
           </label>
           <div className="col-span-full rounded-[10px] border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-700">
-            They start with the password <b className="font-mono text-ink">{TEMPORARY_PASSWORD}</b> and must set their own the first time they sign in.
+            {microsoftSignIn ? (
+              <>They sign in with their Microsoft work account (<b className="text-ink">Sign in with Microsoft</b>), so there&apos;s no password to give them. Their welcome email tells them how.</>
+            ) : (
+              <>They start with the password <b className="font-mono text-ink">{TEMPORARY_PASSWORD}</b> and must set their own the first time they sign in.</>
+            )}
           </div>
           <Group>Role &amp; level</Group>
           <label className="block">
@@ -805,7 +819,12 @@ export default function UserManagement() {
           {waitingFirstSignIn(selected) ? (
             <div className="flex flex-col gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-900">
               <div>
-                <b className="text-ink">Hasn&apos;t signed in yet.</b> Their password is still <span className="font-mono">{TEMPORARY_PASSWORD}</span>.{' '}
+                <b className="text-ink">Hasn&apos;t signed in yet.</b>{' '}
+                {microsoftSignIn ? (
+                  'They sign in with Microsoft.'
+                ) : (
+                  <>Their password is still <span className="font-mono">{TEMPORARY_PASSWORD}</span>.</>
+                )}{' '}
                 {selected.welcome_email_sent_at
                   ? `Welcome email sent ${formatDatetime(selected.welcome_email_sent_at)}.`
                   : 'Their welcome email hasn’t been sent.'}
@@ -1180,7 +1199,10 @@ export default function UserManagement() {
         title={`Send one welcome email to ${pickedWaiting.length} ${pickedWaiting.length === 1 ? 'person' : 'people'}?`}
         description={
           `It's addressed to the email below, with them in Bcc, so nobody sees anyone else's address. ` +
-          `Instead of each person's details it says "Your work email" as the sign-in email, with the temporary password ${TEMPORARY_PASSWORD}.` +
+          `Instead of each person's details it says "Your work email" as the sign-in email, ` +
+          (microsoftSignIn
+            ? 'and tells them to sign in with their Microsoft work account.'
+            : `with the temporary password ${TEMPORARY_PASSWORD}.`) +
           (pickedWaiting.length > 90 ? ` It goes out as ${Math.ceil(pickedWaiting.length / 90)} emails of up to 90 people each.` : '')
         }
         confirmLabel={bulkBusy ? 'Sending…' : 'Send'}

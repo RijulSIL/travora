@@ -1,6 +1,7 @@
-import { Navigate, Outlet } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useEffect, useState } from 'react';
 
+import MicrosoftAutoSignIn from './auth/MicrosoftAutoSignIn';
 import SetInitialPasswordPage from '../pages/auth/SetInitialPasswordPage';
 import TravellerSetupPage from '../pages/auth/TravellerSetupPage';
 import api, { refreshSession } from '../services/api';
@@ -9,6 +10,7 @@ import { useAuthStore } from '../store/authStore';
 import BounceLoader from './ui/BounceLoader';
 
 export default function ProtectedRoute() {
+  const location = useLocation();
   const [isBootstrapping, setIsBootstrapping] = useState(true);
 
   useEffect(() => {
@@ -103,7 +105,13 @@ export default function ProtectedRoute() {
   }
 
   if (!isAuthenticated) {
-    return <Navigate to="/" replace />;
+    // Straight to Microsoft, then back to this page (e.g. a claim opened from an approval email).
+    return (
+      <MicrosoftAutoSignIn
+        returnTo={`${location.pathname}${location.search}${location.hash}`}
+        fallback={<Navigate to="/" replace />}
+      />
+    );
   }
 
   if (!hasRoleForShell) {

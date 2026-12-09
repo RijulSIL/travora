@@ -6,10 +6,10 @@ import { hasPermission } from '../../services/permissions';
 import { reimbursementApi } from '../../services/reimbursementApi';
 import { useAuthStore } from '../../store/authStore';
 import { formatWeekdayDate } from '../../utils/formatters';
-import LegPicker, { pickDone, segmentComplete } from '../travel/LegPicker';
+import LegPicker, { pickDone, segmentComplete, shiftJourney } from '../travel/LegPicker';
 import { ID_TYPES, MealChoice } from '../travel/TravellerId';
 import { EYEBROW, FIELD, LABEL, MODES, SegButtons } from '../travel/TravelRequestFormParts';
-import { busTypesText, leaveWindowsText, MODE_NAME, pickedOptions } from '../travel/travelRequestView';
+import { busTypesText, journeyLines, MODE_NAME, pickedOptions } from '../travel/travelRequestView';
 import DateInput from '../ui/DateInput';
 import { ChangeList, EditHistory, REASON_MIN, ReasonAndProof, apiError } from './AdminEditParts';
 
@@ -44,7 +44,7 @@ const TRAVEL_TYPES = [
   { value: 'PROJECT', label: 'Project' },
 ];
 const AGENT_NAME = { FLIGHT: 'flight agent', TRAIN: 'train agent' };
-const PICK_KEYS = ['choice', 'option', 'options', 'note', 'time_windows', 'bus_types', 'searched_at'];
+const PICK_KEYS = ['choice', 'option', 'options', 'note', 'time_windows', 'bus_types', 'searched_at', 'leave_after', 'reach_by'];
 
 const str = (v) => (v == null ? '' : String(v));
 const norm = (v) => str(v).trim().toLowerCase();
@@ -100,7 +100,7 @@ function segmentsOf(v, id) {
 
 const onlyPick = (pick) => Object.fromEntries(PICK_KEYS.filter((k) => pick?.[k] !== undefined).map((k) => [k, pick[k]]));
 
-/** "IndiGo 6E 6207, 09:30 (and 2 more)", "Leave 6 PM–12 AM", "Own choice: …" */
+/** "IndiGo 6E 6207, 09:30 (and 2 more)", "Leave after Wed, 23/12/2026, 7:00 pm · Reach by …", "Own choice: …" */
 function pickSummary(pick) {
   if (!pick) return 'No choice made';
   const options = pickedOptions(pick);
@@ -111,9 +111,9 @@ function pickSummary(pick) {
     return `${name}${first.depart_time ? `, ${first.depart_time}` : ''}${more}`;
   }
   if (pick.choice === 'own') return `Own choice: ${pick.note || ''}`;
-  const when = leaveWindowsText(pick.time_windows);
-  if (pick.choice === 'bus') return [when && `Leave ${when}`, busTypesText(pick.bus_types)].filter(Boolean).join(' · ');
-  return when ? `Leave ${when}` : 'No choice made';
+  const times = journeyLines(pick).join(' · ');
+  if (pick.choice === 'bus') return [times, busTypesText(pick.bus_types)].filter(Boolean).join(' · ');
+  return times || 'No choice made';
 }
 
 function useCitySuggestions(query) {
@@ -236,7 +236,8 @@ function EditForm({ row, onEdited }) {
   const anyBooked = booked.size > 0;
 
   // Each leg's choice: what was picked for it here, else what it had (the whole choice when the
-  // leg is unchanged; when only its date moved, times and bus types still hold but flights don't).
+  // leg is unchanged; when only its date moved, times and bus types still hold but flights don't —
+  // a train or bus leg's Leave after / Reach by move with it, by the same number of days).
   const effective = useMemo(() => {
     const out = {};
     segments.forEach((seg, i) => {
@@ -251,7 +252,7 @@ function EditForm({ row, onEdited }) {
       }
       const similar = original.find((o) => o.route === seg.route) || (original[i]?.mode === seg.mode ? original[i] : null);
       const carried = similar ? originalPicks[similar.key] : null;
-      if (carried && carried.choice !== 'option') out[seg.key] = carried;
+      if (carried && carried.choice !== 'option') out[seg.key] = shiftJourney(carried, similar.date, seg.date);
     });
     return out;
   }, [segments, picks, original, originalPicks]);
@@ -338,7 +339,7 @@ function EditForm({ row, onEdited }) {
       setError('Write the reason for the change.');
       return;
     }
-    if (pickable.some((seg) => !segmentComplete(seg) || !pickDone(effective[seg.key]))) {
+    if (pickable.some((seg) => !segmentComplete(seg) || !pickDone(effective[seg.key], seg))) {
       setShowErrors(true);
       setError('Fill in every leg and choose how to travel on the legs that changed.');
       return;

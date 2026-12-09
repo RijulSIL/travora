@@ -102,7 +102,7 @@ export default function TravellerSetupPage() {
       /* proceed with local sign-out */
     }
     clearSession();
-    navigate('/', { replace: true });
+    navigate('/signed-out', { replace: true });
   };
 
   return (

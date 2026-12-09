@@ -12,6 +12,7 @@ import ParticleBackground from './components/ui/ParticleBackground';
 import PublicIndex from './pages/PublicIndex';
 const LoginPage = lazy(() => import('./pages/auth/LoginPage'));
 const ForgotPasswordPage = lazy(() => import('./pages/auth/ForgotPasswordPage'));
+const SignInStatusPage = lazy(() => import('./pages/auth/SignInStatusPage'));
 const AgentBookingPage = lazy(() => import('./pages/public/AgentBookingPage'));
 const AdminConversationPage = lazy(() => import('./pages/public/AdminConversationPage'));
 const AccessDenied = lazy(() => import('./pages/AccessDenied'));
@@ -65,6 +66,10 @@ export default function App() {
         <Route path="/" element={<PublicIndex />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        {/* Never sent to Microsoft by themselves (no sign-in loops): after Sign out, and when a
+            Microsoft sign-in failed. */}
+        <Route path="/signed-out" element={<SignInStatusPage kind="signed-out" />} />
+        <Route path="/sign-in-error" element={<SignInStatusPage kind="error" />} />
         {/* Public, unauthenticated travel-agent booking link — no app shell, no login; the token
             in the URL is the only credential (see public_travel_booking.py). */}
         <Route path="/book/:token" element={<AgentBookingPage />} />

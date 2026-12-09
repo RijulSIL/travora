@@ -16,6 +16,7 @@ from app.models.policy import CityGroupTier, ExpenseLimit, ImpactLevel, PolicyVe
 from app.schemas.me import ApproverScopeOut, CityTierLimitsOut, MeOut, MyPolicyLimitsOut, PolicyCapOut, TravellerIdOut
 from app.services.advance_service import get_outstanding_advance, is_advances_enabled
 from app.services.claim_submission_rules import claim_windows, parse_auto_approve_threshold
+from app.services.microsoft_auth_service import password_login_allowed
 from app.services.onboarding_tour_service import available_tours, pending_tours
 from app.services.policy_engine import get_active_policy_version, get_expense_limits
 from app.services.travel_id_proof_service import needs_traveller_profile, saved_traveller_id
@@ -307,7 +308,9 @@ async def build_me_profile(user_id: int, db: AsyncSession) -> MeOut:
         can_create_delegation=can_create_delegation
         or (user_is_a_manager and bool(delegatable_matrix.get(Role.REPORTING_MANAGER, set()))),
         is_manager=user_is_a_manager,
-        must_change_password=bool(user.must_change_password),
+        # Not asked to set a password once passwords are off for them (Microsoft sign-in only).
+        must_change_password=bool(user.must_change_password) and password_login_allowed(user.email),
+        password_login=password_login_allowed(user.email),
         # The setup screen after the first sign-in, unless they chose "Skip for now" on it.
         needs_traveller_profile=user.traveller_setup_skipped_at is None
         and await needs_traveller_profile(user, saved_id),
