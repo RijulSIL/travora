@@ -4,15 +4,16 @@ import { Navigate, useNavigate } from 'react-router-dom';
 import MicrosoftAutoSignIn from '../components/auth/MicrosoftAutoSignIn';
 import { currentRefreshToken, refreshSession } from '../services/api';
 import { completeMicrosoftSignIn, microsoftCallbackParams } from '../services/microsoftAuth';
+import { autoSignInAllowed } from '../services/visitSource';
 import { useAuthStore } from '../store/authStore';
 import LandingPage from './LandingPage';
 
 /**
- * Public `/`: sends authenticated users to the app dashboard, and guests straight to Microsoft
- * sign-in (the landing page only while Microsoft sign-in isn't set up). Also where Microsoft sends
- * the browser back to after signing in (the redirect URI is the site's own address), so it
- * finishes that sign-in first and opens the page they'd asked for — or, if it failed, the sign-in
- * error page (never straight back to Microsoft).
+ * Public `/`: sends authenticated users to the app dashboard. Guests get the landing page, except
+ * those who came from Simon Connect (/?source=simonconnect), who go straight to Microsoft sign-in.
+ * Also where Microsoft sends the browser back to after signing in (the redirect URI is the site's
+ * own address), so it finishes that sign-in first and opens the page they'd asked for — or, if it
+ * failed, the sign-in error page (never straight back to Microsoft).
  */
 export default function PublicIndex() {
   const navigate = useNavigate();
@@ -73,5 +74,9 @@ export default function PublicIndex() {
     return <Navigate to="/dashboard" replace />;
   }
 
-  return <MicrosoftAutoSignIn returnTo="/dashboard" fallback={<LandingPage />} />;
+  if (autoSignInAllowed()) {
+    return <MicrosoftAutoSignIn returnTo="/dashboard" fallback={<LandingPage />} />;
+  }
+
+  return <LandingPage />;
 }

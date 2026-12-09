@@ -5,7 +5,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import AuthBrandPanel, { AuthMobileLogo } from '../../components/auth/AuthBrandPanel';
 import useFormValidation from '../../hooks/useFormValidation';
 import api from '../../services/api';
-import { getLoginOptions, startMicrosoftSignIn } from '../../services/microsoftAuth';
+import { getLoginOptions, safeReturnTo, startMicrosoftSignIn } from '../../services/microsoftAuth';
 import { setSession } from '../../store/authStore';
 import { email, required } from '../../utils/validators';
 import { useSetPageTitle } from '../../context/PageTitleContext';
@@ -52,6 +52,8 @@ export default function LoginPage() {
   }, []);
 
   const microsoft = options?.microsoft || null;
+  // The page they were trying to open (ProtectedRoute sent them here): opened once they've signed in.
+  const returnTo = safeReturnTo(location.state?.from);
   // Passwords off: only the IT Admin's backup sign-in uses the form, at /login?password=1.
   const backupPasswordLogin = new URLSearchParams(location.search).has('password');
   const showPasswordForm = Boolean(options) && (options.password_login || !microsoft || backupPasswordLogin);
@@ -65,7 +67,7 @@ export default function LoginPage() {
     setMicrosoftError(null);
     setMicrosoftBusy(true);
     try {
-      await startMicrosoftSignIn(microsoft); // the page goes to Microsoft from here
+      await startMicrosoftSignIn(microsoft, { returnTo }); // the page goes to Microsoft from here
     } catch (err) {
       setMicrosoftError(err.message || 'Could not start Microsoft sign-in');
       setMicrosoftBusy(false);
@@ -92,7 +94,7 @@ export default function LoginPage() {
       } else {
         // Fallback for non-MFA cases (though not expected anymore)
         setSession(response.data);
-        navigate('/dashboard', { replace: true });
+        navigate(returnTo, { replace: true });
       }
     } catch (err) {
       setError(err.response?.data?.detail || err.message || 'Sign in failed');
@@ -115,7 +117,7 @@ export default function LoginPage() {
         otp_code: otpCode,
       });
       setSession(response.data);
-      navigate('/dashboard', { replace: true });
+      navigate(returnTo, { replace: true });
     } catch (err) {
       setError(err.response?.data?.detail || err.message || 'OTP Verification failed');
     } finally {
@@ -320,14 +322,12 @@ export default function LoginPage() {
             </form>
           )}
 
-          {/* With Microsoft sign-in set up, `/` signs guests straight in, so there's no landing page to go back to. */}
-          {options && !microsoft ? (
-            <div className="mt-6 text-center lg:text-left">
-              <Link to="/" className="inline-flex items-center gap-1 text-[13px] font-semibold text-slate-400 hover:text-slate-600 transition-colors">
-                &larr; Back to Landing Page
-              </Link>
-            </div>
-          ) : null}
+          {/* /welcome, not `/`: with Microsoft sign-in set up, `/` signs guests straight in. */}
+          <div className="mt-6 text-center lg:text-left">
+            <Link to="/welcome" className="inline-flex items-center gap-1 text-[13px] font-semibold text-slate-400 hover:text-slate-600 transition-colors">
+              &larr; Back to Landing Page
+            </Link>
+          </div>
         </div>
       </div>
     </div>

@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import AuthBrandPanel, { AuthMobileLogo } from '../../components/auth/AuthBrandPanel';
 import useToast from '../../hooks/useToast';
 import api, { currentRefreshToken } from '../../services/api';
-import { clearSession, useAuthStore } from '../../store/authStore';
+import { markSignedOut, useAuthStore } from '../../store/authStore';
 
 // Everyone added to Travora starts with this (backend welcome_service.TEMPORARY_PASSWORD).
 const TEMPORARY_PASSWORD = 'Welcome@123';
@@ -66,7 +66,7 @@ export default function SetInitialPasswordPage() {
     } catch {
       /* proceed with local sign-out */
     }
-    clearSession();
+    markSignedOut();
     navigate('/signed-out', { replace: true });
   };
 

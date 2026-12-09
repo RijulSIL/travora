@@ -55,21 +55,15 @@ _ROLE_NAMES = {
 
 _DEFAULT_SUBJECT = "Welcome to Travora, {{first_name}}"
 # Used when the "user_welcome" template has no message saved. The Microsoft one is also what
-# migration e1c4a7b9d2f6 put in the saved template (where it hadn't been edited).
+# migration a6d2f8c4e1b7 put in the saved template (where it hadn't been edited).
 _DEFAULT_BODY_MICROSOFT = (
     "Hi {{first_name}},\n\nYour Travora account is ready. Travora is where you raise travel requests, "
     "claim expenses and follow them through approval and payment.\n\nYour first sign-in\n"
-    "1. Click Open Travora below.\n"
+    "1. Click Open Travora below, then Sign in with Microsoft.\n"
     "2. If Microsoft asks, sign in with your work account. There's no separate Travora password.\n"
     "3. Add your meal preference and ID for travel, then take a 2-minute tour of Travora.\n\n"
     "Didn't expect this email? Contact your HR or IT team."
 )
-
-
-def _login_link() -> str:
-    """Where the email's button goes. With Microsoft sign-in, the site itself: it signs them in
-    straight away (silently if they're already signed in to Microsoft). Otherwise the login page."""
-    return f"{settings.app_url}/" if microsoft_configured() else f"{settings.app_url}/login"
 _DEFAULT_BODY_PASSWORD = (
     "Hi {{first_name}},\n\nYour Travora account is ready.\n\nYour first sign-in\n"
     "1. Sign in with your email and the temporary password below.\n2. Enter the code we email you.\n"
@@ -115,7 +109,7 @@ async def _values(user: User, db: AsyncSession) -> dict[str, str]:
         "department": (employee.department if employee else None) or "",
         "manager": manager_name or "",
         "company_name": (profile.company_name if profile else "") or "",
-        "login_link": _login_link(),
+        "login_link": f"{settings.app_url}/login",
     }
 
 
@@ -333,7 +327,7 @@ async def _shared_values(db: AsyncSession) -> dict[str, str]:
         "department": "",
         "manager": "",
         "company_name": (profile.company_name if profile else "") or "",
-        "login_link": _login_link(),
+        "login_link": f"{settings.app_url}/login",
     }
 
 

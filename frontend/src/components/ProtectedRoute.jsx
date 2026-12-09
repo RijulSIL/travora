@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 
 import MicrosoftAutoSignIn from './auth/MicrosoftAutoSignIn';
 import SetInitialPasswordPage from '../pages/auth/SetInitialPasswordPage';
+import { autoSignInAllowed } from '../services/visitSource';
 import TravellerSetupPage from '../pages/auth/TravellerSetupPage';
 import api, { refreshSession } from '../services/api';
 import { showToast } from '../store/toastStore';
@@ -105,13 +106,11 @@ export default function ProtectedRoute() {
   }
 
   if (!isAuthenticated) {
-    // Straight to Microsoft, then back to this page (e.g. a claim opened from an approval email).
-    return (
-      <MicrosoftAutoSignIn
-        returnTo={`${location.pathname}${location.search}${location.hash}`}
-        fallback={<Navigate to="/" replace />}
-      />
-    );
+    // The sign-in page first, and this page once they've signed in (e.g. a claim opened from an
+    // approval email). A visit from Simon Connect goes straight to Microsoft and back instead.
+    const here = `${location.pathname}${location.search}${location.hash}`;
+    const signInPage = <Navigate to="/login" replace state={{ from: here }} />;
+    return autoSignInAllowed() ? <MicrosoftAutoSignIn returnTo={here} fallback={signInPage} /> : signInPage;
   }
 
   if (!hasRoleForShell) {

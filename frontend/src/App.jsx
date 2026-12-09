@@ -13,6 +13,7 @@ import PublicIndex from './pages/PublicIndex';
 const LoginPage = lazy(() => import('./pages/auth/LoginPage'));
 const ForgotPasswordPage = lazy(() => import('./pages/auth/ForgotPasswordPage'));
 const SignInStatusPage = lazy(() => import('./pages/auth/SignInStatusPage'));
+const LandingPage = lazy(() => import('./pages/LandingPage'));
 const AgentBookingPage = lazy(() => import('./pages/public/AgentBookingPage'));
 const AdminConversationPage = lazy(() => import('./pages/public/AdminConversationPage'));
 const AccessDenied = lazy(() => import('./pages/AccessDenied'));
@@ -64,6 +65,9 @@ export default function App() {
       <Suspense fallback={<PageLoader />}>
       <Routes>
         <Route path="/" element={<PublicIndex />} />
+        {/* The landing page on its own: `/` signs guests straight in with Microsoft, so this is
+            where "Back to Landing Page" goes. Never sends anyone to sign in by itself. */}
+        <Route path="/welcome" element={<LandingPage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         {/* Never sent to Microsoft by themselves (no sign-in loops): after Sign out, and when a

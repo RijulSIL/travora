@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 
+import { forgetVisitSource } from '../services/visitSource';
 import { selectResolvedRole } from './authSelectors';
 
 export { DEFAULT_RESOLVED_ROLE, selectResolvedRole } from './authSelectors';
@@ -16,7 +17,7 @@ export const useAuthStore = create((set) => ({
     if (refresh_token && typeof localStorage !== 'undefined') {
       localStorage.setItem('refresh_token', refresh_token);
     }
-    set({ 
+    set({
       accessToken: accessToken || access_token, 
       refreshToken: rt,
       user, 
@@ -51,6 +52,14 @@ if (typeof window !== 'undefined') {
 export const getAccessToken = () => useAuthStore.getState().accessToken;
 export const setSession = (session) => useAuthStore.getState().setSession(session);
 export const clearSession = () => useAuthStore.getState().clearSession();
+
+/** Sign out on purpose: ends the session, and forgets that this visit came from Simon Connect, so
+ * nothing signs them back in by itself (signing out of Travora doesn't sign them out of Microsoft).
+ * Coming in from Simon Connect again does. */
+export const markSignedOut = () => {
+  clearSession();
+  forgetVisitSource();
+};
 
 /** Resolved role for guards, nav, and permission checks (read outside React). */
 export const getResolvedRole = () => selectResolvedRole(useAuthStore.getState());

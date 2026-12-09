@@ -7,7 +7,7 @@ import { EMPTY_TRAVELLER_ID, MealChoice, TravellerIdFields, travellerIdErrors } 
 import useToast from '../../hooks/useToast';
 import api, { currentRefreshToken } from '../../services/api';
 import { reimbursementApi } from '../../services/reimbursementApi';
-import { clearSession, useAuthStore } from '../../store/authStore';
+import { markSignedOut, useAuthStore } from '../../store/authStore';
 
 const LABEL = 'mb-1.5 block text-sm font-semibold text-slate-700';
 
@@ -101,7 +101,7 @@ export default function TravellerSetupPage() {
     } catch {
       /* proceed with local sign-out */
     }
-    clearSession();
+    markSignedOut();
     navigate('/signed-out', { replace: true });
   };
 

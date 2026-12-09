@@ -95,6 +95,12 @@ export default function SignInStatusPage({ kind }) {
               <ArrowRight size={18} className="transition-transform group-hover:translate-x-1" />
             </Link>
           )}
+
+          <div className="mt-8 text-center lg:text-left">
+            <Link to="/welcome" className="inline-flex items-center gap-1 text-[13px] font-semibold text-slate-400 hover:text-slate-600 transition-colors">
+              &larr; Back to Landing Page
+            </Link>
+          </div>
         </div>
       </div>
     </div>

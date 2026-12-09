@@ -10,10 +10,10 @@ const LOOP_MESSAGE =
 let started = false;
 
 /**
- * Shown to a signed-out visitor of a page that needs signing in (and of `/`): sends them straight
- * to Microsoft, to come back to `returnTo`. If Microsoft sign-in isn't set up, shows `fallback`
- * instead (what was shown before). If this tab was sent to Microsoft by itself a moment ago, it
- * shows the sign-in error page rather than going round again.
+ * Shown to a signed-out visitor who came from Simon Connect (visitSource.autoSignInAllowed), on `/`
+ * or a page that needs signing in: sends them straight to Microsoft, to come back to `returnTo`.
+ * If Microsoft sign-in isn't set up, shows `fallback` instead. If this tab was sent to Microsoft by
+ * itself a moment ago, it shows the sign-in error page rather than going round again.
  */
 export default function MicrosoftAutoSignIn({ returnTo, fallback }) {
   const navigate = useNavigate();

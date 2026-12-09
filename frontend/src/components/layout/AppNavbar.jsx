@@ -4,7 +4,7 @@ import { NavLink, useNavigate } from 'react-router-dom';
 
 import api, { DATA_CHANGED_EVENT, currentRefreshToken } from '../../services/api';
 import { reimbursementApi } from '../../services/reimbursementApi';
-import { clearSession, selectResolvedRole, useAuthStore } from '../../store/authStore';
+import { markSignedOut, selectResolvedRole, useAuthStore } from '../../store/authStore';
 import { useTourStore } from '../../store/tourStore';
 import { TOURS } from '../tour/tours';
 import NotificationPanel from '../ui/NotificationPanel';
@@ -128,7 +128,7 @@ export default function AppNavbar({ onOpenSidebar }) {
     } catch {
       /* proceed with local logout */
     }
-    clearSession();
+    markSignedOut();
     navigate('/signed-out', { replace: true });
   };
 
