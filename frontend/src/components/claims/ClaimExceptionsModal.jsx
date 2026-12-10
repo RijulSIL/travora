@@ -33,6 +33,10 @@ const EXCEPTION_COPY = {
     'Local Conveyance Mode Exception',
     "This kind of ride (for example a hired taxi or a premium cab) isn't one your impact level may use, so it needs an exception.",
   ],
+  CAB_WITHOUT_BILL: [
+    'Cab Without a Bill',
+    "The policy needs a bill for every cab, and these cab trips were paid in cash with none. Say why there's no bill.",
+  ],
   ROOM_RENT_DEVIATION: ['Room Rent Limit Deviation', 'Hotel room rent exceeds the policy cap for your destination city group.'],
   FOOD_DEVIATION: ['Food & Meals Limit Deviation', 'Food & Meals spend exceeds the policy cap for your level/city.'],
   INCIDENTAL_DEVIATION: ['Incidental Expenses Limit Deviation', 'Incidental expenses exceed the policy cap for your level/city.'],
@@ -437,6 +441,11 @@ export default function ClaimExceptionsModal({ open, expenses, onClose, onSubmit
                 </div>
                 {isLate ? (
                   <>Policy doesn&apos;t allow late claims, so this claim can&apos;t be submitted.</>
+                ) : active.exception_type === 'CAB_WITHOUT_BILL' ? (
+                  <>
+                    {title}: policy doesn&apos;t allow claiming a cab without a bill, even with an exception. Go back to the
+                    bills step and remove the cab trips under Travel without a bill to submit the rest of the claim.
+                  </>
                 ) : (
                   <>
                     {title}: policy doesn&apos;t allow submitting this expense, even with an exception. Go back to the

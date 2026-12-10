@@ -107,6 +107,8 @@ export const reimbursementApi = {
   deleteInvoice: (invoiceId) => api.delete(`invoices/${invoiceId}`),
   validateGstin: (gstin) => api.post('invoices/validate-gstin', { gstin }),
   saveClaimDraft: (payload) => api.post('claims/draft', payload),
+  // What the signed-in employee is paid per km in their own car / on a two-wheeler on that day.
+  vehicleRates: (travelDate) => api.get('claims/vehicle-rates', { params: { travel_date: travelDate } }),
   deleteClaim: (claimId) => api.delete(`claims/${claimId}`),
   policyCheck: (claimId) => api.get(`claims/${claimId}/policy-check`),
   // payload: { exceptions: [{ exception_type, category_name, reason }] } — one reason per flagged expense

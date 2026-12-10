@@ -42,6 +42,11 @@ from app.core.timezone import format_date, format_datetime, now_ist
 from app.models.auth import User
 from app.models.employee import Employee
 from app.models.reimbursement import (
+    VEHICLE_AUTO,
+    VEHICLE_CAB,
+    VEHICLE_FOUR_WHEELER,
+    VEHICLE_PUBLIC_TRANSPORT,
+    VEHICLE_TWO_WHEELER,
     ClaimDraft,
     ClaimInvoice,
     ClaimStatus,
@@ -157,6 +162,8 @@ class Bill:
     content: bytes | None
     fields: dict[str, str] = field(default_factory=dict)
     lines: list[BillLine] = field(default_factory=list)
+    # The employee's note on the bill, written on review.
+    remarks: str = ""
 
     def sum(self, head: str) -> Decimal:
         return sum((Decimal(str(getattr(line, head) or 0)) for line in self.lines), Decimal("0"))
@@ -175,6 +182,33 @@ class Bill:
 
 
 @dataclass
+class VehicleLine:
+    """A trip without a bill on the claim: in the employee's own car or two-wheeler, paid km × the
+    policy's per-km rate, or an auto, cab or public transport paid in cash (no km, no rate)."""
+
+    from_place: str
+    to_place: str
+    vehicle: str
+    km: Decimal | None
+    rate: Decimal | None
+    amount: Decimal
+
+
+VEHICLE_LABELS = {
+    VEHICLE_FOUR_WHEELER: "Own car",
+    VEHICLE_TWO_WHEELER: "Own two-wheeler",
+    VEHICLE_AUTO: "Auto",
+    VEHICLE_CAB: "Cab",
+    VEHICLE_PUBLIC_TRANSPORT: "Public transport",
+}
+
+
+def km_text(km: Decimal) -> str:
+    """12.50 → "12.5", 30.00 → "30"."""
+    return f"{km.normalize():f}"
+
+
+@dataclass
 class ClaimSheet:
     reference: str
     kind: str
@@ -185,6 +219,7 @@ class ClaimSheet:
     bills: list[Bill]
     generated_at: datetime
     claimed: Decimal | None = None
+    vehicle_trips: list[VehicleLine] = field(default_factory=list)
 
 
 def _tax_rows(bills: list[Bill]) -> list[tuple[str, str, bool]]:
@@ -352,7 +387,8 @@ def _claim_page(pdf: _Letterhead, sheet: ClaimSheet) -> None:
     right_end = pdf.figures(MARGIN + half + 12, half, "The claim", sheet.amounts, top)
     pdf.set_y(max(left_end, right_end))
     invoice_total = sum((bill.sum("total") for bill in sheet.bills), Decimal("0"))
-    if sheet.claimed is not None and sheet.claimed != invoice_total:
+    vehicle_total = sum((trip.amount for trip in sheet.vehicle_trips), Decimal("0"))
+    if sheet.claimed is not None and sheet.claimed != invoice_total + vehicle_total:
         pdf.ln(2)
         pdf.style(7.5, "", MUTED)
         pdf.multi_cell(
@@ -369,7 +405,39 @@ def _claim_page(pdf: _Letterhead, sheet: ClaimSheet) -> None:
     if not sheet.bills:
         pdf.style(9, "", MUTED)
         pdf.cell(0, 6, "No invoices are linked to this claim.", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-        return
+    else:
+        _invoices_table(pdf, sheet)
+    if sheet.vehicle_trips:
+        _vehicle_table(pdf, sheet.vehicle_trips)
+
+
+def _vehicle_table(pdf: _Letterhead, trips: list[VehicleLine]) -> None:
+    """Trips without a bill: where from and to, how, and — own car or two-wheeler — km × the
+    policy's rate; a ride paid in cash has only its amount."""
+    pdf.section("Travel without a bill", needs=30)
+    kms = [trip.km for trip in trips if trip.km is not None]
+    pdf.money_table(
+        ("#", "From", "To", "Mode", "Km", "Rate / km", "Amount"),
+        (6, 46, 46, 30, 15, 18, 25),
+        ("LEFT", "LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "RIGHT"),
+        [
+            (
+                str(n), trip.from_place, trip.to_place, trip.vehicle,
+                km_text(trip.km) if trip.km is not None else "-",
+                inr(trip.rate) if trip.rate is not None else "-",
+                inr(trip.amount),
+            )
+            for n, trip in enumerate(trips, 1)
+        ],
+        (
+            "", "Total", "", "",
+            km_text(sum(kms, Decimal("0"))) if kms else "", "",
+            inr(sum((trip.amount for trip in trips), Decimal("0"))),
+        ),
+    )
+
+
+def _invoices_table(pdf: _Letterhead, sheet: ClaimSheet) -> None:
     rows = [
         (
             str(n),
@@ -397,6 +465,16 @@ def _claim_page(pdf: _Letterhead, sheet: ClaimSheet) -> None:
         ("", "Total", "", "", total("taxable_value"), total("cgst"), total("sgst"), total("igst"),
          total("other_tax"), total("total")),
     )
+    noted = [(n, bill) for n, bill in enumerate(sheet.bills, 1) if bill.remarks]
+    if noted:
+        pdf.section("Employee's remarks on the invoices", needs=16)
+        pdf.style(8.5)
+        for n, bill in noted:
+            pdf.multi_cell(
+                0, 4.5, _t(f"#{n}  {bill.vendor or bill.filename}: {bill.remarks}"),
+                align="L", new_x=XPos.LMARGIN, new_y=YPos.NEXT,
+            )
+            pdf.ln(1)
 
 
 def _bill_heading(pdf: _Letterhead, bill: Bill, label: str) -> None:
@@ -673,6 +751,7 @@ async def load_claim_sheet(claim: ClaimDraft, db: AsyncSession) -> ClaimSheet:
             content=await file_storage.read(invoices[iid].storage_path),
             fields=fields[iid],
             lines=lines[iid],
+            remarks=invoices[iid].remarks or "",
         )
         for iid in invoice_ids
         if iid in invoices
@@ -710,6 +789,19 @@ async def load_claim_sheet(claim: ClaimDraft, db: AsyncSession) -> ClaimSheet:
                 ),
             ]
     details.append(("Invoices", str(len(bills))))
+    vehicle_trips = [
+        VehicleLine(
+            from_place=trip.from_place,
+            to_place=trip.to_place,
+            vehicle=VEHICLE_LABELS.get(trip.vehicle_type, trip.vehicle_type),
+            km=trip.distance_km,
+            rate=trip.rate_per_km,
+            amount=trip.amount,
+        )
+        for trip in await _vehicle_trips(claim.id, db)
+    ]
+    if vehicle_trips:
+        details.append(("Trips without a bill", str(len(vehicle_trips))))
 
     claimed = claimed_amount(claim)
     return ClaimSheet(
@@ -721,7 +813,14 @@ async def load_claim_sheet(claim: ClaimDraft, db: AsyncSession) -> ClaimSheet:
         bills=bills,
         generated_at=now_ist(),
         claimed=claimed,
+        vehicle_trips=vehicle_trips,
     )
+
+
+async def _vehicle_trips(claim_id: int, db: AsyncSession) -> list:
+    from app.services.reimbursement_service import claim_vehicle_trips
+
+    return await claim_vehicle_trips(claim_id, db)
 
 
 def _is_project(travel_type) -> bool:

@@ -26,6 +26,7 @@ from app.services.reimbursement_service import (
     get_invoice_claim_link,
     get_invoice_extraction,
     get_invoice_for_view,
+    invoice_category_options,
     release_invoice_from_draft,
     store_invoice_upload,
     update_invoice_fields,
@@ -350,10 +351,13 @@ async def invoice_extraction(
     invoice_dict["is_archived"] = claim_status in INVOICE_ARCHIVING_CLAIM_STATUSES
     invoice_dict["is_locked"] = claim_status in INVOICE_LOCKING_CLAIM_STATUSES
     invoice_dict["can_delete"] = claim_status in _DELETABLE_WITH_CLAIM_STATUS
+    # Review's Expense category list (with the uploader's level notes) — only the uploader reviews.
+    is_uploader = invoice.uploader_user_id == int(claims["sub"])
     return {
         **invoice_dict,
         "fields": fields,
         "line_items": line_items,
+        "category_options": await invoice_category_options(invoice, db) if is_uploader else [],
     }
 
 

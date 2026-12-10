@@ -22,6 +22,7 @@ import ClaimExceptionList from '../../components/claims/ClaimExceptionList';
 import ClaimSummaryButton from '../../components/claims/ClaimSummaryButton';
 import { RelocationClaimPanel } from '../../components/claims/ClaimRelocationSteps';
 import { claimRouteItems } from '../../components/claims/claimRoute';
+import VehicleTripsList from '../../components/claims/VehicleTripsList';
 import ClaimStatusBadge from '../../components/ui/ClaimStatusBadge';
 import ReimbursementCategoryBadge from '../../components/ui/ReimbursementCategoryBadge';
 import InvoicePreviewDrawer from '../../components/ui/InvoicePreviewDrawer';
@@ -573,6 +574,8 @@ export default function ClaimDetail() {
               {!linkedInvoices.length ? <p className="text-xs text-slate-500">No linked invoices.</p> : null}
             </div>
           </div>
+
+          <VehicleTripsList trips={claim.vehicle_trips} headingClass={`${EYEBROW} mb-1.5`} />
 
           {/* General/Relocation claims are never trip-linked. */}
           {isTripClaim ? (

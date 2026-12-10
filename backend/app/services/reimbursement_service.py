@@ -5,7 +5,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,19 +18,35 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import storage as file_storage
 from app.core.config import settings
-from app.core.policy_defaults import CATEGORY_DAY_VISIT, CONVEYANCE_MODES
-from app.core.timezone import now_ist, today_ist
+from app.core.policy_defaults import (
+    CATEGORY_CONVEYANCE,
+    CATEGORY_DAY_VISIT,
+    CONVEYANCE_MODES,
+    EXPENSE_CATEGORIES,
+    MODE_AUTO,
+    MODE_PERSONAL_VEHICLE,
+    MODE_PUBLIC_TRANSPORT,
+    MODE_RIDE_ECONOMY,
+)
+from app.core.timezone import format_date, now_ist, today_ist
 from app.models.auth import User
 from app.models.claim_workflow import NotificationCategory
 from app.models.employee import Employee
 from app.models.expense_category import ExpenseCategory
 from app.models.policy import AirEligibility, ExpenseLimit, ImpactLevel
 from app.models.reimbursement import (
+    OWN_VEHICLES,
+    VEHICLE_AUTO,
+    VEHICLE_CAB,
+    VEHICLE_FOUR_WHEELER,
+    VEHICLE_PUBLIC_TRANSPORT,
+    VEHICLE_TWO_WHEELER,
     ClaimDraft,
     ClaimExpense,
     ClaimInvoice,
     ClaimStatus,
     ClaimTrip,
+    ClaimVehicleTrip,
     GstinValidationCache,
     GstinValidationStatus,
     Invoice,
@@ -41,7 +57,7 @@ from app.models.reimbursement import (
 )
 from app.models.travel_booking import TravelMode, TravelTrip, TripStatus
 from app.models.travel_request import TravelOptionType, TravelRequest, TravelRequestTravelType
-from app.schemas.reimbursement import ClaimDraftIn, InvoiceFieldsUpdateRequest
+from app.schemas.reimbursement import ClaimDraftIn, InvoiceFieldsUpdateRequest, VehicleTripIn
 from app.services.budget_alert_service import check_and_notify_budget_threshold
 from app.services.claim_submission_rules import (
     CLAIM_ARCHIVED,
@@ -51,7 +67,7 @@ from app.services.claim_submission_rules import (
     claim_windows,
 )
 from app.services.expense_category_service import check_blacklist
-from app.services.expense_classifier import classify_line, conveyance_mode_of, is_truthy
+from app.services.expense_classifier import OTHER_CATEGORIES, classify_line, conveyance_mode_of, is_truthy
 from app.services.invoice_gemini_extraction import extract_invoice_with_gemini_sync
 from app.services.notification_service import create_notification
 from app.services.policy_engine import (
@@ -83,14 +99,14 @@ logger = logging.getLogger(__name__)
 MAX_INVOICE_SIZE_BYTES = 10 * 1024 * 1024
 MAX_INVOICES_PER_CLAIM = 30
 
-# Not every valid invoice carries a GSTIN (unregistered vendors, cash memos, foreign
-# expenses) — must match frontend's InvoiceReview.jsx OPTIONAL_FIELD_KEYS exactly, or
-# review can look complete in the UI while the backend still refuses to mark it REVIEWED.
-# Never block review. expense_category only labels the line items at extraction (claims are built
-# from line items), and review shows it as optional — so it mustn't hold the invoice back either.
-# Nor does a missing invoice number (since 02/12/2026): cash memos, kaccha bills, toll and parking
-# slips often have none.
-OPTIONAL_INVOICE_FIELD_KEYS = {"invoice_number", "supplier_gstin", "company_gstin", "expense_category", "nights"}
+# What review asks for (since 10/12/2026): the bill's total — and on a foreign bill, the rupee
+# amount being claimed — plus its expense category (each line's, see _apply_line_categories); on
+# a travel bill for hotel room rent its nights (_asks_nights); and under Others, remarks saying
+# what it was for (_needs_remarks). Every other value read off the bill (vendor, date, GSTINs,
+# taxes, …) is optional: it can be corrected but never holds the review back. Must match
+# frontend's InvoiceReview.jsx (REQUIRED_FIELD_KEYS, asksNights, remarksRequired), or review can
+# look complete in the UI while the backend still refuses to mark it REVIEWED.
+REQUIRED_INVOICE_FIELD_KEYS = {"grand_total", "grand_total_inr_estimate"}
 # Bill fields no longer asked for (03/12/2026: "Tatkal ticket" removed from review). New bills don't
 # get them; on bills that already have one it's not shown and never holds the review back. A
 # tatkal already confirmed on an older bill still counts where claims check for it.
@@ -941,7 +957,9 @@ async def run_invoice_extraction(invoice: Invoice, db: AsyncSession) -> None:
 
 
 # What the review page says about a bill that couldn't be read automatically.
-UNREAD_BILL_NOTE = "This bill couldn't be read automatically — type each value in from the bill."
+UNREAD_BILL_NOTE = (
+    "This bill couldn't be read automatically — type in its total from the bill and pick its expense category."
+)
 # The fields of a bill that couldn't be read: left blank (confidence 0, so review won't pass until
 # they're typed in from the bill) — never made up. Only a few defaults that aren't read off the bill
 # start filled, and each still needs a click to confirm (60): no tax, INR.
@@ -1180,6 +1198,245 @@ def _validate_invoice_field_values(payload: InvoiceFieldsUpdateRequest) -> None:
                 raise HTTPException(status_code=422, detail="Nights must be a whole number")
 
 
+# Review's level notes under Expense category: what a claim checks the category against at the
+# uploader's level, each only while the Approval Matrix has its exception switched on (as
+# _build_claim_expenses checks it).
+_CAP_NOTE_UNITS = {
+    "hotel": "a night, before tax",
+    "food": "a day, before tax",
+    "incidental": "a night of the trip",
+    "day_visit": "a day, on a trip with no night stay",
+}
+_CAP_EXCEPTION_TYPES = {
+    "hotel": "ROOM_RENT_DEVIATION",
+    "food": "FOOD_DEVIATION",
+    "incidental": "INCIDENTAL_DEVIATION",
+    "day_visit": "DAY_VISIT_EXTERNAL_MEETING",
+}
+_NEEDS_EXCEPTION = "Not allowed at your level · needs an exception"
+_POLICY_CATEGORY_ORDER = {row[0].lower(): index for index, row in enumerate(EXPENSE_CATEGORIES)}
+# The last choice on every bill (10/12/2026): for an expense none of the categories fit. It has no
+# limit, so the bill's remarks must say what it was for (_needs_remarks) — approvers and Finance
+# see them. Any category already called Other(s) is treated the same.
+OTHERS_CATEGORY = "Others"
+_OTHERS_NAMES = {"other", "others"}
+
+
+async def invoice_category_options(invoice: Invoice, db: AsyncSession, *, with_notes: bool = True) -> list[dict]:
+    """The Expense category choices on review, in the policy's order: every active category of the
+    policy version in effect on the bill's date (today when it has none), each mode of Local
+    Conveyance carrying it as `parent`. A general or relocation bill also gets the categories
+    outside the travel policy (Software/Subscription, …), which have no limits; every bill ends
+    with Others (needs_remarks). `id` is None for those. With notes: what the uploader's level
+    allows for each (see _add_level_notes)."""
+    bill_dates, _ = await _invoice_dates_and_nights([invoice.id], db)
+    on_date = bill_dates.get(invoice.id) or today_ist()
+    version = None
+    for day in (on_date, today_ist()):
+        try:
+            version = await get_active_policy_version(day, db)
+            break
+        except HTTPException:
+            continue
+    categories = []
+    if version is not None:
+        categories = (
+            await db.execute(
+                select(ExpenseCategory)
+                .where(ExpenseCategory.policy_version_id == version.id, ExpenseCategory.is_active.is_(True))
+                .order_by(ExpenseCategory.id)
+            )
+        ).scalars().all()
+    names_by_id = {category.id: category.name for category in categories}
+
+    def rank(name: str | None) -> int:
+        return _POLICY_CATEGORY_ORDER.get((name or "").lower(), len(_POLICY_CATEGORY_ORDER))
+
+    def place(category: ExpenseCategory) -> tuple:
+        # The policy's own order, each mode right under Local Conveyance; any category an admin
+        # added after it, last (oldest first).
+        parent = names_by_id.get(category.parent_category_id)
+        return (rank(parent or category.name), parent is not None, rank(category.name), category.id)
+
+    is_travel = invoice.reimbursement_category == ReimbursementCategory.TRAVEL
+
+    def option(name: str, category_id: int | None = None, parent: str | None = None) -> dict:
+        return {
+            "id": category_id,
+            "name": name,
+            "parent": parent,
+            "note": None,
+            "note_tone": None,
+            "asks_nights": is_travel and _category_limit_field(name) == "hotel",
+            "needs_remarks": name.lower() in _OTHERS_NAMES,
+        }
+
+    options = [option(c.name, c.id, names_by_id.get(c.parent_category_id)) for c in sorted(categories, key=place)]
+    if not is_travel:
+        taken = {o["name"].lower() for o in options}
+        options += [option(name) for name in OTHER_CATEGORIES.values() if name.lower() not in taken]
+    if not any(o["needs_remarks"] for o in options):
+        options.append(option(OTHERS_CATEGORY))
+    if with_notes and version is not None and is_travel:
+        await _add_level_notes(options, invoice, version.id, on_date, db)
+    for o in options:
+        if o["needs_remarks"]:
+            o["note"], o["note_tone"] = "Say what it was for in the remarks", "info"
+    return options
+
+
+async def _add_level_notes(
+    options: list[dict], invoice: Invoice, version_id: int, on_date: date, db: AsyncSession
+) -> None:
+    """Fills each option's note with what the uploader's level allows: air travel and each ride
+    mode allowed or not (Table 1), the room rent / food / incidentals limit (Table 2) — for the
+    city of the claim the bill is on, else the range across cities. Nothing for the CEO (no
+    limits) or someone without a level."""
+    from app.services.relocation_service import format_inr
+    from app.services.workflow_service import is_ceo_user
+
+    if await is_ceo_user(invoice.uploader_user_id, db):
+        return
+    user = await db.get(User, invoice.uploader_user_id)
+    employee = await db.get(Employee, user.employee_id) if user and user.employee_id else None
+    level = await policy_level(employee.impact_level_id, on_date, db) if employee else None
+    if level is None:
+        return
+    cfg = await get_workflow_config(db)
+    limit_rows: list[ExpenseLimit] = []
+    if level.policy_version_id == version_id:
+        query = select(ExpenseLimit).where(
+            ExpenseLimit.policy_version_id == version_id, ExpenseLimit.impact_level_id == level.id
+        )
+        claim_id, _, _ = await get_invoice_claim_link(invoice.id, db)
+        claim = await db.get(ClaimDraft, claim_id) if claim_id else None
+        if claim is not None and claim.destination_city_group:
+            query = query.where(ExpenseLimit.city_group == claim.destination_city_group)
+        limit_rows = list((await db.execute(query)).scalars().all())
+
+    for option in options:
+        name = option["name"]
+        lowered = name.lower()
+        field = _category_limit_field(name)
+        if "air" in lowered or "flight" in lowered:
+            if is_exception_enabled(cfg, "AIR_TRAVEL_L5_L6"):
+                allowed = level.air_eligibility == AirEligibility.YES
+                note = ("Allowed at your level", "ok") if allowed else (_NEEDS_EXCEPTION, "warn")
+                option["note"], option["note_tone"] = note
+        elif conveyance_mode_of(name) or "conveyance" in lowered or "taxi" in lowered:
+            if is_exception_enabled(cfg, "HIRED_TAXI_UNAUTHORIZED") and _conveyance_not_allowed(name, level):
+                option["note"], option["note_tone"] = _NEEDS_EXCEPTION, "warn"
+            elif conveyance_mode_of(name):
+                option["note"], option["note_tone"] = "Allowed at your level", "ok"
+        elif "train" in lowered and level.train_classes_allowed:
+            classes = ", ".join(level.train_classes_allowed)
+            option["note"], option["note_tone"] = f"Classes at your level: {classes}", "info"
+        elif field in _CAP_NOTE_UNITS and limit_rows and is_exception_enabled(cfg, _CAP_EXCEPTION_TYPES[field]):
+            caps = [getattr(row, f"{field}_cap") for row in limit_rows]
+            if any(cap is None for cap in caps):
+                if all(cap is None for cap in caps):
+                    option["note"], option["note_tone"] = "No limit at your level", "ok"
+                continue
+            low, high = min(caps), max(caps)
+            amount = f"₹{format_inr(low)}" if low == high else f"₹{format_inr(low)}–₹{format_inr(high)}"
+            by_city = "" if low == high else ", by city"
+            option["note"] = f"Limit at your level: {amount} {_CAP_NOTE_UNITS[field]}{by_city}"
+            option["note_tone"] = "info"
+
+
+async def _apply_line_categories(invoice: Invoice, updates: list, db: AsyncSession) -> list[InvoiceLineItem]:
+    """Moves bill lines to the expense categories picked on review — the policy bucket each one
+    counts toward on a claim. A name must be one of invoice_category_options (or the line's own,
+    unchanged). Returns the bill's lines."""
+    lines = (
+        await db.execute(
+            select(InvoiceLineItem).where(InvoiceLineItem.invoice_id == invoice.id).order_by(InvoiceLineItem.id)
+        )
+    ).scalars().all()
+    if not updates:
+        return list(lines)
+    options = {o["name"].lower(): o for o in await invoice_category_options(invoice, db, with_notes=False)}
+    by_id = {line.id: line for line in lines}
+    for update in updates:
+        line = by_id.get(update.line_item_id)
+        if line is None:
+            raise HTTPException(status_code=422, detail="That line isn't on this bill. Refresh the page and try again.")
+        wanted = update.category_name.strip()
+        option = options.get(wanted.lower())
+        if option is None:
+            if line.category_name and wanted.lower() == line.category_name.lower():
+                continue  # kept as it was
+            raise HTTPException(
+                status_code=422, detail=f"Pick the expense category from the list ('{wanted}' isn't one)"
+            )
+        line.category_id = option["id"]
+        line.category_name = option["name"]
+    return list(lines)
+
+
+async def _uncategorised_lines(invoice: Invoice, lines: list[InvoiceLineItem], db: AsyncSession) -> bool:
+    """Whether a travel bill still has a line (other than a flagged one) whose category isn't one
+    of the policy's (or Others) — review can't finish until one is picked. Never when the policy
+    has none."""
+    if invoice.reimbursement_category != ReimbursementCategory.TRAVEL:
+        return False
+    options = await invoice_category_options(invoice, db, with_notes=False)
+    if not any(o["id"] for o in options):
+        return False
+    names = {o["name"].lower() for o in options if o["id"] or o["needs_remarks"]}
+    return any((line.category_name or "").lower() not in names for line in lines if not line.is_blacklisted)
+
+
+def _asks_nights(invoice: Invoice, lines: list[InvoiceLineItem]) -> bool:
+    """A travel bill with a line (other than a flagged one) in hotel room rent: its limit is per
+    night (_hotel_nights), so review needs the nights stayed. Matches the options' asks_nights."""
+    return invoice.reimbursement_category == ReimbursementCategory.TRAVEL and any(
+        _category_limit_field(line.category_name or "") == "hotel" for line in lines if not line.is_blacklisted
+    )
+
+
+def _needs_remarks(invoice: Invoice, lines: list[InvoiceLineItem]) -> bool:
+    """A bill with a line (other than a flagged one) under Others but no remarks saying what it was
+    for: review can't finish until they're written."""
+    return not (invoice.remarks or "").strip() and any(
+        (line.category_name or "").lower() in _OTHERS_NAMES for line in lines if not line.is_blacklisted
+    )
+
+
+def _nights_reviewed(field: InvoiceField | None, update) -> bool:
+    """A hotel bill's nights, as saved on review: a whole number, 1 or more, that was typed in or
+    confirmed unless it was read clearly (as the total is checked)."""
+    raw = update.final_value if update is not None else (field.final_value if field is not None else None)
+    try:
+        nights = Decimal(str(raw or "").strip())
+    except InvalidOperation:
+        return False
+    if not nights.is_finite() or nights < 1 or nights != nights.to_integral_value():
+        return False
+    confidence = field.confidence if field is not None else Decimal("0.00")
+    if Decimal("0.00") < confidence < Decimal("90.00"):
+        return update is not None and update.confirmed
+    return True
+
+
+async def _rebuild_open_claims_with(invoice_id: int, db: AsyncSession) -> None:
+    """A reviewed bill on a draft or sent-back claim: the claim's expense lines and totals are
+    worked out again, so a corrected total or a moved category shows up there (and in its policy
+    checks) straight away. Doesn't commit."""
+    claims = (
+        await db.execute(
+            select(ClaimDraft)
+            .join(ClaimInvoice, ClaimInvoice.claim_id == ClaimDraft.id)
+            .where(ClaimInvoice.invoice_id == invoice_id, ClaimDraft.status.in_(EDITABLE_CLAIM_STATUSES))
+        )
+    ).scalars().all()
+    for claim in claims:
+        invoice_ids = (
+            await db.execute(select(ClaimInvoice.invoice_id).where(ClaimInvoice.claim_id == claim.id))
+        ).scalars().all()
+        await _rebuild_claim_expenses(claim, list(invoice_ids), db)
+
+
 async def update_invoice_fields(
     invoice_id: int, payload: InvoiceFieldsUpdateRequest, user_id: int, db: AsyncSession
 ) -> Invoice:
@@ -1222,6 +1479,13 @@ async def update_invoice_fields(
             field.confirmed_by = None
 
     invoice.duplicate_acknowledged = payload.duplicate_acknowledged
+    if "remarks" in payload.model_fields_set:
+        invoice.remarks = (payload.remarks or "").strip() or None
+    lines = await _apply_line_categories(invoice, payload.line_categories, db)
+    if payload.line_categories and fields.get("expense_category") is not None:
+        # The bill-level label follows its lines (ClaimReviewModal lists it with the other fields).
+        names = list(dict.fromkeys(line.category_name for line in lines if line.category_name))
+        fields["expense_category"].final_value = ", ".join(names) or None
     await _rescale_line_items_to_total(invoice_id, fields, db)
 
     refreshed = (
@@ -1231,7 +1495,7 @@ async def update_invoice_fields(
 
     review_complete = True
     for field in field_by_key.values():
-        if field.field_key in OPTIONAL_INVOICE_FIELD_KEYS or field.field_key in RETIRED_INVOICE_FIELD_KEYS:
+        if field.field_key not in REQUIRED_INVOICE_FIELD_KEYS:
             continue
         upd = payload_map.get(field.field_key)
         final_val = (upd.final_value if upd is not None else None)
@@ -1250,6 +1514,14 @@ async def update_invoice_fields(
                 review_complete = False
                 break
 
+    if review_complete and await _uncategorised_lines(invoice, lines, db):
+        review_complete = False
+    if review_complete and _asks_nights(invoice, lines):
+        if not _nights_reviewed(field_by_key.get("nights"), payload_map.get("nights")):
+            review_complete = False
+    if review_complete and _needs_remarks(invoice, lines):
+        review_complete = False
+
     if review_complete and invoice.duplicate_invoice_id and not invoice.duplicate_acknowledged:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -1257,6 +1529,7 @@ async def update_invoice_fields(
         )
 
     invoice.status = InvoiceStatus.REVIEWED if review_complete else InvoiceStatus.READY_FOR_REVIEW
+    await _rebuild_open_claims_with(invoice_id, db)
     await db.commit()
     await db.refresh(invoice)
     return invoice
@@ -1667,6 +1940,156 @@ async def _claimant_is_ceo(claim: ClaimDraft, db: AsyncSession) -> bool:
     return await is_ceo_user(getattr(claim, "employee_user_id", None), db)
 
 
+# Trips without a bill, on the bills step of a travel claim (10/12/2026): in the employee's own car
+# or on their two-wheeler (policy Note 2), paid by the km at their level's rate, or an auto, cab or
+# public transport paid in cash, for the amount paid.
+MAX_VEHICLE_TRIPS_PER_CLAIM = 50
+VEHICLE_KINDS = {
+    VEHICLE_FOUR_WHEELER: "four-wheeler",
+    VEHICLE_TWO_WHEELER: "two-wheeler",
+    VEHICLE_AUTO: "auto",
+    VEHICLE_CAB: "cab",
+    VEHICLE_PUBLIC_TRANSPORT: "public transport",
+}
+# The policy category each counts toward (Table 1's modes), else Local Conveyance. The policy needs
+# a bill for every cab, so cabs without one are their own expense, CAB_WITHOUT_BILL_NAME, flagged
+# with the CAB_WITHOUT_BILL exception (filed under the cheapest cab mode, which every level has).
+_TRIP_CATEGORY_NAMES = {
+    VEHICLE_FOUR_WHEELER: (MODE_PERSONAL_VEHICLE, CATEGORY_CONVEYANCE),
+    VEHICLE_TWO_WHEELER: (MODE_PERSONAL_VEHICLE, CATEGORY_CONVEYANCE),
+    VEHICLE_AUTO: (MODE_AUTO, CATEGORY_CONVEYANCE),
+    VEHICLE_PUBLIC_TRANSPORT: (MODE_PUBLIC_TRANSPORT, CATEGORY_CONVEYANCE),
+    VEHICLE_CAB: (MODE_RIDE_ECONOMY, CATEGORY_CONVEYANCE),
+}
+CAB_WITHOUT_BILL = "CAB_WITHOUT_BILL"
+CAB_WITHOUT_BILL_NAME = "Cab without a bill"
+
+
+async def vehicle_rates(user_id: int, on_date: date, db: AsyncSession) -> dict:
+    """What an employee is paid per km in their own car / on a two-wheeler on `on_date`: their
+    level's vehicle_rate_4w / vehicle_rate_2w in the policy version in effect that day (None when
+    it has none). Someone without a level gets the rate every level of that version shares, when
+    they all share one. `allowed` is False when Personal Vehicle isn't one of their level's
+    conveyance modes and that exception is switched on — a claim with it then needs an exception,
+    as for any other mode (_build_claim_expenses). `cab_needs_exception`: a cab without a bill
+    raises CAB_WITHOUT_BILL (switched on, and not the CEO's claim)."""
+    from app.services.workflow_service import is_ceo_user
+
+    user = await db.get(User, user_id)
+    employee = await db.get(Employee, user.employee_id) if user and user.employee_id else None
+    level = await policy_level(employee.impact_level_id, on_date, db) if employee else None
+    if level is not None:
+        four, two = level.vehicle_rate_4w, level.vehicle_rate_2w
+    else:
+        four = two = None
+        try:
+            version = await get_active_policy_version(on_date, db)
+        except HTTPException:
+            version = None
+        if version is not None:
+            levels = (
+                await db.execute(
+                    select(ImpactLevel).where(
+                        ImpactLevel.policy_version_id == version.id, ImpactLevel.is_deprecated.is_(False)
+                    )
+                )
+            ).scalars().all()
+            shared_4w = {lv.vehicle_rate_4w for lv in levels if lv.vehicle_rate_4w is not None}
+            shared_2w = {lv.vehicle_rate_2w for lv in levels if lv.vehicle_rate_2w is not None}
+            four = shared_4w.pop() if len(shared_4w) == 1 else None
+            two = shared_2w.pop() if len(shared_2w) == 1 else None
+    cfg = await get_workflow_config(db)
+    is_ceo = await is_ceo_user(user_id, db)
+    allowed = True
+    if level is not None and _conveyance_not_allowed(MODE_PERSONAL_VEHICLE, level):
+        allowed = not is_exception_enabled(cfg, "HIRED_TAXI_UNAUTHORIZED") or is_ceo
+    return {
+        "travel_date": on_date,
+        "four_wheeler": four,
+        "two_wheeler": two,
+        "allowed": allowed,
+        "cab_needs_exception": is_exception_enabled(cfg, CAB_WITHOUT_BILL) and not is_ceo,
+    }
+
+
+async def claim_vehicle_trips(claim_id: int, db: AsyncSession) -> list[ClaimVehicleTrip]:
+    """A claim's trips without a bill, in the order they were entered."""
+    return list(
+        (
+            await db.execute(
+                select(ClaimVehicleTrip).where(ClaimVehicleTrip.claim_id == claim_id).order_by(ClaimVehicleTrip.id)
+            )
+        ).scalars().all()
+    )
+
+
+def _rates_day(claim: ClaimDraft) -> date:
+    """The day whose policy prices a claim's own vehicle trips: the trip's start, else today."""
+    return claim.departure_date or today_ist()
+
+
+async def _save_vehicle_trips(claim: ClaimDraft, trips: list[VehicleTripIn], db: AsyncSession) -> None:
+    """Replaces the claim's trips without a bill with these. Own car / two-wheeler: paid km × the
+    claimant's rate in the policy in effect when the trip started (vehicle_rates) — worked out
+    here, so that amount can't be typed in. Auto, cab, public transport: the amount paid, no km.
+    Refuses (422) a trip without where it was from and to, without its km or amount, or one the
+    policy has no rate for, and any on a claim other than a travel claim. Doesn't commit."""
+    if trips and claim.reimbursement_category != ReimbursementCategory.TRAVEL:
+        raise HTTPException(status_code=422, detail="Trips without a bill can only go on a travel claim")
+    if len(trips) > MAX_VEHICLE_TRIPS_PER_CLAIM:
+        raise HTTPException(
+            status_code=422, detail=f"A claim can have at most {MAX_VEHICLE_TRIPS_PER_CLAIM} trips without a bill"
+        )
+    on_date = _rates_day(claim)
+    rates: dict | None = None
+    rows: list[ClaimVehicleTrip] = []
+    for number, trip in enumerate(trips, start=1):
+        label = f"Trip without a bill {number}" if len(trips) > 1 else "Trip without a bill"
+        from_place, to_place = trip.from_place.strip(), trip.to_place.strip()
+        if not from_place or not to_place:
+            raise HTTPException(status_code=422, detail=f"{label}: fill in where you travelled from and to")
+        km = rate = None
+        if trip.vehicle_type in OWN_VEHICLES:
+            if trip.distance_km is None:
+                raise HTTPException(status_code=422, detail=f"{label}: fill in the km")
+            km = trip.distance_km.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if km <= 0:
+                raise HTTPException(status_code=422, detail=f"{label}: the distance must be more than 0 km")
+            if rates is None:
+                rates = await vehicle_rates(claim.employee_user_id, on_date, db)
+            rate = rates["four_wheeler" if trip.vehicle_type == VEHICLE_FOUR_WHEELER else "two_wheeler"]
+            if rate is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"{label}: the policy in effect on {format_date(on_date)} has no per-km rate "
+                        f"for a {VEHICLE_KINDS[trip.vehicle_type]} at your level"
+                    ),
+                )
+            amount = (km * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        else:
+            if trip.amount is None:
+                raise HTTPException(status_code=422, detail=f"{label}: fill in the amount you paid")
+            amount = trip.amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if amount <= 0:
+                raise HTTPException(status_code=422, detail=f"{label}: the amount must be more than ₹0")
+        rows.append(
+            ClaimVehicleTrip(
+                claim_id=claim.id,
+                from_place=from_place,
+                to_place=to_place,
+                distance_km=km,
+                vehicle_type=trip.vehicle_type,
+                rate_per_km=rate,
+                amount=amount,
+            )
+        )
+    # Only once every trip is fine: the claim's trips are replaced, never left half done.
+    await db.execute(delete(ClaimVehicleTrip).where(ClaimVehicleTrip.claim_id == claim.id))
+    db.add_all(rows)
+    await db.flush()
+
+
 async def _build_claim_expenses(
     claim: ClaimDraft, invoice_ids: list[int], db: AsyncSession
 ) -> tuple[list[ClaimExpense], dict]:
@@ -1726,6 +2149,32 @@ async def _build_claim_expenses(
             per_day_pre_tax[key][bill_dates.get(item.invoice_id)] += _pre_tax_amount(item)
             group_invoices[key].add(item.invoice_id)
             gst_summary["itc_eligible_amount"] += item.cgst + item.sgst + item.igst
+
+    # Trips without a bill count toward their mode's category (_TRIP_CATEGORY_NAMES) — own vehicle
+    # trips toward Personal Vehicle, as a fuel bill does; cabs as their own expense, which needs an
+    # exception. No tax, so all of each is its value before tax.
+    vehicle_trips = await claim_vehicle_trips(claim.id, db)
+    trip_keys: dict[str, tuple[int | None, str]] = {}
+    cab_key = None
+    for trip in vehicle_trips:
+        if trip.vehicle_type not in trip_keys:
+            names = _TRIP_CATEGORY_NAMES.get(trip.vehicle_type, (CATEGORY_CONVEYANCE,))
+            try:
+                found = await _find_category(names, db, travel_date=_rates_day(claim))
+            except HTTPException:
+                found = None
+            key = (found.id, found.name) if found is not None else (None, names[0])
+            if trip.vehicle_type == VEHICLE_CAB:
+                key = cab_key = (key[0], CAB_WITHOUT_BILL_NAME)
+            trip_keys[trip.vehicle_type] = key
+        key = trip_keys[trip.vehicle_type]
+        for summary_key in ("taxable_value", "total_taxable_value", "grand_total"):
+            gst_summary[summary_key] += trip.amount
+        grouped[key] += trip.amount
+        grouped_taxable[key] += trip.amount
+        grouped_pre_tax[key] += trip.amount
+        per_day[key][claim.departure_date] += trip.amount
+        per_day_pre_tax[key][claim.departure_date] += trip.amount
 
     # Fetch user, employee and impact level (as the policy governing the trip has it) for
     # air/taxi eligibility checks
@@ -1822,7 +2271,12 @@ async def _build_claim_expenses(
         normalized_cat = (category_name or "").lower()
         exc_type = None
 
-        if (
+        if (category_id, category_name) == cab_key:
+            # Cabs paid in cash: the policy needs a bill for every cab.
+            if is_exception_enabled(cfg, CAB_WITHOUT_BILL):
+                policy_status = "SOFT_FLAG"
+                exc_type = CAB_WITHOUT_BILL
+        elif (
             has_tatkal
             and ("train" in normalized_cat or not has_train_expense)
             and is_exception_enabled(cfg, "TRAIN_TATKAL")
@@ -2185,11 +2639,14 @@ def _assert_trip_dates_in_order(claim: Any) -> None:
         )
 
 
-def assert_claim_complete_for_submit(claim: ClaimDraft, invoice_ids: list[int], expenses: list) -> None:
+def assert_claim_complete_for_submit(
+    claim: ClaimDraft, invoice_ids: list[int], expenses: list, *, has_vehicle_trips: bool = False
+) -> None:
     """What the claim wizards require before Submit, checked again here so a claim can't reach
     approvers half-filled: a travel claim needs its trip details (TravelClaimWizard's step 1 —
     a relocation claim takes its cities from the relocation approval and has no trip dates),
-    and every claim needs at least one bill adding up to more than ₹0."""
+    and every claim needs at least one bill (on a travel claim, or a trip without a bill), adding up
+    to more than ₹0."""
     if claim.reimbursement_category == ReimbursementCategory.TRAVEL:
         required = (
             ("trip_purpose", "Trip purpose"),
@@ -2209,16 +2666,24 @@ def assert_claim_complete_for_submit(claim: ClaimDraft, invoice_ids: list[int], 
                 detail=f"Fill in the trip details before submitting: {', '.join(missing)}",
             )
         _assert_trip_dates_in_order(claim)
-    if not invoice_ids:
+    if not invoice_ids and not has_vehicle_trips:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Add at least one bill to submit this claim",
+            detail=(
+                "Add at least one bill or trip without a bill to submit this claim"
+                if claim.reimbursement_category == ReimbursementCategory.TRAVEL
+                else "Add at least one bill to submit this claim"
+            ),
         )
     total = sum((Decimal(str(expense.amount or 0)) for expense in expenses), Decimal("0"))
     if total <= 0:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="The bills on this claim add up to ₹0, so there's nothing to reimburse",
+            detail=(
+                "This claim adds up to ₹0, so there's nothing to reimburse"
+                if has_vehicle_trips
+                else "The bills on this claim add up to ₹0, so there's nothing to reimburse"
+            ),
         )
 
 
@@ -2271,6 +2736,7 @@ async def delete_claim_draft(claim_id: int, user_id: int, db: AsyncSession) -> N
     await db.execute(delete(ClaimInvoice).where(ClaimInvoice.claim_id == claim_id))
     await db.execute(delete(ClaimTrip).where(ClaimTrip.claim_id == claim_id))
     await db.execute(delete(ClaimExpense).where(ClaimExpense.claim_id == claim_id))
+    await db.execute(delete(ClaimVehicleTrip).where(ClaimVehicleTrip.claim_id == claim_id))
     await db.execute(delete(ExceptionRequest).where(ExceptionRequest.claim_id == claim_id))
     await db.delete(claim)
     await db.commit()
@@ -2381,7 +2847,7 @@ async def _create_or_update_claim_draft_impl(
         )
 
     # Set standard fields from payload
-    exclude_keys = {"claim_id", "invoice_ids", "trip_ids"}
+    exclude_keys = {"claim_id", "invoice_ids", "trip_ids", "vehicle_trips"}
     for key, value in payload.model_dump(exclude=exclude_keys).items():
         if hasattr(claim, key):
             setattr(claim, key, value)
@@ -2404,10 +2870,13 @@ async def _create_or_update_claim_draft_impl(
         if not user_may_attach_trip_to_claim(trip, user):
             raise HTTPException(status_code=403, detail=f"Trip {trip_id} cannot be linked to this claim")
         db.add(ClaimTrip(claim_id=claim.id, trip_id=trip_id))
+    if payload.vehicle_trips is not None:
+        await _save_vehicle_trips(claim, payload.vehicle_trips, db)
 
     expenses = await _rebuild_claim_expenses(claim, payload.invoice_ids, db)
     await db.commit()
     await db.refresh(claim)
+    claim.vehicle_trips = await claim_vehicle_trips(claim.id, db)
     await annotate_expense_exceptions(claim, expenses, db)
     return claim, expenses, payload.invoice_ids, payload.trip_ids
 
@@ -2544,6 +3013,7 @@ async def get_claim_bundle(
         await db.execute(select(ClaimTrip.trip_id).where(ClaimTrip.claim_id == claim_id))
     ).scalars().all()
 
+    claim.vehicle_trips = await claim_vehicle_trips(claim_id, db)
     breakdown = await _claim_invoice_breakdown(invoice_ids, db, day_visit=_is_day_visit(claim))
     for expense in expenses:
         expense.invoice_breakdown = breakdown.get(expense.category_name, [])
@@ -2655,7 +3125,9 @@ async def submit_claim(
     claim, expenses, invoice_ids, trip_ids = await get_claim_bundle(claim_id, user_id, db)
     if claim.status not in (ClaimStatus.DRAFT, ClaimStatus.SENT_BACK):
         raise HTTPException(status_code=409, detail="Only draft or sent-back claims can be submitted")
-    assert_claim_complete_for_submit(claim, invoice_ids, expenses)
+    assert_claim_complete_for_submit(
+        claim, invoice_ids, expenses, has_vehicle_trips=bool(getattr(claim, "vehicle_trips", None))
+    )
     await assert_trips_claimable(list(trip_ids), claim.id, db)
     if invoice_ids:
         await assert_invoices_eligible_for_claim(
@@ -2710,10 +3182,15 @@ async def submit_claim(
     ]
     if blocked:
         names = ", ".join(expense.category_name for expense in blocked)
+        cab_only = all(expense.exception_type == CAB_WITHOUT_BILL for expense in blocked)
         raise HTTPException(
             status_code=409,
             detail=f"Policy doesn't allow submitting these expenses, even with an exception: {names}. "
-            "Remove their invoices to submit the claim.",
+            + (
+                "Remove the cab trips without a bill to submit the claim."
+                if cab_only
+                else "Remove their invoices to submit the claim."
+            ),
         )
     reasons: dict[tuple[str, str], str] = {}
     for item in exception_reasons or []:

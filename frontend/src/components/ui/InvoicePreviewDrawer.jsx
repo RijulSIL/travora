@@ -30,6 +30,7 @@ const FIELD_LABELS = {
   igst: 'IGST',
   other_tax: 'Other tax (not GST)',
   expense_category: 'Expense category',
+  nights: 'Nights stayed',
 };
 
 // Amounts in the invoice's own currency — only grand_total. Taxes, line items and the INR
@@ -361,6 +362,13 @@ export default function InvoicePreviewDrawer({ open, onClose, invoice }) {
                   </div>
                 </div>
 
+                {extraction.remarks ? (
+                  <div className="rounded-[10px] border border-sky-200 bg-sky-50 px-3 py-2.5">
+                    <div className="text-[10.5px] font-bold uppercase tracking-[0.06em] text-sky-700">Employee&apos;s remarks</div>
+                    <p className="mt-0.5 whitespace-pre-line break-words text-[13px] text-sky-950">{extraction.remarks}</p>
+                  </div>
+                ) : null}
+
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                   <Fact field={fields.invoice_number} label="Invoice no." />
                   <Fact field={fields.invoice_date} label="Invoice date" />
@@ -368,6 +376,7 @@ export default function InvoicePreviewDrawer({ open, onClose, invoice }) {
                   <Fact field={fields.place_of_supply} label="Place of supply" />
                   <Fact field={fields.supplier_gstin} label="Supplier GSTIN" empty="Not on invoice" />
                   <Fact field={fields.currency} label="Currency" />
+                  {fieldValue(fields.nights) ? <Fact field={fields.nights} label="Nights stayed" /> : null}
                 </div>
 
                 <div>

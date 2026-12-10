@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -61,11 +62,31 @@ class InvoiceOut(BaseModel):
     is_archived: bool = False
     is_locked: bool = False
     can_delete: bool = True
+    # The employee's note on the bill (review); approvers and Finance see it.
+    remarks: str | None = None
+
+
+class InvoiceCategoryOption(BaseModel):
+    """One choice in review's Expense category list: a category of the policy in effect on the
+    bill's date (a ride's mode carries its parent, Local Conveyance), plus — on a general or
+    relocation bill — the categories outside the travel policy. `note` is what the uploader's level
+    allows for it (only shown to the uploader): tone 'ok', 'warn' (needs an exception) or 'info'.
+    `asks_nights`: a travel bill in it (hotel room rent, limited per night) needs its nights.
+    `needs_remarks`: Others — the bill's remarks must say what it was for."""
+
+    name: str
+    parent: str | None = None
+    note: str | None = None
+    note_tone: str | None = None
+    asks_nights: bool = False
+    needs_remarks: bool = False
 
 
 class InvoiceExtractionOut(InvoiceOut):
     fields: list[InvoiceFieldOut] = Field(default_factory=list)
     line_items: list[InvoiceLineItemOut] = Field(default_factory=list)
+    # Only for the bill's uploader (review); empty for anyone else viewing it.
+    category_options: list[InvoiceCategoryOption] = Field(default_factory=list)
 
 
 class InvoiceFieldUpdate(BaseModel):
@@ -74,9 +95,22 @@ class InvoiceFieldUpdate(BaseModel):
     confirmed: bool = True
 
 
+class InvoiceLineCategoryUpdate(BaseModel):
+    """A bill line moved to another expense category on review (one of category_options)."""
+
+    line_item_id: int
+    category_name: str = Field(min_length=1, max_length=128)
+
+
+INVOICE_REMARKS_MAX = 1000
+
+
 class InvoiceFieldsUpdateRequest(BaseModel):
     fields: list[InvoiceFieldUpdate]
     duplicate_acknowledged: bool = False
+    # Left out: the bill keeps its remarks / categories as they are.
+    remarks: str | None = Field(default=None, max_length=INVOICE_REMARKS_MAX)
+    line_categories: list[InvoiceLineCategoryUpdate] = Field(default_factory=list)
 
 
 class GstinValidationRequest(BaseModel):
@@ -119,6 +153,52 @@ class ClaimDraftIn(BaseModel):
     office_location: str | None = None
     from_city: str | None = None
     destination_city: str | None = None
+    # Trips without a bill (travel claims only): own car / two-wheeler by the km, or an auto, cab
+    # or public transport paid in cash. The whole list, replacing what the claim had. Left out
+    # (None), the claim keeps its trips as they are.
+    vehicle_trips: list["VehicleTripIn"] | None = Field(default=None, max_length=50)
+
+
+class VehicleTripIn(BaseModel):
+    """One trip without a bill as typed in on a travel claim's bills step: in the employee's own
+    car or two-wheeler, by the km (the rate and amount are the server's, see
+    reimbursement_service._save_vehicle_trips), or an auto, cab or public transport paid in cash,
+    for the amount paid. Whichever of km / amount the mode doesn't use is ignored."""
+
+    from_place: str = Field(min_length=1, max_length=255)
+    to_place: str = Field(min_length=1, max_length=255)
+    vehicle_type: Literal["FOUR_WHEELER", "TWO_WHEELER", "AUTO", "CAB", "PUBLIC_TRANSPORT"]
+    distance_km: Decimal | None = Field(default=None, gt=0, le=5000)
+    amount: Decimal | None = Field(default=None, gt=0, le=1000000)
+
+
+class VehicleTripOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    from_place: str
+    to_place: str
+    vehicle_type: str
+    # Own car / two-wheeler only; None for a ride paid in cash.
+    distance_km: Decimal | None = None
+    rate_per_km: Decimal | None = None
+    amount: Decimal
+
+
+class VehicleRatesOut(BaseModel):
+    """What the employee is paid per km on a day: their level's rates in the policy version in
+    effect then (None when the policy has none). `allowed` False: own vehicle isn't one of their
+    level's conveyance modes, so a claim with it needs an exception."""
+
+    travel_date: date
+    four_wheeler: Decimal | None = None
+    two_wheeler: Decimal | None = None
+    allowed: bool = True
+    # A cab without a bill needs an exception (CAB_WITHOUT_BILL switched on, and not the CEO).
+    cab_needs_exception: bool = True
+
+
+ClaimDraftIn.model_rebuild()  # its vehicle_trips refer to VehicleTripIn, defined after it
 
 
 class ClaimExpenseLineItemOut(BaseModel):
@@ -251,6 +331,8 @@ class ClaimDraftOut(BaseModel):
     expenses: list[ClaimExpenseOut] = Field(default_factory=list)
     invoice_ids: list[int] = Field(default_factory=list)
     trip_ids: list[int] = Field(default_factory=list)
+    # Trips without a bill on it (filled in where the claim is read with get_claim_bundle).
+    vehicle_trips: list[VehicleTripOut] = Field(default_factory=list)
     # Travel claims, while editable: where the claim stands against its trip's claim window
     # ({status: ON_TIME/LATE/ARCHIVED, days_since_trip, trip_end, late_after_days,
     # archive_after_days}) and, when late, its late-claim exception.

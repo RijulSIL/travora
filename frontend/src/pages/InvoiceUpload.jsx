@@ -114,13 +114,13 @@ function standing(invoice) {
     // The server's own reason when it turned the file away; otherwise it never got there.
     return { tone: 'rose', pill: 'Not uploaded', note: invoice.upload_error || 'It never reached us. Check your connection and try again' };
   }
-  if (invoice.status === 'ERROR') return { tone: 'rose', pill: "Couldn't read", note: 'Open it to fill in the details yourself' };
+  if (invoice.status === 'ERROR') return { tone: 'rose', pill: "Couldn't read", note: 'Open it to type in the total yourself' };
   if (invoice.status === 'READY_FOR_REVIEW') {
     // A bill that couldn't be read is left blank to fill in (reimbursement_service.UNREAD_BILL_NOTE).
     if (/^This bill couldn't be read/.test(invoice.extraction_error || '')) {
-      return { tone: 'amber', pill: 'Needs your review', note: "We couldn't read it. Type the details in from the bill" };
+      return { tone: 'amber', pill: 'Needs your review', note: "We couldn't read it. Type in the total from the bill" };
     }
-    return { tone: 'amber', pill: 'Needs your review', note: foreignAmount(invoice) ? 'Check the ₹ conversion' : 'Check what we read' };
+    return { tone: 'amber', pill: 'Needs your review', note: foreignAmount(invoice) ? 'Check the ₹ conversion' : 'Check the total and category' };
   }
   if (invoice.linked_claim_id && invoice.linked_claim_status === 'DRAFT') {
     return { tone: 'slate', pill: `In draft ${invoice.linked_claim_reference || ''}`.trim(), note: '' };

@@ -157,6 +157,9 @@ CLAIM_EXCEPTION_TYPES = (
     "TRAIN_TATKAL",
     "AIR_TRAVEL_L5_L6",
     "HIRED_TAXI_UNAUTHORIZED",
+    # A cab paid in cash with no bill, added as a trip without a bill on a travel claim (the policy
+    # needs a bill for every cab).
+    "CAB_WITHOUT_BILL",
     "FLIGHT_COST_DELTA",
     "MODE_DEVIATION",
     # The whole claim, not one expense: raised more than submission.late_after_days after the
@@ -274,6 +277,7 @@ DEFAULT_EXCEPTION_SUBMISSION_MODE: dict[str, str] = {
     "AIR_TRAVEL_L5_L6": EXCEPTION_SUBMISSION_BLOCK,
     "HIRED_TAXI_UNAUTHORIZED": EXCEPTION_SUBMISSION_BLOCK,
     "LATE_CLAIM": EXCEPTION_SUBMISSION_ALLOW,
+    "CAB_WITHOUT_BILL": EXCEPTION_SUBMISSION_ALLOW,
 }
 
 

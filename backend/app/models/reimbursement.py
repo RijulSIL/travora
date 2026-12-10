@@ -85,6 +85,8 @@ class Invoice(Base):
         default=ReimbursementCategory.TRAVEL,
         index=True,
     )
+    # The employee's note on this bill, written on review — approvers and Finance see it (10/12/2026).
+    remarks: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
@@ -226,6 +228,42 @@ class ClaimTrip(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     claim_id: Mapped[int] = mapped_column(ForeignKey("claim_drafts.id"), nullable=False, index=True)
     trip_id: Mapped[int] = mapped_column(ForeignKey("travel_trips.id"), nullable=False, index=True)
+
+
+# Trips without a bill (10/12/2026). Own car / two-wheeler: paid per km at the level's
+# vehicle_rate_4w / vehicle_rate_2w in the policy version in effect when the trip started.
+# How a trip without a bill was made (ClaimVehicleTrip.vehicle_type). In the employee's own car or
+# on their own two-wheeler it's paid by the km; an auto, cab or public transport paid in cash, the
+# amount they type in.
+VEHICLE_FOUR_WHEELER = "FOUR_WHEELER"
+VEHICLE_TWO_WHEELER = "TWO_WHEELER"
+VEHICLE_AUTO = "AUTO"
+VEHICLE_CAB = "CAB"
+VEHICLE_PUBLIC_TRANSPORT = "PUBLIC_TRANSPORT"
+OWN_VEHICLES = (VEHICLE_FOUR_WHEELER, VEHICLE_TWO_WHEELER)
+CASH_RIDES = (VEHICLE_AUTO, VEHICLE_CAB, VEHICLE_PUBLIC_TRANSPORT)
+
+
+class ClaimVehicleTrip(Base):
+    """A trip with no bill on a travel claim, added on its bills step: in the employee's own car or
+    on their two-wheeler, claimed by the km (policy Note 2) — its rate and amount worked out by the
+    server when the claim is saved (reimbursement_service._save_vehicle_trips) and kept as they
+    were then — or an auto, cab or public transport paid in cash, for the amount typed in (no km,
+    no rate). Each counts toward its mode's expense; a cab's needs an exception."""
+
+    __tablename__ = "claim_vehicle_trips"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    claim_id: Mapped[int] = mapped_column(
+        ForeignKey("claim_drafts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    from_place: Mapped[str] = mapped_column(String(255), nullable=False)
+    to_place: Mapped[str] = mapped_column(String(255), nullable=False)
+    distance_km: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    vehicle_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    rate_per_km: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
 
 
 class ClaimExpense(Base):

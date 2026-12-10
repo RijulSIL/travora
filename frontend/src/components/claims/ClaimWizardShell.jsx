@@ -196,7 +196,7 @@ function Row({ label, children }) {
  * reimbursement) and there's no Policy line.
  * policy: null (not checked yet) or { over, blocked, approved } counts.
  */
-export function ClaimSummaryCard({ trip, bookings, invoiceCount, invoiceTotal, policyStep, policy, advance, payable }) {
+export function ClaimSummaryCard({ trip, bookings, invoiceCount, invoiceTotal, vehicleCount = 0, vehicleTotal = 0, policyStep, policy, advance, payable }) {
   const hasPolicy = policyStep != null;
   const checked = hasPolicy && policy != null;
   return (
@@ -222,6 +222,11 @@ export function ClaimSummaryCard({ trip, bookings, invoiceCount, invoiceTotal, p
         <Row label="Invoices">
           {invoiceCount} · <span className="font-mono tabular-nums">{inr(invoiceTotal)}</span>
         </Row>
+        {vehicleCount ? (
+          <Row label="Without a bill">
+            {vehicleCount} trip{vehicleCount === 1 ? '' : 's'} · <span className="font-mono tabular-nums">{inr(vehicleTotal)}</span>
+          </Row>
+        ) : null}
         {hasPolicy ? (
           <Row label="Policy">
             {!checked ? (
@@ -245,8 +250,8 @@ export function ClaimSummaryCard({ trip, bookings, invoiceCount, invoiceTotal, p
           </Row>
         ) : null}
         <div className="flex items-baseline justify-between gap-2.5 border-t border-dashed border-slate-200 pt-2.5">
-          <span className="text-[12.5px] font-bold text-ink">{checked ? "You'll be paid" : 'Bills total'}</span>
-          <b className="font-mono text-lg tabular-nums text-brand">{inr(checked ? payable : invoiceTotal)}</b>
+          <span className="text-[12.5px] font-bold text-ink">{checked ? "You'll be paid" : vehicleCount ? 'Total so far' : 'Bills total'}</span>
+          <b className="font-mono text-lg tabular-nums text-brand">{inr(checked ? payable : Number(invoiceTotal || 0) + Number(vehicleTotal || 0))}</b>
         </div>
       </div>
     </section>

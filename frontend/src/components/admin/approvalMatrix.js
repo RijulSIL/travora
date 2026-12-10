@@ -19,6 +19,8 @@ export const CLAIM_EXCEPTIONS = {
   TRAIN_TATKAL: 'Train Tatkal',
   AIR_TRAVEL_L5_L6: 'Air travel at L5/L6',
   HIRED_TAXI_UNAUTHORIZED: 'Hired taxi not allowed',
+  // A cab paid in cash, added under Travel without a bill on a travel claim.
+  CAB_WITHOUT_BILL: 'Cab without a bill',
   FLIGHT_COST_DELTA: 'Flight cost difference',
   MODE_DEVIATION: 'Different travel mode',
   LATE_CLAIM: 'Claim raised late',
@@ -81,6 +83,7 @@ export const CLAIM_SUBMIT_EXCEPTIONS = new Set([
   'TRAIN_TATKAL',
   'AIR_TRAVEL_L5_L6',
   'HIRED_TAXI_UNAUTHORIZED',
+  'CAB_WITHOUT_BILL',
 ]);
 
 export const CLAIM_CATEGORIES = [

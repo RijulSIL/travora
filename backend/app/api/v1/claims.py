@@ -1,4 +1,5 @@
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
@@ -16,7 +17,13 @@ from app.core.rbac import (
 from app.core.timing import log_if_slow
 from app.models.auth import Role
 from app.models.reimbursement import ClaimDraft, ClaimExpense, ClaimInvoice, ClaimTrip
-from app.schemas.reimbursement import ClaimDraftIn, ClaimDraftOut, ClaimSubmitIn, PolicyCheckOut
+from app.schemas.reimbursement import (
+    ClaimDraftIn,
+    ClaimDraftOut,
+    ClaimSubmitIn,
+    PolicyCheckOut,
+    VehicleRatesOut,
+)
 from app.services.reimbursement_service import (
     budget_check_after_submit,
     create_or_update_claim_draft,
@@ -25,6 +32,7 @@ from app.services.reimbursement_service import (
     list_claims,
     list_claims_all,
     submit_claim,
+    vehicle_rates,
 )
 
 router = APIRouter(prefix="/claims", tags=["claims"])
@@ -50,6 +58,22 @@ async def save_claim_draft(
         payload, int(claims["sub"]), db
     )
     return _claim_response(claim, expenses, invoice_ids, trip_ids)
+
+
+@router.get(
+    "/vehicle-rates",
+    response_model=VehicleRatesOut,
+    dependencies=[Depends(require_permission("submit_claim"))],
+)
+async def own_vehicle_rates(
+    travel_date: date,
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """What the signed-in employee is paid per km in their own car / on a two-wheeler on that day
+    (the bills step previews own vehicle trips without a bill with it, at the trip's start date;
+    the server works them out again on save)."""
+    return await vehicle_rates(int(claims["sub"]), travel_date, db)
 
 
 @router.get(

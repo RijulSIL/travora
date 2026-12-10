@@ -144,6 +144,7 @@ export const EXCEPTION_TYPE_LABELS = {
   FOOD_DEVIATION: 'Food & Meals Deviation',
   INCIDENTAL_DEVIATION: 'Incidental Expenses Deviation',
   HIRED_TAXI_UNAUTHORIZED: 'Local Conveyance Mode (Not Eligible)',
+  CAB_WITHOUT_BILL: 'Cab Without a Bill',
   MODE_DEVIATION: 'Mode of Travel Deviation',
   LATE_CLAIM: 'Late Claim',
   DAY_VISIT_EXTERNAL_MEETING: 'Day Visit External Meeting',
@@ -189,6 +190,8 @@ export const EXCEPTION_TYPE_DESCRIPTIONS = {
     "Incidental expenses exceed the policy cap for this employee's level/city.",
   HIRED_TAXI_UNAUTHORIZED:
     "A local conveyance mode this employee's impact level isn't eligible for (for example a hired taxi or a premium cab).",
+  CAB_WITHOUT_BILL:
+    'Cab trips paid in cash with no bill, added under Travel without a bill on a travel claim. The policy needs a bill for every cab.',
   MODE_DEVIATION:
     'The mode of travel selected deviates from what policy permits for this employee/route.',
   DAY_VISIT_EXTERNAL_MEETING:

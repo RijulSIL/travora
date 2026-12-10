@@ -24,6 +24,7 @@ import TicketPreviewDrawer from '../ui/TicketPreviewDrawer';
 import useBodyScrollLock from '../../hooks/useBodyScrollLock';
 import { useAsyncAction } from '../../hooks/useAsyncAction';
 import ClaimSummaryButton from './ClaimSummaryButton';
+import VehicleTripsList from './VehicleTripsList';
 import useToast from '../../hooks/useToast';
 import { normalizeApiError } from '../../utils/apiErrors';
 import { formatDate } from '../../utils/formatters';
@@ -347,7 +348,7 @@ export default function ClaimReviewModal({ claimId, onClose }) {
 
               {activeTab === 'invoices' ? (
                 <div className="space-y-2.5">
-                  {linkedInvoices.length ? (
+                  {linkedInvoices.length || claim.vehicle_trips?.length ? (
                     <div className="flex items-center justify-between gap-3 rounded-xl border border-brand/20 bg-brand/5 px-3.5 py-2.5">
                       <p className="text-xs text-slate-600">
                         Claim summary with every invoice&apos;s taxes and the bills attached, in one PDF.
@@ -382,7 +383,14 @@ export default function ClaimReviewModal({ claimId, onClose }) {
                             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
                               <ReceiptIndianRupee size={15} />
                             </div>
-                            <span className="truncate font-medium text-slate-700">{invoice.original_filename}</span>
+                            <div className="min-w-0">
+                              <span className="block truncate font-medium text-slate-700">{invoice.original_filename}</span>
+                              {invoice.remarks ? (
+                                <span className="block truncate text-xs text-slate-500" title={invoice.remarks}>
+                                  Remarks: {invoice.remarks}
+                                </span>
+                              ) : null}
+                            </div>
                           </div>
                           <div className="flex shrink-0 items-center gap-3">
                             <span
@@ -410,6 +418,12 @@ export default function ClaimReviewModal({ claimId, onClose }) {
                         </button>
                         {isExpanded && invoiceExtractions[invoice.id] ? (
                           <div className="border-t border-line text-xs">
+                            {invoice.remarks ? (
+                              <div className="border-b border-line bg-sky-50 px-3.5 py-2.5 text-sky-950">
+                                <span className="font-bold">Employee&apos;s remarks: </span>
+                                <span className="whitespace-pre-line break-words">{invoice.remarks}</span>
+                              </div>
+                            ) : null}
                             <table className="w-full">
                               <thead>
                                 <tr className="bg-slate-50 text-center text-[11px] font-bold uppercase tracking-wide text-slate-400">
@@ -436,6 +450,11 @@ export default function ClaimReviewModal({ claimId, onClose }) {
                     );
                   })}
                   {!linkedInvoices.length ? <p className="text-sm text-slate-500">No invoices linked.</p> : null}
+                  {claim.vehicle_trips?.length ? (
+                    <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-3">
+                      <VehicleTripsList trips={claim.vehicle_trips} />
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
 

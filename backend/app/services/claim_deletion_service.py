@@ -37,7 +37,14 @@ from app.models.claim_workflow import (
 )
 from app.models.employee import AuditChainHead, AuditLog
 from app.models.finance import ERPLedgerEntry
-from app.models.reimbursement import ClaimDraft, ClaimExpense, ClaimInvoice, ClaimStatus, ClaimTrip
+from app.models.reimbursement import (
+    ClaimDraft,
+    ClaimExpense,
+    ClaimInvoice,
+    ClaimStatus,
+    ClaimTrip,
+    ClaimVehicleTrip,
+)
 from app.services.audit_service import event_fingerprint, log_event
 from app.services.notification_service import create_notification
 
@@ -301,6 +308,7 @@ async def delete_claim_for_good(claim_id: int, reason: str | None, actor_id: int
         await db.execute(delete(ExceptionRequest).where(ExceptionRequest.id.in_(exception_ids)))
     await db.execute(delete(ClaimApprovalStage).where(ClaimApprovalStage.claim_id == claim.id))
     await db.execute(delete(ClaimExpense).where(ClaimExpense.claim_id == claim.id))
+    await db.execute(delete(ClaimVehicleTrip).where(ClaimVehicleTrip.claim_id == claim.id))
     # IT admins' edits of it (admin_edit_service); their proofs are deleted once this is saved.
     from app.services.admin_edit_service import CLAIM, delete_files, erase_edits
 

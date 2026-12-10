@@ -2,6 +2,7 @@ import { Bus, FileText, Plane, Send, Train } from 'lucide-react';
 
 import { billDate, billName } from '../../utils/bills';
 import { Card, Note, StepActions, dateSpan, dayMonth, foreignAmount, inr } from './ClaimWizardShell';
+import VehicleTripsList from './VehicleTripsList';
 
 const MODE_ICON = { FLIGHT: Plane, TRAIN: Train, BUS: Bus };
 const TRAVEL_TYPE = { PROJECT: 'Project', NON_PROJECT: 'Non-project' };
@@ -174,6 +175,8 @@ export default function ClaimWizardStepSubmit({
             <p className="text-[12.5px] text-slate-400">No invoices linked.</p>
           )}
         </div>
+
+        <VehicleTripsList trips={claim?.vehicle_trips} />
 
         {exceptionCount ? (
           <Note tone="amber" title={`${exceptionCount === 1 ? 'An exception' : `${exceptionCount} exceptions`} will be requested`}>

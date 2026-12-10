@@ -1,4 +1,4 @@
-import { Camera, FileText, Search, UploadCloud } from 'lucide-react';
+import { Camera, Car, FileText, Search, UploadCloud } from 'lucide-react';
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -7,6 +7,8 @@ import { showToast } from '../../store/toastStore';
 import { billDate, billMatches, billName } from '../../utils/bills';
 import { Card, Note, StepActions, foreignAmount, inr } from './ClaimWizardShell';
 import { BILL_ACCEPT } from './useBillUploads';
+import VehicleTripsCard from './VehicleTripsCard';
+import { newVehicleTrip, vehicleTripsProblem } from './vehicleTrips';
 
 // The same review as the invoice's own page, opened over the claim so a bill can be checked
 // without leaving the form. Loaded only when it's first opened (it brings the PDF viewer).
@@ -118,6 +120,11 @@ export default function ClaimWizardStepEvidence({
   // Save what's chosen so far as a draft (optional).
   onSaveDraft,
   savingDraft = false,
+  // Travel without a bill (travel claims only; left out on relocation): the rows, their setter
+  // and useVehicleRates(the trip's start date).
+  vehicleTrips = [],
+  onVehicleTripsChange,
+  vehicleRates,
 }) {
   const [query, setQuery] = useState('');
   // The bills being reviewed, one after another: { queue: [invoice ids], at, kind }.
@@ -128,6 +135,8 @@ export default function ClaimWizardStepEvidence({
   const mounted = useRef(true);
   const [touch] = useState(isTouchDevice);
   const upload = uploading || null;
+  const [showVehicleErrors, setShowVehicleErrors] = useState(false);
+  const hasVehicleTrips = Boolean(onVehicleTripsChange && vehicleRates);
 
   useEffect(() => {
     mounted.current = true;
@@ -177,8 +186,28 @@ export default function ClaimWizardStepEvidence({
     handleFiles(files);
   };
 
+  const scrollToVehicleTrips = () =>
+    window.requestAnimationFrame(() => document.getElementById('own-vehicle')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+
+  // A half-filled trip without a bill is pointed out before the claim is saved (the server refuses it).
+  const vehicleTripsReady = () => {
+    const problem = hasVehicleTrips ? vehicleTripsProblem(vehicleTrips) : '';
+    if (!problem) return true;
+    setShowVehicleErrors(true);
+    showToast(problem, 'error');
+    scrollToVehicleTrips();
+    return false;
+  };
+
+  const addVehicleTrip = () => {
+    const last = vehicleTrips[vehicleTrips.length - 1];
+    onVehicleTripsChange([...vehicleTrips, newVehicleTrip(last ? { vehicle_type: last.vehicle_type } : {})]);
+    scrollToVehicleTrips();
+  };
+
   const next = () => {
     if (upload) return;
+    if (!vehicleTripsReady()) return;
     if (notReviewed.length) {
       reviewTicked();
       return;
@@ -232,6 +261,11 @@ export default function ClaimWizardStepEvidence({
               <button type="button" disabled={Boolean(upload)} className={actionBtn} onClick={() => fileInput.current?.click()}>
                 <UploadCloud size={14} /> {upload ? 'Uploading…' : touch ? 'Upload' : 'Upload bills'}
               </button>
+              {hasVehicleTrips ? (
+                <button type="button" className={actionBtn} onClick={addVehicleTrip}>
+                  <Car size={14} /> Trip without a bill
+                </button>
+              ) : null}
             </div>
           }
         >
@@ -370,6 +404,15 @@ export default function ClaimWizardStepEvidence({
         ) : null}
       </div>
 
+      {hasVehicleTrips ? (
+        <VehicleTripsCard
+          trips={vehicleTrips}
+          onChange={onVehicleTripsChange}
+          rates={vehicleRates}
+          showErrors={showVehicleErrors}
+        />
+      ) : null}
+
       <StepActions
         onBack={onBack}
         onNext={next}
@@ -377,7 +420,7 @@ export default function ClaimWizardStepEvidence({
         busy={busy || Boolean(upload)}
         busyLabel={upload ? 'Wait, the bill is uploading…' : 'Saving…'}
         title={upload ? 'Wait for the bill to finish uploading' : undefined}
-        onSaveDraft={onSaveDraft}
+        onSaveDraft={onSaveDraft ? () => vehicleTripsReady() && onSaveDraft() : undefined}
         savingDraft={savingDraft}
       />
 

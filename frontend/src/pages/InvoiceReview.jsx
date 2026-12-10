@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowLeft, Check, CheckCircle2, Download, Lock, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, CheckCircle2, ChevronDown, Download, Info, Lock, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 
@@ -27,19 +27,31 @@ const FIELD_LABELS = {
   igst: 'IGST',
   other_tax: 'Other tax',
   expense_category: 'Expense category',
-  nights: 'Nights (hotel bills)',
+  nights: 'Nights stayed',
 };
-const FIELD_HINTS = { other_tax: 'e.g. foreign VAT or sales tax', expense_category: 'what this is for', nights: 'the hotel cap is per night' };
+const FIELD_HINTS = { other_tax: 'e.g. foreign VAT or sales tax' };
 
-// Not every valid invoice carries a GSTIN (unregistered vendors, cash memos, foreign
-// expenses) — never block review completion on these two being unextracted.
-// grand_total_inr_estimate deliberately stays OUT of this set — it only ever exists on a
-// non-INR invoice (see backend's _persist_parsed_extraction) and must always be confirmed.
-// Informational/analytics-only fields — never block review completion, since a low-confidence
-// guess here just means "confirm the category if you like," not "this invoice can't be trusted."
-// Never block the review (kept the same as the backend's OPTIONAL_INVOICE_FIELD_KEYS). Many bills —
-// cash memos, kaccha bills, toll and parking slips — have no invoice number.
-const OPTIONAL_FIELD_KEYS = new Set(['invoice_number', 'supplier_gstin', 'company_gstin', 'expense_category', 'nights']);
+// Review asks for just the total (and on a foreign bill the rupee amount being claimed — it only
+// exists there) plus the expense category; for hotel room rent on a travel bill, the nights
+// stayed; under Others, remarks saying what it was for. Everything else read off the bill is
+// optional: it can be corrected but never holds the review back. Kept the same as the backend's
+// REQUIRED_INVOICE_FIELD_KEYS, _asks_nights and _needs_remarks.
+const REQUIRED_FIELD_KEYS = new Set(['grand_total', 'grand_total_inr_estimate']);
+const isOptional = (k) => !REQUIRED_FIELD_KEYS.has(k);
+// Shown in "What you're claiming" instead: the bill-level category label is replaced by the
+// Expense category picker (which sets each line's), and the nights appear there for hotel bills.
+const HIDDEN_FIELD_KEYS = new Set(['expense_category', 'nights']);
+const REMARKS_MAX = 1000;
+// A bill with no nights value yet (an older or unread one): saved as a new field once typed in.
+const NEW_NIGHTS_FIELD = { id: 'nights-new', field_key: 'nights', confidence: 0, original_value: '', final_value: null };
+const OTHERS_NAMES = new Set(['other', 'others']);
+
+/** A hotel bill's nights: a whole number, 1 or more. */
+function isWholeNights(value) {
+  const text = String(value ?? '').trim();
+  const n = Number(text);
+  return text !== '' && Number.isInteger(n) && n >= 1;
+}
 
 const MONEY_FIELD_KEYS = new Set([
   'grand_total',
@@ -55,10 +67,19 @@ const MONEY_FIELD_KEYS = new Set([
 const AMOUNT_KEYS = ['grand_total', 'grand_total_inr_estimate'];
 const TAX_KEYS = new Set(['total_taxable_value', 'cgst', 'sgst', 'igst', 'other_tax']);
 const GROUPS = [
-  { key: 'details', title: 'Invoice details', match: (k) => !TAX_KEYS.has(k) && !OPTIONAL_FIELD_KEYS.has(k) && !AMOUNT_KEYS.includes(k) },
+  { key: 'details', title: 'Invoice details', match: (k) => !TAX_KEYS.has(k) && !AMOUNT_KEYS.includes(k) && !HIDDEN_FIELD_KEYS.has(k) },
   { key: 'tax', title: 'Tax', note: 'in ₹', match: (k) => TAX_KEYS.has(k) },
-  { key: 'optional', title: 'Optional', note: 'never blocks the review', match: (k) => OPTIONAL_FIELD_KEYS.has(k) },
 ];
+const NOTE_TONE = {
+  ok: { className: 'text-emerald-700', icon: Check },
+  warn: { className: 'text-amber-700', icon: AlertTriangle },
+  info: { className: 'text-slate-500', icon: Info },
+};
+
+/** How a category reads in the picker: a ride's mode under Local Conveyance. */
+function optionLabel(option) {
+  return option.parent ? `${option.parent} · ${option.name}` : option.name;
+}
 
 const ZOOM_STEPS = [50, 75, 100, 125, 150, 200, 250];
 const CATEGORY_LABEL = { TRAVEL: 'travel invoice', GENERAL: 'general invoice', RELOCATION: 'relocation invoice' };
@@ -165,7 +186,11 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
   const [duplicateAcknowledged, setDuplicateAcknowledged] = useState(false);
   const [invoiceBlob, setInvoiceBlob] = useState(null);
   const [previewError, setPreviewError] = useState('');
-  const [onlyNeed, setOnlyNeed] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  // Each line's expense category (its policy bucket), by line id, and the bill's remarks.
+  const [lineCategories, setLineCategories] = useState({});
+  const [initialLineCategories, setInitialLineCategories] = useState({});
+  const [remarks, setRemarks] = useState('');
 
   const resetFromResponse = useCallback((data) => {
     setInvoice(data);
@@ -194,6 +219,10 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
     setInitialValues(nextInitial);
     setOriginals(nextOriginals);
     setActionState(nextAction);
+    const categories = Object.fromEntries((data.line_items || []).map((item) => [item.id, item.category_name || '']));
+    setLineCategories(categories);
+    setInitialLineCategories(categories);
+    setRemarks(data.remarks || '');
   }, []);
 
   const { run: load, loading } = useAsyncAction(async () => {
@@ -202,7 +231,9 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
   });
 
   const { run: save, loading: saving, error } = useAsyncAction(async () => {
-    const fieldsPayload = invoice.fields.map((field) => {
+    const hasNightsField = invoice.fields.some((field) => field.field_key === 'nights');
+    const fieldsToSave = hasNightsField || !normalizeStr(values.nights) ? invoice.fields : [...invoice.fields, NEW_NIGHTS_FIELD];
+    const fieldsPayload = fieldsToSave.map((field) => {
       const tone = confidenceTone(field.confidence);
       const finalValue = normalizeStr(values[field.field_key]);
       const state = actionState[field.field_key] || 'pending';
@@ -223,6 +254,11 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
     const saved = await reimbursementApi.updateInvoiceFields(invoiceId, {
       duplicate_acknowledged: duplicateAcknowledged,
       fields: fieldsPayload,
+      remarks: remarks.trim(),
+      // Only lines moved to another category (the bucket they count toward on a claim).
+      line_categories: (invoice.line_items || [])
+        .filter((item) => lineCategories[item.id] && lineCategories[item.id] !== initialLineCategories[item.id])
+        .map((item) => ({ line_item_id: item.id, category_name: lineCategories[item.id] })),
     });
     if (embedded) {
       showToast(saved.data?.status === 'REVIEWED' ? 'Review saved. The bill can go on this claim' : 'Review saved', 'success');
@@ -263,36 +299,43 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
 
   const isLocked = Boolean(invoice?.is_locked);
 
-  const canSave = useMemo(() => {
-    if (!invoice?.fields) return false;
-    if (isLocked) return false;
-    if (invoice.duplicate_invoice_id && !duplicateAcknowledged) return false;
-    for (const field of invoice.fields) {
-      if (OPTIONAL_FIELD_KEYS.has(field.field_key)) continue;
-      const tone = confidenceTone(field.confidence);
-      const val = normalizeStr(values[field.field_key]);
-      const state = actionState[field.field_key] || 'pending';
+  const categoryOptions = useMemo(() => invoice?.category_options || [], [invoice]);
+  const optionByName = useMemo(
+    () => Object.fromEntries(categoryOptions.map((option) => [option.name.toLowerCase(), option])),
+    [categoryOptions],
+  );
+  // A travel bill's lines must each sit in one of the policy's categories (a flagged line —
+  // alcohol, tobacco — isn't claimed, so it doesn't matter). Kept the same as the backend's
+  // _uncategorised_lines.
+  const uncategorisedLines = useMemo(() => {
+    if (!invoice || invoice.reimbursement_category !== 'TRAVEL' || !categoryOptions.length) return [];
+    return (invoice.line_items || []).filter(
+      (item) => !item.is_blacklisted && !optionByName[normalizeStr(lineCategories[item.id]).toLowerCase()],
+    );
+  }, [invoice, categoryOptions, optionByName, lineCategories]);
 
-      if (tone === 'red' && !val) return false;
-      if (tone === 'yellow' && state !== 'confirmed' && state !== 'edited') return false;
-      // Hard to read: correct it, or confirm what we read with "Looks right" when it's right.
-      // (It used to have to differ from what we read, which made a correct reading impossible
-      // to get past; the server only ever asked for it to be confirmed.)
-      if (tone === 'orange') {
-        if (!val) return false;
-        if (state !== 'edited' && state !== 'confirmed') return false;
-      }
-    }
-    return true;
-  }, [invoice, values, actionState, duplicateAcknowledged, isLocked]);
+  // Lines that count toward a claim (a flagged one — alcohol, tobacco — isn't claimed), and what
+  // their categories ask for: hotel room rent its nights, Others remarks saying what it was for.
+  const claimedCategoryOptions = useMemo(
+    () =>
+      (invoice?.line_items || [])
+        .filter((item) => !item.is_blacklisted)
+        .map((item) => normalizeStr(lineCategories[item.id]).toLowerCase())
+        .map((name) => optionByName[name] || { name, needs_remarks: OTHERS_NAMES.has(name) }),
+    [invoice, lineCategories, optionByName],
+  );
+  const asksNights = claimedCategoryOptions.some((option) => option.asks_nights);
+  const remarksRequired = claimedCategoryOptions.some((option) => option.needs_remarks);
+  const nightsField = invoice?.fields?.find((f) => f.field_key === 'nights') || NEW_NIGHTS_FIELD;
 
-  /** What still stops the review from being saved — the same checks as canSave, one per item. */
+  /** What still stops the review from being saved: the duplicate check, the total, the category,
+   * the nights on a hotel bill, the remarks under Others. */
   const blockers = useMemo(() => {
     if (!invoice?.fields) return [];
     const out = [];
     if (invoice.duplicate_invoice_id && !duplicateAcknowledged) out.push({ key: 'duplicate', text: 'Confirm it isn’t a duplicate' });
     for (const field of invoice.fields) {
-      if (OPTIONAL_FIELD_KEYS.has(field.field_key)) continue;
+      if (isOptional(field.field_key)) continue;
       const tone = confidenceTone(field.confidence);
       const label = FIELD_LABELS[field.field_key] || field.field_key;
       const state = actionState[field.field_key] || 'pending';
@@ -305,8 +348,21 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
         else if (state !== 'edited' && state !== 'confirmed') out.push({ key: k, text: `Check ${label.toLowerCase()} (it was hard to read)` });
       }
     }
+    if (uncategorisedLines.length) out.push({ key: 'category', text: 'Pick the expense category' });
+    if (asksNights) {
+      const nights = normalizeStr(values.nights);
+      const tone = confidenceTone(nightsField.confidence);
+      const state = actionState.nights || 'pending';
+      if (!nights) out.push({ key: 'nights', text: 'Fill in the nights stayed' });
+      else if (!isWholeNights(nights)) out.push({ key: 'nights', text: 'Nights must be a whole number, 1 or more' });
+      else if ((tone === 'yellow' || tone === 'orange') && state !== 'confirmed' && state !== 'edited') {
+        out.push({ key: 'nights', text: 'Check the nights stayed' });
+      }
+    }
+    if (remarksRequired && !remarks.trim()) out.push({ key: 'remarks', text: 'Say what the expense was for in the remarks' });
     return out;
-  }, [invoice, values, actionState, duplicateAcknowledged]);
+  }, [invoice, values, actionState, duplicateAcknowledged, uncategorisedLines, asksNights, nightsField, remarksRequired, remarks]);
+  const canSave = Boolean(invoice?.fields) && !isLocked && !blockers.length;
 
   const onFieldChange = (fieldKey, newValue, field) => {
     setValues((current) => ({ ...current, [fieldKey]: newValue }));
@@ -377,17 +433,25 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
     const state = actionState[k] || 'pending';
     const val = normalizeStr(values[k]);
     if (isLocked) return { tone: 'muted', text: 'Locked', icon: Lock };
+    if (k === 'nights' && asksNights && !val) return { tone: 'rose', text: 'Not read, type it in', missing: true };
+    if (k === 'nights' && asksNights && !isWholeNights(val)) return { tone: 'rose', text: 'A whole number, 1 or more' };
+    if (isOptional(k) && !(k === 'nights' && asksNights)) {
+      // Optional: never asks for a click, just says how it was read.
+      if (val !== normalizeStr(initialValues[k])) return { tone: 'ok', text: 'Edited', icon: Check };
+      if (tone === 'green') return { tone: 'muted', text: 'Read clearly', icon: Check };
+      if (state === 'confirmed' || state === 'edited') return { tone: 'muted', text: 'Checked', icon: Check };
+      if (!val) return { tone: 'muted', text: 'Not on the invoice?' };
+      return { tone: 'muted', text: 'Not sure · fix it if wrong' };
+    }
     if (tone === 'green') {
       return val !== normalizeStr(initialValues[k]) ? { tone: 'ok', text: 'Edited', icon: Check } : { tone: 'muted', text: 'Read clearly', icon: Check };
     }
     if (state === 'confirmed') return { tone: 'ok', text: 'Confirmed', icon: Check };
     if (state === 'edited') return { tone: 'ok', text: tone === 'red' ? 'Filled in' : 'Corrected', icon: Check };
-    if (tone === 'yellow' && OPTIONAL_FIELD_KEYS.has(k)) return { tone: 'muted', text: 'Optional · check if you like', action: () => confirmYellow(k) };
     if (tone === 'yellow') return { tone: 'amber', text: 'Check this', need: true, action: () => confirmYellow(k) };
     if (tone === 'orange' && !val) return { tone: 'rose', text: 'Hard to read, fill it in', need: true };
     if (tone === 'orange') return { tone: 'rose', text: 'Hard to read, check it', need: true, action: () => confirmYellow(k) };
-    if (!val && !OPTIONAL_FIELD_KEYS.has(k)) return { tone: 'rose', text: 'Missing, fill it in', missing: true };
-    if (!val) return { tone: 'muted', text: 'Not on the invoice?' };
+    if (!val) return { tone: 'rose', text: 'Missing, fill it in', missing: true };
     return { tone: 'muted', text: 'Couldn’t read · check it' };
   };
   const TONE_TEXT = { ok: 'text-emerald-700', amber: 'text-amber-700', rose: 'text-rose-700', muted: 'text-slate-400' };
@@ -425,7 +489,7 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
           onChange={(event) => onFieldChange(k, event.target.value, field)}
           disabled={isLocked}
           aria-label={FIELD_LABELS[k] || k}
-          placeholder={OPTIONAL_FIELD_KEYS.has(k) ? 'Leave blank if not on the invoice' : ''}
+          placeholder={isOptional(k) ? 'Leave blank if not on the invoice' : ''}
         />
       </div>
     );
@@ -451,14 +515,27 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
     );
   };
 
-  // "What's left": duplicate, then one line per area that needed checking when the
-  // invoice was read (amount, tax, other details) — ticked off live as values are confirmed.
-  const needed = (keys) =>
-    keys.filter((k) => fieldByKey[k] && !OPTIONAL_FIELD_KEYS.has(k) && confidenceTone(fieldByKey[k].confidence) !== 'green');
-  const amountKeys = needed(AMOUNT_KEYS);
-  const taxKeys = needed([...TAX_KEYS]);
-  const detailKeys = needed(invoice.fields.map((f) => f.field_key).filter((k) => GROUPS[0].match(k)));
-  const left = (keys) => keys.filter((k) => blockingKeys.has(k));
+  // The bill's expense category: one for all its lines, or each line's own when they differ (a
+  // hotel bill with room rent and food). Picking one for the bill moves every line to it.
+  const lineItems = invoice.line_items || [];
+  const claimedLines = lineItems.filter((item) => !item.is_blacklisted);
+  const categoryNames = [
+    ...new Set((claimedLines.length ? claimedLines : lineItems).map((item) => lineCategories[item.id]).filter(Boolean)),
+  ];
+  const isSplit = categoryNames.length > 1;
+  const billCategory = isSplit ? '' : categoryNames[0] || '';
+  const billOption = optionByName[billCategory.toLowerCase()];
+  const readCategories = [...new Set(lineItems.map((item) => initialLineCategories[item.id]).filter(Boolean))];
+  const categoryChanged = lineItems.some((item) => lineCategories[item.id] !== initialLineCategories[item.id]);
+  const canPickCategory = categoryOptions.length > 0 && !isLocked && lineItems.length > 0;
+  const setBillCategory = (name) => setLineCategories(Object.fromEntries(lineItems.map((item) => [item.id, name])));
+  const setLineCategory = (id, name) => setLineCategories((current) => ({ ...current, [id]: name }));
+  const nightsValue = normalizeStr(values.nights);
+
+  // "What's left": duplicate, the total, the category — ticked off live.
+  const amountKeys = AMOUNT_KEYS.filter((k) => fieldByKey[k]);
+  const amountLeft = amountKeys.filter((k) => blockingKeys.has(k));
+  const amountWasUnclear = amountKeys.some((k) => confidenceTone(fieldByKey[k].confidence) !== 'green');
   const label = (k) => (FIELD_LABELS[k] || k).toLowerCase();
   const todos = [
     invoice.duplicate_invoice_id
@@ -482,35 +559,51 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
     amountKeys.length
       ? {
           key: 'amount',
-          done: !left(amountKeys).length,
-          title: left(amountKeys).length
-            ? isForeignInvoice && left(amountKeys).includes('grand_total_inr_estimate')
+          done: !amountLeft.length,
+          title: amountLeft.length
+            ? isForeignInvoice && amountLeft.includes('grand_total_inr_estimate')
               ? 'Confirm the rupee amount'
-              : `Confirm the ${left(amountKeys).map(label).join(' and ')}`
+              : `Confirm the ${amountLeft.map(label).join(' and ')}`
             : isForeignInvoice
               ? 'Rupee amount confirmed'
-              : 'Total confirmed',
+              : amountWasUnclear
+                ? 'Total confirmed'
+                : 'Total read clearly',
           sub: isForeignInvoice
             ? `${currencyValue.toUpperCase()} ${normalizeStr(values.grand_total) || '—'} → ₹${normalizeStr(values.grand_total_inr_estimate) || '—'}`
             : `₹${normalizeStr(values.grand_total) || '—'}`,
         }
       : null,
-    taxKeys.length
+    lineItems.length && categoryOptions.length
       ? {
-          key: 'tax',
-          done: !left(taxKeys).length,
-          title: left(taxKeys).length ? `Check ${left(taxKeys).length} tax value${left(taxKeys).length > 1 ? 's' : ''}` : 'Tax values checked',
-          sub: (left(taxKeys).length ? left(taxKeys) : taxKeys).map((k) => FIELD_LABELS[k] || k).join(', '),
+          key: 'category',
+          done: !uncategorisedLines.length,
+          title: uncategorisedLines.length
+            ? 'Pick the expense category'
+            : isSplit
+              ? 'Expense categories set'
+              : `Expense category: ${billCategory || '—'}`,
+          sub: uncategorisedLines.length
+            ? 'It decides which policy limit the bill counts toward.'
+            : isSplit
+              ? categoryNames.join(', ')
+              : billOption?.note || 'Change it if it’s wrong.',
         }
       : null,
-    detailKeys.length
+    asksNights
       ? {
-          key: 'details',
-          done: !left(detailKeys).length,
-          title: left(detailKeys).length
-            ? blockers.filter((b) => detailKeys.includes(b.key)).map((b) => b.text).join(', ').replace(/^./, (c) => c.toUpperCase())
-            : 'Other details checked',
-          sub: detailKeys.map((k) => FIELD_LABELS[k] || k).join(', '),
+          key: 'nights',
+          done: !blockingKeys.has('nights'),
+          title: blockers.find((b) => b.key === 'nights')?.text || `Nights stayed: ${nightsValue}`,
+          sub: 'The room rent limit is per night, so this sets the bill’s limit.',
+        }
+      : null,
+    remarksRequired
+      ? {
+          key: 'remarks',
+          done: !blockingKeys.has('remarks'),
+          title: blockingKeys.has('remarks') ? 'Say what the expense was for' : 'Remarks written',
+          sub: 'It’s under Others, so your approvers and Finance need to know what it was.',
         }
       : null,
   ].filter(Boolean);
@@ -519,8 +612,13 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
   const amountFields = AMOUNT_KEYS.map((k) => fieldByKey[k]).filter(Boolean);
   const vendor = normalizeStr(values.vendor_name) || invoice.original_filename;
   const invoiceDate = normalizeStr(values.invoice_date);
-  const extractionNote =
-    invoice.extraction_error && !/^Non-INR currency detected/.test(invoice.extraction_error) ? invoice.extraction_error : null;
+  // A bill that couldn't be read (reimbursement_service.UNREAD_BILL_NOTE; older bills carry its
+  // earlier wording) only needs its total and category now.
+  const extractionNote = !invoice.extraction_error || /^Non-INR currency detected/.test(invoice.extraction_error)
+    ? null
+    : /^This bill couldn't be read/.test(invoice.extraction_error)
+      ? 'We couldn’t read this bill. Type in its total from the bill and pick its expense category.'
+      : invoice.extraction_error;
   const doc = invoiceDoc;
 
   return (
@@ -658,14 +756,20 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
             ))}
           </section>
 
-          {amountFields.length ? (
-            <section aria-labelledby="amount-h" className="overflow-hidden rounded-[14px] border border-slate-200 bg-white">
-              <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
-                <h2 id="amount-h" className="text-[13.5px] font-extrabold text-ink">
-                  Amount
-                </h2>
-                <span className="text-xs text-slate-500">{isForeignInvoice ? `Foreign invoice · ${currencyValue.toUpperCase()}` : 'In rupees'}</span>
+          <section aria-labelledby="claim-h" className="overflow-hidden rounded-[14px] border border-slate-200 bg-white">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+              <h2 id="claim-h" className="text-[13.5px] font-extrabold text-ink">
+                What you&apos;re claiming
+              </h2>
+              <span className="text-xs text-slate-500">{isForeignInvoice ? `Foreign invoice · ${currencyValue.toUpperCase()}` : 'In rupees'}</span>
+            </div>
+            {extractionNote ? (
+              <div className="flex gap-2 border-b border-slate-100 bg-amber-50 px-4 py-2.5 text-xs text-amber-900" role="status">
+                <AlertTriangle size={14} className="mt-px flex-none text-amber-600" />
+                <span>{extractionNote}</span>
               </div>
+            ) : null}
+            {amountFields.length ? (
               <div className={`grid gap-3 px-4 py-3.5 ${amountFields.length > 1 ? 'sm:grid-cols-[minmax(0,1fr)_24px_minmax(0,1.2fr)] sm:items-start' : ''}`}>
                 {amountFields.map((field, i) => (
                   <div key={field.field_key} className="contents">
@@ -685,49 +789,178 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
                   </p>
                 ) : null}
               </div>
-            </section>
-          ) : null}
+            ) : null}
 
-          <section aria-labelledby="fields-h" className="overflow-hidden rounded-[14px] border border-slate-200 bg-white">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
-              <h2 id="fields-h" className="text-[13.5px] font-extrabold text-ink">
-                What we read
-              </h2>
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600">
-                <input type="checkbox" checked={onlyNeed} onChange={(e) => setOnlyNeed(e.target.checked)} className="h-4 w-4 accent-brand" />
-                Only show what needs you
-              </label>
-            </div>
-            {extractionNote ? (
-              <div className="flex gap-2 border-b border-slate-100 bg-amber-50 px-4 py-2.5 text-xs text-amber-900" role="status">
-                <AlertTriangle size={14} className="mt-px flex-none text-amber-600" />
-                <span>{extractionNote}</span>
+            {lineItems.length && categoryOptions.length ? (
+              <div className="border-t border-slate-100 px-4 py-3.5">
+                <label htmlFor="bill-category" className="mb-1 block text-[10.5px] font-extrabold uppercase tracking-[0.07em] text-slate-400">
+                  Expense category <span className="font-semibold normal-case tracking-normal">· which policy limit it counts toward</span>
+                </label>
+                <select
+                  id="bill-category"
+                  value={isSplit ? '__split' : billCategory}
+                  onChange={(event) => setBillCategory(event.target.value)}
+                  disabled={!canPickCategory}
+                  className={`h-10 w-full rounded-[9px] border bg-white px-2.5 text-[13.5px] font-semibold text-ink outline-none transition-colors focus:border-brand disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500 ${
+                    uncategorisedLines.length && !isSplit ? 'border-rose-300' : 'border-slate-200'
+                  }`}
+                >
+                  {!billCategory && !isSplit ? (
+                    <option value="" disabled>
+                      Pick a category
+                    </option>
+                  ) : null}
+                  {isSplit ? (
+                    <option value="__split" disabled>
+                      Different for each line · set them under Line items
+                    </option>
+                  ) : null}
+                  {billCategory && !billOption ? (
+                    <option value={billCategory} disabled>
+                      {billCategory} (not in the policy)
+                    </option>
+                  ) : null}
+                  {categoryOptions.map((option) => (
+                    <option key={option.name} value={option.name}>
+                      {optionLabel(option)}
+                    </option>
+                  ))}
+                </select>
+                <div className="mt-1.5 space-y-1 text-[11.5px]">
+                  {uncategorisedLines.length ? (
+                    <p className="flex items-start gap-1.5 font-bold text-rose-700">
+                      <AlertTriangle size={12} className="mt-0.5 flex-none" />
+                      {isSplit
+                        ? 'A line below isn’t in one of the policy’s categories. Pick one for it.'
+                        : 'Pick the category this bill is for. It decides which limit it’s checked against.'}
+                    </p>
+                  ) : isSplit ? (
+                    <p className="text-slate-500">
+                      This bill&apos;s lines are in different categories (like room rent and food). Each counts toward its own limit. Change them under
+                      Line items, or pick one here for the whole bill.
+                    </p>
+                  ) : billOption?.note ? (
+                    (() => {
+                      const tone = NOTE_TONE[billOption.note_tone] || NOTE_TONE.info;
+                      const Icon = tone.icon;
+                      return (
+                        <p className={`flex items-start gap-1.5 font-bold ${tone.className}`}>
+                          <Icon size={12} className="mt-0.5 flex-none" />
+                          {billOption.note}
+                        </p>
+                      );
+                    })()
+                  ) : null}
+                  {categoryChanged && readCategories.length && !isLocked ? (
+                    <p className="text-slate-500">
+                      We read it as {readCategories.join(', ')}.{' '}
+                      <button type="button" onClick={() => setLineCategories(initialLineCategories)} className="font-bold text-brand hover:underline">
+                        Undo
+                      </button>
+                    </p>
+                  ) : null}
+                </div>
               </div>
             ) : null}
-            {(() => {
-              let shown = 0;
-              const groups = GROUPS.map((g) => {
-                const fields = invoice.fields.filter((f) => g.match(f.field_key)).filter((f) => {
-                  if (!onlyNeed) return true;
-                  const s = statusOf(f);
-                  return s.need || s.missing;
-                });
-                shown += fields.length;
-                if (!fields.length) return null;
-                return (
-                  <div key={g.key}>
-                    <div className="flex justify-between border-y border-slate-100 bg-slate-50 px-4 py-[7px] text-[10.5px] font-extrabold uppercase tracking-[0.07em] text-slate-400">
-                      <span>{g.title}</span>
-                      {g.note ? <span className="font-semibold normal-case tracking-normal">{g.note}</span> : null}
-                    </div>
-                    {fields.map((field, idx) => {
-                      const s = statusOf(field);
-                      return (
+
+            {asksNights ? (
+              <div className="border-t border-slate-100 px-4 py-3.5">
+                <label htmlFor="bill-nights" className="mb-1 block text-[10.5px] font-extrabold uppercase tracking-[0.07em] text-slate-400">
+                  Nights stayed <span className="font-semibold normal-case tracking-normal">· the room rent limit is per night</span>
+                </label>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                  <div className="relative w-[150px]">
+                    <input
+                      id="bill-nights"
+                      inputMode="numeric"
+                      value={values.nights ?? ''}
+                      onChange={(event) => onFieldChange('nights', event.target.value, nightsField)}
+                      disabled={isLocked}
+                      className={`h-10 w-full rounded-[9px] border bg-white pl-2.5 pr-16 font-mono text-lg font-semibold tabular-nums text-ink outline-none transition-colors focus:border-brand disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500 ${
+                        blockingKeys.has('nights') && (!nightsValue || !isWholeNights(nightsValue)) ? 'border-rose-300' : 'border-slate-200'
+                      }`}
+                    />
+                    <span className="pointer-events-none absolute inset-y-0 right-2.5 flex items-center text-[12px] font-bold text-slate-400">
+                      {nightsValue === '1' ? 'night' : 'nights'}
+                    </span>
+                  </div>
+                  {renderStatus(nightsField, 'start')}
+                </div>
+                <p className="mt-1.5 text-[11.5px] text-slate-500">Count them from the check-in and check-out dates on the bill.</p>
+              </div>
+            ) : null}
+
+            <div className="border-t border-slate-100 px-4 py-3.5">
+              <label htmlFor="bill-remarks" className="mb-1 block text-[10.5px] font-extrabold uppercase tracking-[0.07em] text-slate-400">
+                Remarks{' '}
+                <span className="font-semibold normal-case tracking-normal">
+                  {remarksRequired ? '· needed for Others · ' : '· optional · '}your approvers and Finance see this
+                </span>
+              </label>
+              <textarea
+                id="bill-remarks"
+                value={remarks}
+                onChange={(event) => setRemarks(event.target.value.slice(0, REMARKS_MAX))}
+                maxLength={REMARKS_MAX}
+                rows={2}
+                disabled={isLocked}
+                placeholder={
+                  remarksRequired
+                    ? 'What was this expense for, and where was it spent?'
+                    : 'Anything they should know about this bill, like a cab shared with a colleague'
+                }
+                className={`w-full resize-y rounded-[9px] border bg-white px-2.5 py-2 text-[13px] text-ink outline-none transition-colors focus:border-brand disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500 ${
+                  blockingKeys.has('remarks') ? 'border-rose-300' : 'border-slate-200'
+                }`}
+              />
+              {blockingKeys.has('remarks') && !isLocked ? (
+                <p className="mt-1 flex items-start gap-1.5 text-[11.5px] font-bold text-rose-700">
+                  <AlertTriangle size={12} className="mt-0.5 flex-none" />
+                  You picked Others, so say what this expense was for and where it was spent.
+                </p>
+              ) : null}
+              {remarks.length > REMARKS_MAX - 100 ? (
+                <div className="mt-0.5 text-right text-[11px] text-slate-400">
+                  {remarks.length}/{REMARKS_MAX}
+                </div>
+              ) : null}
+            </div>
+          </section>
+
+          <section aria-labelledby="fields-h" className="overflow-hidden rounded-[14px] border border-slate-200 bg-white">
+            <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <h2 id="fields-h" className="text-[13.5px] font-extrabold text-ink">
+                  More details <span className="font-semibold text-slate-400">· optional</span>
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">Vendor, date, GSTINs and taxes as we read them. Fix anything that&apos;s wrong. None of it holds the review back.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMoreOpen((open) => !open)}
+                aria-expanded={moreOpen}
+                aria-controls="more-details"
+                className="inline-flex h-8 flex-none items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                {moreOpen ? 'Hide' : 'Show'}
+                <ChevronDown size={14} className={`transition-transform duration-200 ${moreOpen ? 'rotate-180' : ''}`} />
+              </button>
+            </div>
+            {moreOpen ? (
+              <div id="more-details">
+                {GROUPS.map((g) => {
+                  const fields = invoice.fields.filter((f) => g.match(f.field_key));
+                  if (!fields.length) return null;
+                  return (
+                    <div key={g.key}>
+                      <div className="flex justify-between border-y border-slate-100 bg-slate-50 px-4 py-[7px] text-[10.5px] font-extrabold uppercase tracking-[0.07em] text-slate-400">
+                        <span>{g.title}</span>
+                        {g.note ? <span className="font-semibold normal-case tracking-normal">{g.note}</span> : null}
+                      </div>
+                      {fields.map((field, idx) => (
                         <div
                           key={field.id}
-                          className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 border-l-[3px] px-4 py-[9px] ${idx ? 'border-t border-t-slate-100' : ''} sm:grid-cols-[150px_minmax(0,1fr)_minmax(140px,auto)] ${
-                            s.missing ? 'border-l-rose-600 bg-rose-50/30' : s.need ? 'border-l-amber-500 bg-amber-50/30' : 'border-l-transparent'
-                          }`}
+                          className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 px-4 py-[9px] ${idx ? 'border-t border-t-slate-100' : ''} sm:grid-cols-[150px_minmax(0,1fr)_minmax(140px,auto)]`}
                         >
                           <div className="min-w-0 text-[12.5px] font-bold text-slate-700">
                             {FIELD_LABELS[field.field_key] || field.field_key}
@@ -736,13 +969,12 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
                           <div className="col-span-2 row-start-2 sm:col-span-1 sm:row-start-auto">{renderInput(field)}</div>
                           <div className="col-start-2 row-start-1 sm:col-start-auto sm:row-start-auto">{renderStatus(field)}</div>
                         </div>
-                      );
-                    })}
-                  </div>
-                );
-              });
-              return shown ? groups : <p className="px-4 py-4 text-[12.5px] text-slate-500">Nothing here needs you. Untick the box to see everything we read.</p>;
-            })()}
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
           </section>
 
           {invoice.line_items.length ? (
@@ -780,8 +1012,33 @@ export function InvoiceReviewBody({ invoiceId, embedded = false, intro = '', onS
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono">{Number(item.quantity).toFixed(0)}</td>
                         <td className="px-4 py-2.5">
-                          {item.category_name ? (
-                            <span className="whitespace-nowrap rounded-md bg-slate-100 px-1.5 py-px text-[11px] font-bold text-slate-500">{item.category_name}</span>
+                          {canPickCategory && lineItems.length > 1 ? (
+                            <select
+                              value={lineCategories[item.id] || ''}
+                              onChange={(event) => setLineCategory(item.id, event.target.value)}
+                              aria-label={`Expense category for ${item.description}`}
+                              className={`h-8 w-full min-w-[150px] max-w-[240px] rounded-lg border bg-white px-1.5 text-[12px] font-semibold text-ink outline-none focus:border-brand ${
+                                uncategorisedLines.includes(item) ? 'border-rose-300' : 'border-slate-200'
+                              }`}
+                            >
+                              {!lineCategories[item.id] ? (
+                                <option value="" disabled>
+                                  Pick a category
+                                </option>
+                              ) : null}
+                              {lineCategories[item.id] && !optionByName[lineCategories[item.id].toLowerCase()] ? (
+                                <option value={lineCategories[item.id]} disabled>
+                                  {lineCategories[item.id]} (not in the policy)
+                                </option>
+                              ) : null}
+                              {categoryOptions.map((option) => (
+                                <option key={option.name} value={option.name}>
+                                  {optionLabel(option)}
+                                </option>
+                              ))}
+                            </select>
+                          ) : lineCategories[item.id] ? (
+                            <span className="whitespace-nowrap rounded-md bg-slate-100 px-1.5 py-px text-[11px] font-bold text-slate-500">{lineCategories[item.id]}</span>
                           ) : (
                             <span className="text-slate-300">—</span>
                           )}

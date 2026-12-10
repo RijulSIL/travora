@@ -20,6 +20,13 @@ import TicketPreviewDrawer from '../../components/ui/TicketPreviewDrawer';
 import ClaimSubmitAnimation from '../../components/ui/ClaimSubmitAnimation';
 import { useSetPageTitle } from '../../context/PageTitleContext';
 import useBillUploads from '../../components/claims/useBillUploads';
+import {
+  filledVehicleTrips,
+  useVehicleRates,
+  vehicleTripsFromClaim,
+  vehicleTripsPayload,
+  vehicleTripsTotal,
+} from '../../components/claims/vehicleTrips';
 import useToast from '../../hooks/useToast';
 import { reimbursementApi } from '../../services/reimbursementApi';
 import { formatDate } from '../../utils/formatters';
@@ -48,7 +55,7 @@ function hasLocalWork(raw) {
     const f = saved.form || {};
     return Boolean(
       f.destination_city || f.departure_date || f.return_date || f.trip_purpose || f.project_code ||
-        saved.selectedTripIds?.length || saved.selectedInvoiceIds?.length,
+        saved.selectedTripIds?.length || saved.selectedInvoiceIds?.length || saved.vehicleTrips?.length,
     );
   } catch {
     return false;
@@ -126,6 +133,11 @@ export default function TravelClaimWizard({ relocation = false }) {
   const [invoices, setInvoices] = useState([]);
   const [selectedTripIds, setSelectedTripIds] = useState(tripIdsFromUrl);
   const [selectedInvoiceIds, setSelectedInvoiceIds] = useState(invoiceIdsFromUrl);
+  // Travel without a bill: own car / two-wheeler by the km at the rate in effect when the trip
+  // started, or an auto, cab or public transport paid in cash (see vehicleTrips.js). Not on a
+  // relocation claim.
+  const [vehicleTrips, setVehicleTrips] = useState([]);
+  const vehicleRates = useVehicleRates(form.departure_date);
   // The trips a saved claim was opened with (tripKey), until they've been shown — see the trip fill below.
   const savedTripKey = useRef(null);
   // Bills uploaded from inside the form are tagged for this claim's type (Travel, or Relocation
@@ -259,6 +271,7 @@ export default function TravelClaimWizard({ relocation = false }) {
         savedTripKey.current = tripKey(row.trip_ids || []);
         setSelectedTripIds(row.trip_ids || []);
         setSelectedInvoiceIds(row.invoice_ids || []);
+        setVehicleTrips(vehicleTripsFromClaim(row.vehicle_trips));
         setRelocationRequestId(row.relocation_request_id || null);
       } catch {
         showToast('Could not load claim to edit', 'error');
@@ -305,6 +318,7 @@ export default function TravelClaimWizard({ relocation = false }) {
         if (parsed.form) setForm(prev => ({ ...prev, ...parsed.form }));
         if (parsed.selectedTripIds) setSelectedTripIds(parsed.selectedTripIds);
         if (parsed.selectedInvoiceIds) setSelectedInvoiceIds(parsed.selectedInvoiceIds);
+        if (parsed.vehicleTrips) setVehicleTrips(vehicleTripsFromClaim(parsed.vehicleTrips));
         if (parsed.relocationRequestId) setRelocationRequestId(parsed.relocationRequestId);
         if (parsed.currentStep) setCurrentStep(parsed.currentStep);
       }
@@ -346,9 +360,16 @@ export default function TravelClaimWizard({ relocation = false }) {
   // Draft Auto-Save: Save to localStorage on change
   useEffect(() => {
     if (effectiveEditId) return; // Don't auto-save if editing a backend claim
-    const draftData = { form, selectedTripIds, selectedInvoiceIds, relocationRequestId, currentStep };
+    const draftData = {
+      form,
+      selectedTripIds,
+      selectedInvoiceIds,
+      vehicleTrips: vehicleTripsPayload(vehicleTrips),
+      relocationRequestId,
+      currentStep,
+    };
     localStorage.setItem(draftKey, JSON.stringify(draftData));
-  }, [form, selectedTripIds, selectedInvoiceIds, relocationRequestId, currentStep, effectiveEditId, draftKey]);
+  }, [form, selectedTripIds, selectedInvoiceIds, vehicleTrips, relocationRequestId, currentStep, effectiveEditId, draftKey]);
 
   // Each claim type draws only from invoices tagged for it: a Travel claim from Travel, a
   // relocation claim from Relocation. General invoices belong to the
@@ -588,6 +609,7 @@ export default function TravelClaimWizard({ relocation = false }) {
         reimbursement_category: 'TRAVEL',
         invoice_ids: selectedInvoiceIds,
         trip_ids: selectedTripIds,
+        vehicle_trips: vehicleTripsPayload(vehicleTrips),
         trip_purpose: form.trip_purpose || null,
         travel_type: form.travel_type,
         project_code: form.travel_type === 'PROJECT' ? form.project_code || null : null,
@@ -613,7 +635,7 @@ export default function TravelClaimWizard({ relocation = false }) {
     const filled =
       isRelocation ||
       form.destination_city || form.departure_date || form.return_date || form.trip_purpose || form.project_code ||
-      selectedTripIds.length || selectedInvoiceIds.length;
+      selectedTripIds.length || selectedInvoiceIds.length || filledVehicleTrips(vehicleTrips).length;
     if (!filled) {
       showToast('Fill in something first, then save it as a draft.', 'error');
       return;
@@ -649,6 +671,7 @@ export default function TravelClaimWizard({ relocation = false }) {
     setValidationErrors({});
     setSelectedTripIds([]);
     setSelectedInvoiceIds([]);
+    setVehicleTrips([]);
     setCurrentStep(1);
     setForm({
       trip_purpose: '',
@@ -832,6 +855,8 @@ export default function TravelClaimWizard({ relocation = false }) {
       bookings={bookingsSummary}
       invoiceCount={selectedInvoiceRows.length}
       invoiceTotal={selectedInvoiceRows.reduce((sum, invoice) => sum + Number(invoice.total_amount || 0), 0)}
+      vehicleCount={filledVehicleTrips(vehicleTrips).length}
+      vehicleTotal={vehicleTripsTotal(vehicleTrips, vehicleRates.rateFor)}
       policyStep={3}
       policy={policyChecked ? policyCounts(claim) : null}
       advance={claim?.advance_received}
@@ -927,7 +952,11 @@ export default function TravelClaimWizard({ relocation = false }) {
               description: 'Only invoices tagged Relocation can be added. Uploads here are tagged Relocation.',
               nextLabel: 'Next: Summary',
             }
-            : {})}
+            : {
+              vehicleTrips,
+              onVehicleTripsChange: setVehicleTrips,
+              vehicleRates,
+            })}
         />
       ) : null}
 
