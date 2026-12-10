@@ -51,7 +51,7 @@ export function useApprovalQueues(profile, role) {
     let cancelled = false;
     const get = (want, call) => (want ? call().then((r) => r.data || []).catch(() => []) : Promise.resolve([]));
     (async () => {
-      const [claims, travel, relocation, mineNow, allExc, desk] = await Promise.all([
+      const [claimRows, travel, relocation, mineNow, allExc, desk] = await Promise.all([
         get(wantClaims, reimbursementApi.pendingApprovals),
         get(wantTravel, reimbursementApi.travelRequestsManagerPending),
         get(wantRelocation, reimbursementApi.relocationPending),
@@ -64,6 +64,9 @@ export function useApprovalQueues(profile, role) {
       if (cancelled) return;
       const now = today();
       const items = [];
+      // Claims at the Finance step wait to be paid (Payment Queue); the rest wait on a decision.
+      const claims = claimRows.filter((c) => !c.is_payment);
+      const toPay = claimRows.filter((c) => c.is_payment);
 
       // Policy exceptions waiting on the viewer.
       const myStep = (e) =>
@@ -102,6 +105,23 @@ export function useApprovalQueues(profile, role) {
           whenTone: sla?.tone,
           to: '/claims/pending?tab=claims',
           label: 'Review',
+        });
+      }
+
+      if (toPay.length) {
+        const sla = earliestSla(toPay.map((c) => c.sla_deadline_at));
+        const total = toPay.reduce((a, c) => a + Number(c.net_payable ?? c.amount ?? 0), 0);
+        items.push({
+          key: 'payments',
+          count: toPay.length,
+          icon: ReceiptIndianRupee,
+          iconTone: 'sky',
+          title: `${plural(toPay.length, 'claim')} to pay`,
+          sub: `${whoFrom(toPay.map((c) => c.employee_name))} · ${inr(total)} in total`,
+          when: sla?.text || '',
+          whenTone: sla?.tone,
+          to: '/finance/payment-queue',
+          label: 'Open',
         });
       }
 
@@ -211,7 +231,7 @@ export function useApprovalQueues(profile, role) {
             .join(', ')}${comingExc.length > 4 ? '…' : ''}) reach${comingExc.length === 1 ? 'es' : ''} you after earlier approvers.`
         : null;
 
-      setState({ loading: false, items, coming, paymentRows: claims });
+      setState({ loading: false, items, coming, paymentRows: toPay });
     })();
     return () => {
       cancelled = true;

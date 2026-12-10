@@ -13,6 +13,9 @@ class ApproverScopeOut(BaseModel):
     routing (see workflow_service.get_approver_scope)."""
 
     claims: bool = False
+    # Has a claim step that is a decision (approve / send back / reject), not only the Finance
+    # step, which is paying. False for someone in Finance unless, say, they're also a manager.
+    claim_approvals: bool = False
     claim_categories: list[str] = Field(default_factory=list)
     travel_request: bool = False
     exceptions: list[str] = Field(default_factory=list)
@@ -62,6 +65,9 @@ class MeCountsOut(BaseModel):
     pending_claims_count: int = 0
     pending_travel_requests_count: int = 0
     pending_relocation_count: int = 0
+    # Claims at the Finance step, waiting to be paid. Not in pending_claims_count, which counts
+    # only claims waiting on a decision.
+    payment_queue_count: int = 0
     payment_queue_total_inr: str | None = None
     exception_requests_pending_count: int = 0
     travel_desk_queue_count: int = 0
@@ -88,6 +94,7 @@ class MeOut(BaseModel):
     pending_travel_requests_count: int = 0
     pending_relocation_count: int = 0
     hotel_cap_group_a: str | None = None
+    payment_queue_count: int = 0
     payment_queue_total_inr: str | None = None
     exception_requests_pending_count: int = 0
     # Only populated for HRBP_HR: requests awaiting ticketing (APPROVED or PARTIALLY_BOOKED).

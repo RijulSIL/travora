@@ -1948,7 +1948,7 @@ VEHICLE_KINDS = {
     VEHICLE_FOUR_WHEELER: "four-wheeler",
     VEHICLE_TWO_WHEELER: "two-wheeler",
     VEHICLE_AUTO: "auto",
-    VEHICLE_CAB: "cab",
+    VEHICLE_CAB: "local taxi",
     VEHICLE_PUBLIC_TRANSPORT: "public transport",
 }
 # The policy category each counts toward (Table 1's modes), else Local Conveyance. The policy needs
@@ -1962,7 +1962,8 @@ _TRIP_CATEGORY_NAMES = {
     VEHICLE_CAB: (MODE_RIDE_ECONOMY, CATEGORY_CONVEYANCE),
 }
 CAB_WITHOUT_BILL = "CAB_WITHOUT_BILL"
-CAB_WITHOUT_BILL_NAME = "Cab without a bill"
+# Shown as "Local Taxi" (the CAB mode) since 10/12/2026.
+CAB_WITHOUT_BILL_NAME = "Local taxi without a bill"
 
 
 async def vehicle_rates(user_id: int, on_date: date, db: AsyncSession) -> dict:
@@ -3187,7 +3188,7 @@ async def submit_claim(
             status_code=409,
             detail=f"Policy doesn't allow submitting these expenses, even with an exception: {names}. "
             + (
-                "Remove the cab trips without a bill to submit the claim."
+                "Remove the local taxi trips without a bill to submit the claim."
                 if cab_only
                 else "Remove their invoices to submit the claim."
             ),

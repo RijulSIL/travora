@@ -8,6 +8,7 @@ import { useAuthStore } from '../../store/authStore';
 import { formatDate } from '../../utils/formatters';
 import { EYEBROW, FIELD, LABEL, SegButtons } from '../travel/TravelRequestFormParts';
 import DateInput from '../ui/DateInput';
+import VehicleTripsList from '../claims/VehicleTripsList';
 import { ChangeList, EditHistory, REASON_MIN, ReasonAndProof, apiError } from './AdminEditParts';
 
 /*
@@ -136,7 +137,10 @@ function EditForm({ claimId, onEdited }) {
   const removed = (form.bills || []).filter((b) => !billIds.includes(b.id));
   const setDetail = (patch) => setDetails((d) => ({ ...d, ...patch }));
   const setField = (billId, key, value) => setFields((f) => ({ ...f, [billId]: { ...f[billId], [key]: value } }));
-  const estimate = kept.reduce((sum, b) => sum + asNumber(fields[b.id]?.[b.amount_key]), 0);
+  // Trips without a bill aren't edited here, but they count toward the claim (and can be all it has).
+  const vehicleTrips = form.vehicle_trips || [];
+  const vehicleTotal = vehicleTrips.reduce((sum, t) => sum + asNumber(t.amount), 0);
+  const estimate = kept.reduce((sum, b) => sum + asNumber(fields[b.id]?.[b.amount_key]), 0) + vehicleTotal;
   const purposes = options.trip_purposes;
   const projects = options.project_codes;
   const missingPurpose = details.trip_purpose && !purposes.some((o) => o.value === details.trip_purpose);
@@ -336,6 +340,7 @@ function EditForm({ claimId, onEdited }) {
           <p className={EYEBROW}>Bills</p>
           <span className="text-xs text-slate-600">
             Now {inr(form.total_claimed)} · about <b className="text-ink">{inr(estimate)}</b> with these bills
+            {vehicleTrips.length ? ' and its travel without a bill' : ''}
           </span>
         </div>
         {kept.map((bill) => (
@@ -348,7 +353,7 @@ function EditForm({ claimId, onEdited }) {
             onLineCat={(lineId, value) => setLineCats((c) => ({ ...c, [lineId]: value }))}
             categories={form.categories || []}
             added={!originalIds.has(bill.id)}
-            canRemove={billIds.length > 1}
+            canRemove={billIds.length > 1 || vehicleTrips.length > 0}
             onRemove={() => setBillIds((ids) => ids.filter((x) => x !== bill.id))}
           />
         ))}
@@ -365,6 +370,12 @@ function EditForm({ claimId, onEdited }) {
                 </span>
               </div>
             ))}
+          </div>
+        ) : null}
+        {vehicleTrips.length ? (
+          <div className="rounded-[10px] border border-slate-200 bg-white px-3 py-2">
+            <VehicleTripsList trips={vehicleTrips} headingClass="mb-1 text-xs font-bold text-slate-600" />
+            <p className="mt-1 text-[11px] text-slate-500">As {who} entered them: they can&apos;t be changed here.</p>
           </div>
         ) : null}
         {spare.length ? (

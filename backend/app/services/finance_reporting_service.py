@@ -28,10 +28,12 @@ from app.models.employee import AuditLog, Employee
 from app.models.finance import ERPLedgerEntry, ERPPostStatus, ScheduledReport, ScheduleFrequency
 from app.models.policy import ImpactLevel
 from app.models.reimbursement import (
+    VEHICLE_CAB,
     ClaimDraft,
     ClaimExpense,
     ClaimInvoice,
     ClaimStatus,
+    ClaimVehicleTrip,
     Invoice,
     InvoiceLineItem,
 )
@@ -148,8 +150,10 @@ async def get_spend_by_category(filters: FinanceFilterParams, db: AsyncSession) 
         conditions.append(Employee.office_location == filters.office_location)
     if employee_level:
         conditions.append(ImpactLevel.level_code == employee_level)
-    if filters.expense_category:
-        wanted = filters.expense_category.lower()
+    # Trips without a bill have no invoice lines: they're added below, under their mode's category.
+    trip_conditions = list(conditions)
+    wanted = filters.expense_category.lower() if filters.expense_category else None
+    if wanted:
         conditions.append(func.lower(func.coalesce(InvoiceLineItem.category_name, "")) == wanted)
 
     query = (
@@ -169,8 +173,28 @@ async def get_spend_by_category(filters: FinanceFilterParams, db: AsyncSession) 
     )
     if conditions:
         query = query.where(and_(*conditions))
-    rows = (await db.execute(query)).all()
-    return [{"category": name, "amount": Decimal(str(amount or 0))} for name, amount in rows]
+    totals: dict[str, Decimal] = {}
+    for name, amount in (await db.execute(query)).all():
+        totals[name] = totals.get(name, Decimal("0")) + Decimal(str(amount or 0))
+
+    from app.services.reimbursement_service import _TRIP_CATEGORY_NAMES, CAB_WITHOUT_BILL_NAME
+
+    trip_query = (
+        select(ClaimVehicleTrip.vehicle_type, func.coalesce(func.sum(ClaimVehicleTrip.amount), 0))
+        .select_from(ClaimDraft)
+        .join(ClaimVehicleTrip, ClaimVehicleTrip.claim_id == ClaimDraft.id)
+        .outerjoin(Employee, Employee.employee_id == ClaimDraft.employee_id)
+        .outerjoin(ImpactLevel, ImpactLevel.id == Employee.impact_level_id)
+        .where(and_(*trip_conditions))
+        .group_by(ClaimVehicleTrip.vehicle_type)
+    )
+    for vehicle_type, amount in (await db.execute(trip_query)).all():
+        name = CAB_WITHOUT_BILL_NAME if vehicle_type == VEHICLE_CAB else _TRIP_CATEGORY_NAMES[vehicle_type][0]
+        if wanted and name.lower() != wanted:
+            continue
+        totals[name] = totals.get(name, Decimal("0")) + Decimal(str(amount or 0))
+    ordered = sorted(totals.items(), key=lambda kv: kv[1], reverse=True)
+    return [{"category": name, "amount": amount} for name, amount in ordered]
 
 
 async def post_ledger_entry_to_erp(

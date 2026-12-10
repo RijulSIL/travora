@@ -163,6 +163,19 @@ function ExceptionItemCard({ item, name, children }) {
         <span className="text-[11px] font-semibold text-amber-800/80">{formatExceptionType(item.exception_type)}</span>
       </div>
       <AmountLine item={item} />
+      {item.trips?.length ? (
+        // A local taxi without a bill: the rides it covers, paid in cash.
+        <ul className="m-0 list-none space-y-0.5 p-0 text-[12px] text-slate-600">
+          {item.trips.map((ride, i) => (
+            <li key={i} className="flex justify-between gap-2.5">
+              <span className="min-w-0 break-words">
+                {ride.from_place} → {ride.to_place}
+              </span>
+              <span className="shrink-0 font-mono tabular-nums">{money(ride.amount)}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {item.reason ? (
         <p className="m-0 whitespace-pre-wrap break-words border-l-[3px] border-brand/30 py-0.5 pl-2.5 text-[12.5px] leading-relaxed text-slate-700">
           <span className="font-semibold text-slate-500">{name}: </span>

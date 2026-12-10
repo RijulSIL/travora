@@ -198,7 +198,7 @@ VEHICLE_LABELS = {
     VEHICLE_FOUR_WHEELER: "Own car",
     VEHICLE_TWO_WHEELER: "Own two-wheeler",
     VEHICLE_AUTO: "Auto",
-    VEHICLE_CAB: "Cab",
+    VEHICLE_CAB: "Local Taxi",
     VEHICLE_PUBLIC_TRANSPORT: "Public transport",
 }
 

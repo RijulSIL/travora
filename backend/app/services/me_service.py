@@ -136,7 +136,10 @@ async def build_me_counts(user: User, db: AsyncSession, *, delegated_roles: set 
         delegated_roles = await _active_delegator_roles(user.id, db)
 
     pending_rows = await list_pending_approvals(user.id, db)
-    pending_claims_count = len(pending_rows)
+    # Claims at the Finance step are waiting to be paid (Payment Queue), the rest wait on a
+    # decision (Pending Approvals). Someone in Finance who is also a manager has both.
+    payment_rows = [row for row in pending_rows if row.get("is_payment")]
+    pending_claims_count = len(pending_rows) - len(payment_rows)
     # Stage-aware, not role-gated here — the normal-flow approval chain is admin-configurable
     # and can route a stage to any role (HRBP, Finance, CEO, ...), not just Reporting Manager,
     # so this must be checked for every user the same way pending_claims_count already is above,
@@ -151,8 +154,8 @@ async def build_me_counts(user: User, db: AsyncSession, *, delegated_roles: set 
         travel_desk_queue_count = await count_pending_travel_requests_for_desk(db)
 
     pq_total_str: str | None = None
-    if (user.role == Role.FINANCE or Role.FINANCE in delegated_roles) and pending_rows:
-        total = sum(Decimal(str(row.get("amount", "0") or "0")) for row in pending_rows)
+    if (user.role == Role.FINANCE or Role.FINANCE in delegated_roles) and payment_rows:
+        total = sum(Decimal(str(row.get("amount", "0") or "0")) for row in payment_rows)
         pq_total_str = _fmt_inr(total.quantize(Decimal("0.01")))
 
     all_pending_exc = (
@@ -173,6 +176,7 @@ async def build_me_counts(user: User, db: AsyncSession, *, delegated_roles: set 
         "pending_claims_count": pending_claims_count,
         "pending_travel_requests_count": pending_travel_requests_count,
         "pending_relocation_count": pending_relocation_count,
+        "payment_queue_count": len(payment_rows),
         "payment_queue_total_inr": pq_total_str,
         "exception_requests_pending_count": exc_pending,
         "travel_desk_queue_count": travel_desk_queue_count,
@@ -240,11 +244,19 @@ async def build_me_profile(user_id: int, db: AsyncSession) -> MeOut:
     # actually wired into, same as the nav injection already does for DELEGATABLE_NAV_BY_ROLE.
     own_scope = await get_approver_scope(user.role, db)
     scope_categories = set(own_scope["claim_categories"])
+    # A Finance step is always the paying step (Payment Queue), never a decision, so Finance's
+    # own routes don't count as claim approvals: those come from being a manager, a department
+    # head, or another role's step.
+    def _decides(role) -> bool:
+        return getattr(role, "value", role) != Role.FINANCE.value
+
+    claim_approvals = bool(scope_categories) and _decides(user.role)
     scope_travel_request = own_scope["travel_request"]
     scope_exceptions = set(own_scope["exceptions"])
     scope_relocation = own_scope["relocation"]
     for delegated_role in delegated_roles:
         d_scope = await get_approver_scope(delegated_role, db)
+        claim_approvals = claim_approvals or (bool(d_scope["claim_categories"]) and _decides(delegated_role))
         scope_categories |= set(d_scope["claim_categories"])
         scope_travel_request = scope_travel_request or d_scope["travel_request"]
         scope_exceptions |= set(d_scope["exceptions"])
@@ -252,11 +264,13 @@ async def build_me_profile(user_id: int, db: AsyncSession) -> MeOut:
     # Being a manager (or covering for one) adds the manager step's routes.
     if user.role != Role.REPORTING_MANAGER and await acts_as_manager(user_id, db):
         m_scope = await get_approver_scope(Role.REPORTING_MANAGER, db)
+        claim_approvals = claim_approvals or bool(m_scope["claim_categories"])
         scope_categories |= set(m_scope["claim_categories"])
         scope_travel_request = scope_travel_request or m_scope["travel_request"]
         scope_exceptions |= set(m_scope["exceptions"])
     # A department head approves their department's items whatever their own role's routes are.
     head_scope = await department_head_scope(user, db)
+    claim_approvals = claim_approvals or bool(head_scope["claim_categories"])
     scope_categories |= set(head_scope["claim_categories"])
     scope_travel_request = scope_travel_request or head_scope["travel_request"]
     scope_exceptions |= set(head_scope["exceptions"])
@@ -264,6 +278,7 @@ async def build_me_profile(user_id: int, db: AsyncSession) -> MeOut:
 
     approver_scope = ApproverScopeOut(
         claims=bool(scope_categories),
+        claim_approvals=claim_approvals,
         claim_categories=sorted(scope_categories),
         travel_request=scope_travel_request,
         exceptions=sorted(scope_exceptions),

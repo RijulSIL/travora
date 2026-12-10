@@ -13,7 +13,7 @@ export const VEHICLES = [
   { value: 'FOUR_WHEELER', label: 'Own car (four-wheeler)', short: 'Own car', byKm: true },
   { value: 'TWO_WHEELER', label: 'Own two-wheeler', short: 'Own two-wheeler', byKm: true },
   { value: 'AUTO', label: 'Auto', short: 'Auto' },
-  { value: 'CAB', label: 'Cab', short: 'Cab' },
+  { value: 'CAB', label: 'Local Taxi', short: 'Local Taxi' },
   { value: 'PUBLIC_TRANSPORT', label: 'Public transport (bus, metro)', short: 'Public transport' },
 ];
 const vehicleOf = (value) => VEHICLES.find((v) => v.value === value);

@@ -1447,6 +1447,7 @@ async def edit_claim(*, claim_id: int, data, reason: str, proof: dict | None, ac
         assert_invoices_eligible_for_claim,
         assert_one_trip_per_claim,
         assert_trips_claimable,
+        claim_vehicle_trips,
         clean_general_details,
         resolve_city_group,
         user_may_attach_trip_to_claim,
@@ -1461,7 +1462,8 @@ async def edit_claim(*, claim_id: int, data, reason: str, proof: dict | None, ac
 
     old_invoice_ids, old_trip_ids = await _claim_links(claim.id, db)
     invoice_ids = list(dict.fromkeys(int(i) for i in (data.invoice_ids or [])))
-    if not invoice_ids:
+    # A travel claim may have only trips without a bill (they stay as the employee entered them).
+    if not invoice_ids and not await claim_vehicle_trips(claim.id, db):
         raise HTTPException(status_code=422, detail="A claim needs at least one bill")
     if len(invoice_ids) > MAX_INVOICES_PER_CLAIM:
         raise HTTPException(status_code=422, detail=f"A claim can include at most {MAX_INVOICES_PER_CLAIM} bills")
@@ -1657,11 +1659,17 @@ async def claim_edit_form(claim_id: int, actor_id: int, db: AsyncSession) -> dic
     fields that can be corrected and its lines' categories, the employee's other bills that could be
     added, their trips that could be linked, the expense categories, and the earlier edits."""
     from app.models.reimbursement import InvoiceStatus
+    from app.schemas.reimbursement import VehicleTripOut
+    from app.services.reimbursement_service import claim_vehicle_trips
 
     claim = check_claim_editable(await load_claim(claim_id, db), actor_id)
     employee = await db.get(User, claim.employee_user_id)
     invoice_ids, trip_ids = await _claim_links(claim.id, db)
     bills = await _bill_bundle(invoice_ids, db)
+    # Trips without a bill: shown, not edited here; they count toward the total.
+    vehicle_trips = [
+        VehicleTripOut.model_validate(t).model_dump(mode="json") for t in await claim_vehicle_trips(claim.id, db)
+    ]
 
     def bill_out(bill: dict) -> dict:
         invoice, fields = bill["invoice"], bill["fields"]
@@ -1774,6 +1782,7 @@ async def claim_edit_form(claim_id: int, actor_id: int, db: AsyncSession) -> dic
         "trip_ids": trip_ids,
         "trips": trips,
         "bills": [bill_out(bills[i]) for i in invoice_ids if i in bills],
+        "vehicle_trips": vehicle_trips,
         "spare_bills": spare,
         "categories": [{"id": c.id, "name": c.name} for c in await _categories_for(claim, db)],
         "total_claimed": _total(claim),

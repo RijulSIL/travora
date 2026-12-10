@@ -2,6 +2,7 @@ import { AlertTriangle, ReceiptIndianRupee, ShieldCheck, Wallet } from 'lucide-r
 
 import ClaimExceptionList from './ClaimExceptionList';
 import { RelocationClaimPanel } from './ClaimRelocationSteps';
+import VehicleTripsList from './VehicleTripsList';
 import { formatDate } from '../../utils/formatters';
 
 const POLICY_STYLES = {
@@ -108,6 +109,12 @@ export default function ClaimSummaryDetails({ claim, exceptions = [], awaitingEx
           {!(claim.expenses || []).length ? <p className="px-3.5 py-3 text-sm text-slate-500">No expense lines on this claim.</p> : null}
         </div>
       </div>
+
+      {claim.vehicle_trips?.length ? (
+        <div className="rounded-xl border border-line bg-white px-3.5 py-3">
+          <VehicleTripsList trips={claim.vehicle_trips} headingClass="mb-1.5 text-xs font-bold uppercase tracking-wide text-slate-500" />
+        </div>
+      ) : null}
 
       {showTrip && (hasTripDetails || linkedTrips.length) ? (
         <div className="rounded-xl border border-line bg-slate-50/60 p-3.5">

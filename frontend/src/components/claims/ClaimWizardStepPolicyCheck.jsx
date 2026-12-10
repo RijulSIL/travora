@@ -1,6 +1,7 @@
 import { AlertCircle, AlertTriangle, CheckCircle2, ShieldCheck } from 'lucide-react';
 
 import { Card, Note, StepActions, inr } from './ClaimWizardShell';
+import VehicleTripsList from './VehicleTripsList';
 
 // Room rent and food limits are before taxes (travel policy 2.1), so they're measured on the
 // taxable value, as reimbursement_service._build_claim_expenses checks them.
@@ -55,6 +56,10 @@ function StatusPill({ expense }) {
   );
 }
 
+// Local taxi trips without a bill (CAB_WITHOUT_BILL) come off the bills step's trips, not invoices.
+const isTaxiTrips = (expense) => expense.exception_type === 'CAB_WITHOUT_BILL';
+const removeText = (expense) => (isTaxiTrips(expense) ? 'Remove these trips to submit' : 'Remove this invoice to submit');
+
 function ExpenseCard({ expense, cityGroup }) {
   const amount = Number(expense.amount || 0);
   const checked = checkedAmount(expense);
@@ -99,13 +104,14 @@ function ExpenseCard({ expense, cityGroup }) {
               {beforeTax ? ` · ${inr(checked)} before tax, which the cap is checked on` : ''}
             </span>
             {flagged && !blocked ? <span>Needs an exception: you&apos;ll be asked why when you submit</span> : null}
-            {blocked ? <span className="font-bold text-rose-700">Remove this invoice to submit</span> : null}
+            {blocked ? <span className="font-bold text-rose-700">{removeText(expense)}</span> : null}
           </div>
         </>
       ) : (
-        <div className="text-xs text-slate-500">
-          No cap for this category
-          {blocked ? <span className="ml-2 font-bold text-rose-700">Remove this invoice to submit</span> : null}
+        <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-500">
+          <span>{isTaxiTrips(expense) ? 'Paid in cash with no bill, which the policy needs for every taxi' : 'No cap for this category'}</span>
+          {flagged && !blocked ? <span>Needs an exception: you&apos;ll be asked why when you submit</span> : null}
+          {blocked ? <span className="font-bold text-rose-700">{removeText(expense)}</span> : null}
         </div>
       )}
       {expense.exception_status === 'SENT_BACK' && expense.exception_comment ? (
@@ -147,6 +153,7 @@ export default function ClaimWizardStepPolicyCheck({ claim, isGeneral, onBack, o
   const expenses = claim?.expenses || [];
   const gst = claim?.gst_summary || report.gst_summary || {};
   const exceptions = claim?.exceptions || report.exceptions || [];
+  const vehicleTrips = claim?.vehicle_trips || [];
   const cityGroup = isGeneral ? null : claim?.city_group || claim?.destination_city_group || null;
   const needingReason = expenses.filter((expense) => expense.exception_reason_required);
   const blocked = needingReason.filter((expense) => expense.exception_mode === 'BLOCK');
@@ -157,7 +164,8 @@ export default function ClaimWizardStepPolicyCheck({ claim, isGeneral, onBack, o
   if (blocked.length) {
     verdict = (
       <Note tone="rose" icon={AlertCircle} title={`${blocked.map((e) => e.category_name).join(', ')} can't be claimed`}>
-        Policy doesn&apos;t allow {plural(blocked.length, 'it', 'them')}, even with an exception. Remove {plural(blocked.length, 'that invoice', 'those invoices')} to submit.
+        Policy doesn&apos;t allow {plural(blocked.length, 'it', 'them')}, even with an exception. Remove{' '}
+        {blocked.every(isTaxiTrips) ? 'those local taxi trips' : plural(blocked.length, 'that invoice', 'those invoices')} to submit.
         {softFlags ? ` ${softFlags} other expense${plural(softFlags, ' is', 's are')} outside policy and will need a reason.` : ''}
       </Note>
     );
@@ -196,8 +204,10 @@ export default function ClaimWizardStepPolicyCheck({ claim, isGeneral, onBack, o
     );
   }
 
+  // The claim's taxable value counts its trips without a bill (no tax on them); these tiles are the bills'.
+  const tripsTotal = vehicleTrips.reduce((sum, trip) => sum + Number(trip.amount || 0), 0);
   const taxTiles = [
-    ['Taxable value', gst.total_taxable_value ?? gst.taxable_value],
+    ['Taxable value', Number(gst.total_taxable_value ?? gst.taxable_value ?? 0) - tripsTotal],
     ['CGST + SGST', Number(gst.cgst || 0) + Number(gst.sgst || 0)],
     ['IGST', gst.igst],
     ['Other taxes', gst.other_tax],
@@ -207,12 +217,17 @@ export default function ClaimWizardStepPolicyCheck({ claim, isGeneral, onBack, o
     <>
       {windowNote}
       {verdict}
-      <Card title="Expenses" sub="Grouped by category from the invoices you ticked" bodyClass="space-y-2.5">
+      <Card
+        title="Expenses"
+        sub={vehicleTrips.length ? 'Grouped by category from the invoices you ticked and your travel without a bill' : 'Grouped by category from the invoices you ticked'}
+        bodyClass="space-y-2.5"
+      >
         {expenses.length ? (
           expenses.map((expense) => <ExpenseCard key={expense.id} expense={expense} cityGroup={cityGroup} />)
         ) : (
           <p className="text-[12.5px] text-slate-500">No expenses on this claim yet. Go back and tick some invoices.</p>
         )}
+        <VehicleTripsList trips={vehicleTrips} />
       </Card>
       <Card
         title="Tax on these bills"

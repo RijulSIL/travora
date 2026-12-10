@@ -77,7 +77,9 @@ export default function PendingApprovals() {
   const { showToast } = useToast();
   const profile = useAuthStore((state) => state.profile);
   const [searchParams, setSearchParams] = useSearchParams();
-  const canSeeClaimQueue = hasAnyPermission(profile?.permissions, CLAIM_QUEUE_PERMISSIONS);
+  // Not for plain Finance: their claim step is paying, on the Payment Queue page, not a decision.
+  const canSeeClaimQueue =
+    hasAnyPermission(profile?.permissions, CLAIM_QUEUE_PERMISSIONS) && (profile?.approver_scope?.claim_approvals ?? true);
   // Which queues this person decides on: claims by permission; travel requests and relocations by
   // the live Approval Matrix (profile.approver_scope), the same checks the loader below uses.
   const visibleQueues = useMemo(
@@ -125,7 +127,8 @@ export default function PendingApprovals() {
     try {
       if (canSeeClaimQueue) {
         const res = await reimbursementApi.pendingApprovals();
-        setRows(res.data || []);
+        // Claims at the Finance step are paid from the Payment Queue, not decided here.
+        setRows((res.data || []).filter((row) => !row.is_payment));
       }
 
       // Relocation requests are decided by the Relocation Approval workflow's stage roles (e.g.

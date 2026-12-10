@@ -31,7 +31,7 @@ const ADMIN_READONLY_PERMISSIONS = ['configure_policy', 'view_admin_readonly'];
  * Claims / Travel Requests submenu so whichever role a stage is actually routed to can reach
  * it, instead of only Reporting Manager being able to see travel requests at all. */
 const PENDING_APPROVALS_SUBMENU = [
-  { to: '/claims/pending?tab=claims', label: 'Claims', icon: 'clipboard', badge: 'pending_claims', scopeGate: 'claims' },
+  { to: '/claims/pending?tab=claims', label: 'Claims', icon: 'clipboard', badge: 'pending_claims', scopeGate: 'claim_approvals' },
   { to: '/claims/pending?tab=travel', label: 'Travel Requests', icon: 'plane', badge: 'pending_travel', scopeGate: 'travel_request' },
   { to: '/claims/pending?tab=relocation', label: 'Relocation', icon: 'relocation', badge: 'pending_relocation', scopeGate: 'relocation' },
 ];
@@ -206,12 +206,9 @@ export const navByRole = {
           to: '/finance/payment-queue',
           label: 'Payment Queue',
           icon: 'card',
-          // 'pending_claims', not the combined 'pending' — this page (PaymentQueuePage.jsx)
-          // only ever lists claims (it calls the same pendingApprovals() endpoint as the Claims
-          // tab), never travel requests. Using the combined claims+travel count here made the
-          // badge show a phantom count whenever Finance had a pending travel-request approval
-          // but zero claims actually in the payment queue.
-          badge: 'pending_claims',
+          // Only claims at the Finance step (waiting to be paid). Claims Finance decides as a
+          // manager are under Pending Approvals → Claims (pending_claims), not here.
+          badge: 'payment_queue',
           badgeVariant: 'red',
           extra: 'payment_queue_sum',
           anyOf: ['view_reports'],
@@ -324,7 +321,7 @@ const DELEGATABLE_NAV_BY_ROLE = {
       to: '/finance/payment-queue',
       label: 'Payment Queue',
       icon: 'card',
-      badge: 'pending_claims',
+      badge: 'payment_queue',
       badgeVariant: 'red',
       extra: 'payment_queue_sum',
       anyOf: ['view_reports'],
@@ -394,6 +391,13 @@ const CONFIGURABLE_NAV_ITEMS = [
 /** The manager pages someone gets from having people report to them. */
 const TEAM_PATHS = new Set(['/claims/pending', '/hr/exceptions', '/team/claims', '/team/spend']);
 
+/** A Pending Approvals tab's name when it's shown as a link of its own (see getNavConfig). */
+const SUBMENU_OWN_LABEL = {
+  '/claims/pending?tab=claims': 'Claim Approvals',
+  '/claims/pending?tab=travel': 'Travel Request Approvals',
+  '/claims/pending?tab=relocation': 'Relocation Approvals',
+};
+
 /** Flattens `children`/`submenu` groups (e.g. NEW_CLAIM_ITEM, Pending Approvals' Claims/Travel
  * split) into their child rows in place — used anywhere paths need to be compared/listed
  * without caring about the expand/collapse grouping, which only matters to the sidebar's
@@ -412,8 +416,10 @@ function flattenChildren(items) {
 function scopeAllows(scopeGate, scope) {
   if (!scopeGate) return true;
   if (!scope) return true; // profile not loaded yet — show everything rather than flash-hide
-  if (scopeGate === 'approvals') return Boolean(scope.claims || scope.travel_request || scope.relocation);
+  if (scopeGate === 'approvals') return Boolean((scope.claim_approvals ?? scope.claims) || scope.travel_request || scope.relocation);
   if (scopeGate === 'claims') return Boolean(scope.claims);
+  // Claim decisions only, not Finance's paying step (that's the Payment Queue).
+  if (scopeGate === 'claim_approvals') return Boolean(scope.claim_approvals ?? scope.claims);
   if (scopeGate === 'travel_request') return Boolean(scope.travel_request);
   if (scopeGate === 'relocation') return Boolean(scope.relocation);
   if (scopeGate === 'exceptions') return Boolean(scope.exceptions?.length);
@@ -513,15 +519,28 @@ export function getNavConfig(role, profile = null) {
     for (const item of CONFIGURABLE_NAV_ITEMS) {
       if (!hasAnyPermission(permissions, item.anyOf)) continue;
       const candidatePaths = item.submenu?.length ? item.submenu.map((sub) => sub.to) : [item.to];
-      if (candidatePaths.some((path) => existingPaths.has(path))) continue;
-      candidatePaths.forEach((path) => existingPaths.add(path));
-      permissionGranted.push(item);
+      const missing = candidatePaths.filter((path) => !existingPaths.has(path));
+      if (!missing.length) continue;
+      missing.forEach((path) => existingPaths.add(path));
+      if (missing.length === candidatePaths.length) {
+        permissionGranted.push(item);
+        continue;
+      }
+      // The role's own nav already has some of this group's tabs (Finance has Travel Request and
+      // Relocation Approvals as their own links): add only the rest, so a Finance or Recruiter
+      // person who is also a manager still gets the claims they approve. One left → its own link.
+      const rest = item.submenu.filter((sub) => missing.includes(sub.to));
+      permissionGranted.push(
+        rest.length === 1
+          ? { ...rest[0], label: SUBMENU_OWN_LABEL[rest[0].to] || rest[0].label, badgeVariant: item.badgeVariant, anyOf: item.anyOf, team: TEAM_PATHS.has(item.to) }
+          : { ...item, submenu: rest }
+      );
     }
   }
 
   // The Manager setting (on top of any role, see backend rbac.is_manager) — the manager pages it
   // brings get their own "My Team" heading.
-  const teamItems = profile?.is_manager ? permissionGranted.filter((item) => TEAM_PATHS.has(item.to)) : [];
+  const teamItems = profile?.is_manager ? permissionGranted.filter((item) => item.team || TEAM_PATHS.has(item.to)) : [];
   const otherGranted = permissionGranted.filter((item) => !teamItems.includes(item));
 
   const sections = [...baseConfig.sections];

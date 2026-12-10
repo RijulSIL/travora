@@ -39,8 +39,13 @@ export default function ApprovalScopeGuard({ area, children }) {
 
   if (area === 'pending-approvals') {
     const tabParam = searchParams.get('tab');
+    // Claims this person decides on. Finance's own claim step is paying (Payment Queue), not a
+    // decision, so plain Finance has none, while Finance who is also a manager decides their
+    // team's claims here (approver_scope.claim_approvals, me_service). The role check is only
+    // for a profile from before that field existed.
+    const decidesClaims = scope.claim_approvals ?? (role !== 'FINANCE' && scope.claims);
     // No tab given (e.g. a dashboard link): open the first queue this approver actually has.
-    if (!tabParam && !scope.claims) {
+    if (!tabParam && !decidesClaims) {
       if (scope.travel_request) return <Navigate to="/claims/pending?tab=travel" replace />;
       if (scope.relocation) return <Navigate to="/claims/pending?tab=relocation" replace />;
     }
@@ -50,17 +55,10 @@ export default function ApprovalScopeGuard({ area, children }) {
     }
     const requestedTab = tabParam === 'travel' ? 'travel' : 'claims';
 
-    // Finance's claims stage (the Finance / Payment stage) is handled exclusively through the
-    // dedicated Payment Queue page — approve_claim_stage rejects a Finance-stage approval
-    // outright and tells the caller to use the payment endpoint instead, and Finance's own nav
-    // never links to this generic Claims tab. scope.claims is still correctly `true` for
-    // Finance (they do hold a real claim stage — see get_approver_scope), but that's a signal
-    // for Payment Queue's badge/filters, not permission to open this particular tab.
-    if (role === 'FINANCE' && requestedTab === 'claims') {
-      return <Navigate to="/access-denied" replace />;
-    }
-
-    const hasRequestedTab = requestedTab === 'travel' ? scope.travel_request : scope.claims;
+    // Finance's claims stage (the Finance / Payment stage) is handled only through the Payment
+    // Queue page (approve_claim_stage rejects a Finance-stage approval), and the Claims tab
+    // leaves those claims out, so this tab is only for claims to decide.
+    const hasRequestedTab = requestedTab === 'travel' ? scope.travel_request : decidesClaims;
     if (hasRequestedTab) return children || <Outlet />;
     return <Navigate to="/access-denied" replace />;
   }

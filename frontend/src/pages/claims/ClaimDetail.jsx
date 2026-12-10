@@ -275,7 +275,10 @@ export default function ClaimDetail() {
 
   // GST: one taxable figure (older reports carry it twice), the taxes, and the ITC amount.
   const gst = report.gst_summary || {};
-  const taxable = gst.total_taxable_value ?? gst.taxable_value;
+  // The claim's taxable value counts its trips without a bill (no tax on them); the GST tiles are the bills'.
+  const tripsTotal = (claim.vehicle_trips || []).reduce((sum, trip) => sum + Number(trip.amount || 0), 0);
+  const rawTaxable = gst.total_taxable_value ?? gst.taxable_value;
+  const taxable = rawTaxable == null ? rawTaxable : Number(rawTaxable) - tripsTotal;
   const taxes = [
     { key: 'taxable', label: 'Taxable', value: taxable },
     { key: 'cgst', label: 'CGST', value: gst.cgst },

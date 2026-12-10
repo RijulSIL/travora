@@ -115,6 +115,7 @@ function NavGroup({ icon, label, options, onNavigate, badge, badgeVariant }) {
 function resolveBadge(item, profile) {
   if (item.badge === 'pending') return profile?.pending_approvals_count;
   if (item.badge === 'pending_claims') return profile?.pending_claims_count;
+  if (item.badge === 'payment_queue') return profile?.payment_queue_count;
   if (item.badge === 'pending_travel') return profile?.pending_travel_requests_count;
   if (item.badge === 'pending_relocation') return profile?.pending_relocation_count;
   if (item.badge === 'exceptions') return profile?.exception_requests_pending_count;

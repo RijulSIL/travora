@@ -27,7 +27,7 @@ from app.models.claim_workflow import (
     WorkflowConfigRow,
 )
 from app.models.employee import AuditLog, Employee
-from app.models.reimbursement import ClaimDraft, ClaimStatus, ReimbursementCategory
+from app.models.reimbursement import VEHICLE_CAB, ClaimDraft, ClaimStatus, ClaimVehicleTrip, ReimbursementCategory
 from app.services.advance_service import get_outstanding_advance, is_advances_enabled
 from app.services.audit_service import log_event
 from app.services.claim_submission_rules import (
@@ -513,6 +513,20 @@ async def describe_exception_items(
     for d in decisions:
         if d.decided_by_user_id and d.decided_by_user_id not in names:
             names[d.decided_by_user_id] = (await _user_identity(d.decided_by_user_id, db))[0]
+    # A local taxi without a bill: the rides it covers (trips without a bill on the claim), shown
+    # where the approver decides it.
+    taxi_rides: list[dict] = []
+    if req.claim_id and any(item.exception_type == "CAB_WITHOUT_BILL" for item in items):
+        rows = (
+            await db.execute(
+                select(ClaimVehicleTrip)
+                .where(ClaimVehicleTrip.claim_id == req.claim_id, ClaimVehicleTrip.vehicle_type == VEHICLE_CAB)
+                .order_by(ClaimVehicleTrip.id)
+            )
+        ).scalars().all()
+        taxi_rides = [
+            {"from_place": r.from_place, "to_place": r.to_place, "amount": _money_str(r.amount)} for r in rows
+        ]
     out = []
     for item in items:
         mine = [d for d in decisions if d.item_id == item.id]
@@ -531,6 +545,7 @@ async def describe_exception_items(
                 "status": item.status,
                 "decision_comment": last_note,
                 "awaiting_current_step": item.id in awaiting,
+                "trips": taxi_rides if item.exception_type == "CAB_WITHOUT_BILL" else [],
                 "decisions": [
                     {
                         "exception_approval_id": d.exception_approval_id,
@@ -3169,6 +3184,9 @@ async def list_pending_approvals(user_id: int, db: AsyncSession) -> list[dict]:
                 "sla_deadline_at": pending.sla_deadline_at.isoformat() if pending and pending.sla_deadline_at else None,
                 # Earlier stages whose approver missed their SLA, so the claim was passed on to here.
                 "sla_passed_over": passed_over_stage_labels(stages, pending.stage_number),
+                # At the Finance step, i.e. approved and waiting to be paid (Payment Queue), not a
+                # decision. Someone in Finance who is also a manager gets both kinds in this list.
+                "is_payment": str(stage_def["route_role"]) == Role.FINANCE.value,
             }
         )
     return out

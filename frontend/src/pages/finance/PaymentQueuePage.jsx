@@ -174,7 +174,9 @@ export default function PaymentQueuePage() {
     setError('');
     try {
       const res = await reimbursementApi.pendingApprovals();
-      setRows((res.data || []).filter((item) => item.sla_bucket != null));
+      // Only claims at the Finance step. The same list also has claims this person decides as a
+      // manager, which belong on Pending Approvals → Claims, not here.
+      setRows((res.data || []).filter((item) => item.is_payment && item.sla_bucket != null));
     } catch (err) {
       setError(errorText(err, 'Failed to load payment queue'));
     } finally {

@@ -39,7 +39,7 @@ export default function VehicleTripsCard({ id = 'own-vehicle', trips, onChange, 
     <div id={id} className="scroll-mt-24">
       <Card
         title="Travel without a bill"
-        sub="Your own car or two-wheeler is paid by the km at your level's policy rate. For an auto, cab or public transport paid in cash, put in what you paid."
+        sub="Your own car or two-wheeler is paid by the km at your level's policy rate. For an auto, local taxi or public transport paid in cash, put in what you paid."
         action={
           trips.length ? (
             <button
@@ -64,7 +64,7 @@ export default function VehicleTripsCard({ id = 'own-vehicle', trips, onChange, 
             <span className="min-w-0 flex-1">
               <b className="block text-[13px] text-ink">Travelled somewhere you have no bill for?</b>
               <span className="mt-0.5 block text-xs text-slate-500">
-                Your own car or two-wheeler{rateText ? ` (${rateText})` : ''}, or an auto, cab, bus or metro paid in cash.
+                Your own car or two-wheeler{rateText ? ` (${rateText})` : ''}, or an auto, local taxi, bus or metro paid in cash.
               </span>
             </span>
             <span className="inline-flex h-8 flex-none items-center gap-1.5 rounded-lg bg-brand px-3 text-xs font-bold text-white group-hover:bg-brand/90">
@@ -219,8 +219,8 @@ export default function VehicleTripsCard({ id = 'own-vehicle', trips, onChange, 
           </div>
         )}
         {hasCab && cabNeedsException ? (
-          <Note tone="amber" title="The policy needs a bill for every cab">
-            Cab trips without one go as an exception: you&apos;ll give a reason when you submit. Booked on Uber, Ola or Rapido? Upload its
+          <Note tone="amber" title="The policy needs a bill for every taxi">
+            Local taxi trips without one go as an exception: you&apos;ll give a reason when you submit. Booked on Uber, Ola or Rapido? Upload its
             receipt as a bill instead.
           </Note>
         ) : null}
