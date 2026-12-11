@@ -1,5 +1,5 @@
-import { AlertTriangle, Bus, Check, Plane, TrainFront, Undo2, X } from 'lucide-react';
-import { useState } from 'react';
+import { AlertTriangle, Bus, Check, FileText, Plane, ReceiptIndianRupee, TrainFront, Undo2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import {
@@ -20,7 +20,13 @@ import {
 import TravelPicksSummary from '../travel/TravelPicksSummary';
 import TravellerId from '../travel/TravellerId';
 import { EditedByAdminNote } from '../admin/AdminEditParts';
+import ClaimInvoiceList from '../claims/ClaimInvoiceList';
 import ClaimSummaryButton from '../claims/ClaimSummaryButton';
+import ClaimSummaryDetails from '../claims/ClaimSummaryDetails';
+import VehicleTripsList from '../claims/VehicleTripsList';
+import ReimbursementCategoryBadge from '../ui/ReimbursementCategoryBadge';
+import TicketPreviewDrawer from '../ui/TicketPreviewDrawer';
+import { reimbursementApi } from '../../services/reimbursementApi';
 import { describeExceptionType, formatDate, formatDatetime, formatExceptionType, formatRole } from '../../utils/formatters';
 
 const MODE_ICONS = { FLIGHT: Plane, TRAIN: TrainFront, BUS: Bus };
@@ -31,8 +37,12 @@ const titleCase = (value) =>
     .map((w) => w.charAt(0) + w.slice(1).toLowerCase())
     .join(' ');
 
-const money = (value) =>
-  `₹${Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+// ₹26,878.40, not ₹26,878.4; whole amounts without paise (₹4,000).
+const money = (value) => {
+  const amount = Number(value || 0);
+  const paise = Number.isInteger(amount) ? 0 : 2;
+  return `₹${amount.toLocaleString('en-IN', { minimumFractionDigits: paise, maximumFractionDigits: 2 })}`;
+};
 
 const itemName = (item) => item.category_name || formatExceptionType(item.exception_type);
 
@@ -131,24 +141,25 @@ function AmountLine({ item }) {
   );
 }
 
-/** Each step's decision on one exception, as small chips. */
+/** Each step's decision on one exception, as a small chip with the approver's comment beside it. */
 function ItemHistory({ item }) {
   const shown = (item.decisions || []).filter((d) => DECISION_WORDS[d.decision]);
   if (!shown.length) return null;
   return (
-    <div className="flex flex-wrap gap-1">
+    <ul className="m-0 flex list-none flex-col gap-1 p-0">
       {shown.map((d, i) => (
-        <span
-          key={`${d.exception_approval_id}-${i}`}
-          title={d.comment || undefined}
-          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-bold ${
-            d.decision === 'ACCEPTED' ? 'bg-emerald-50 text-emerald-700' : d.decision === 'REJECTED' ? 'bg-rose-50 text-rose-700' : 'bg-orange-50 text-orange-700'
-          }`}
-        >
-          {DECISION_WORDS[d.decision]} · {d.decided_by_name || formatRole(d.required_role)}
-        </span>
+        <li key={`${d.exception_approval_id}-${i}`} className="text-[11.5px] leading-snug">
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-bold ${
+              d.decision === 'ACCEPTED' ? 'bg-emerald-50 text-emerald-700' : d.decision === 'REJECTED' ? 'bg-rose-50 text-rose-700' : 'bg-orange-50 text-orange-700'
+            }`}
+          >
+            {DECISION_WORDS[d.decision]} · {d.decided_by_name || formatRole(d.required_role)}
+          </span>
+          {d.comment ? <span className="ml-1.5 break-words italic text-slate-600">&ldquo;{d.comment}&rdquo;</span> : null}
+        </li>
       ))}
-    </div>
+    </ul>
   );
 }
 
@@ -264,19 +275,37 @@ function ItemDecisionBox({ row, waiting, alreadyAccepted, busy, onSubmit, nextSt
                   </button>
                 ))}
               </div>
-              {choice.decision && choice.decision !== 'ACCEPT' ? (
+              {choice.decision ? (
                 <div>
                   <label htmlFor={fieldId} className="mb-1 block text-[11.5px] font-bold text-ink">
-                    {choice.decision === 'REJECT' ? 'Reason for rejecting ' : 'What needs to change '}
-                    <span className="font-medium text-slate-500">(required, sent to {who})</span>
+                    {choice.decision === 'ACCEPT'
+                      ? 'Comment '
+                      : choice.decision === 'REJECT'
+                        ? 'Reason for rejecting '
+                        : 'What needs to change '}
+                    <span className="font-medium text-slate-500">
+                      {choice.decision === 'ACCEPT'
+                        ? `(optional; ${who}, the next approvers and Finance see it)`
+                        : `(required, sent to ${who})`}
+                    </span>
                   </label>
                   <textarea
                     id={fieldId}
-                    className={`min-h-[64px] w-full resize-y rounded-[10px] border bg-white px-3 py-2 text-[13px] text-ink outline-none ${
-                      choice.decision === 'REJECT' ? 'border-rose-200 focus:border-rose-600' : 'border-orange-200 focus:border-orange-600'
+                    className={`w-full resize-y rounded-[10px] border bg-white px-3 py-2 text-[13px] text-ink outline-none ${
+                      choice.decision === 'ACCEPT'
+                        ? 'min-h-[44px] border-slate-200 focus:border-emerald-600'
+                        : choice.decision === 'REJECT'
+                          ? 'min-h-[64px] border-rose-200 focus:border-rose-600'
+                          : 'min-h-[64px] border-orange-200 focus:border-orange-600'
                     }`}
                     maxLength={2000}
-                    placeholder={choice.decision === 'REJECT' ? 'e.g. A cheaper option was available' : 'e.g. Attach the itemised bill'}
+                    placeholder={
+                      choice.decision === 'ACCEPT'
+                        ? 'e.g. Only hotel near the plant'
+                        : choice.decision === 'REJECT'
+                          ? 'e.g. A cheaper option was available'
+                          : 'e.g. Attach the itemised bill'
+                    }
                     value={choice.comment || ''}
                     onChange={(e) => set(item.item_id, { comment: e.target.value })}
                   />
@@ -303,9 +332,49 @@ function ItemDecisionBox({ row, waiting, alreadyAccepted, busy, onSubmit, nextSt
         </span>
       </div>
       <p className="m-0 text-[11.5px] leading-relaxed text-slate-500">
-        {outcome || 'Decide every exception to submit. Reject or Send back needs a note.'}
+        {outcome || 'Decide every exception to submit. Reject or Send back needs a note; a comment on Accept is optional.'}
       </p>
     </>
+  );
+}
+
+const CLAIM_TABS = [
+  { key: 'exceptions', label: 'Exceptions', icon: AlertTriangle },
+  { key: 'claim', label: 'Claim summary', icon: FileText },
+  { key: 'invoices', label: 'Invoices', icon: ReceiptIndianRupee },
+];
+
+/** The exceptions, the whole claim, or its bills: the claim review window's tabs, in the first column. */
+function ClaimTabs({ value, onChange, counts }) {
+  return (
+    <div role="tablist" aria-label="Claim details" className="flex gap-1 rounded-xl bg-slate-100 p-1">
+      {CLAIM_TABS.map(({ key, label, icon: Icon }) => (
+        <button
+          key={key}
+          type="button"
+          role="tab"
+          aria-selected={value === key}
+          onClick={() => onChange(key)}
+          className={`flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-bold transition-all ${
+            value === key ? 'bg-white text-ink shadow-sm' : 'text-slate-500 hover:text-slate-700'
+          }`}
+        >
+          <Icon size={13} className={`shrink-0 ${value === key ? 'text-brand' : ''}`} />
+          <span className="truncate">{label}</span>
+          {counts[key] != null ? <span className="text-[11px] font-semibold text-slate-400">{counts[key]}</span> : null}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** While the claim loads, or when it can't be opened. */
+function ClaimLoadState({ claim }) {
+  if (claim === undefined) return <p className="text-xs text-slate-400">Loading the claim…</p>;
+  return (
+    <NoticeBox title="The claim couldn't be loaded">
+      Close this row and open it again. The exceptions tab still shows what&apos;s flagged.
+    </NoticeBox>
   );
 }
 
@@ -345,6 +414,38 @@ export default function ExceptionApprovalPanel({
   const items = row.itemized ? row.items || [] : [];
   const waitingItems = items.filter((i) => i.awaiting_current_step);
   const acceptedHere = items.filter((i) => i.status === 'PENDING' && !i.awaiting_current_step);
+
+  // A claim's exception: the whole claim too (every expense, the trip, every bill), so the approver
+  // decides with all of it in front of them, not only what's flagged.
+  const isClaim = Boolean(row.claim_id) && !tr;
+  const [tab, setTab] = useState('exceptions');
+  const [claim, setClaim] = useState(undefined);
+  const [evidence, setEvidence] = useState(null);
+  useEffect(() => {
+    if (!isClaim) return undefined;
+    let cancelled = false;
+    reimbursementApi
+      .claimDetail(row.claim_id)
+      .then((res) => !cancelled && setClaim(res.data))
+      .catch(() => !cancelled && setClaim(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [isClaim, row.claim_id]);
+
+  const previewEvidence = async () => {
+    try {
+      const response = await reimbursementApi.claimRelocationEvidenceBlob(row.claim_id);
+      setEvidence({
+        blob: response.data,
+        type: response.headers['content-type'] || '',
+        name: claim?.relocation?.evidence_filename || 'relocation-approval',
+        title: `${claim?.relocation?.reference || 'Relocation'} · approval evidence`,
+      });
+    } catch {
+      // Nothing to show; the button stays for another try.
+    }
+  };
 
   let decision;
   if (decided) {
@@ -426,9 +527,52 @@ export default function ExceptionApprovalPanel({
   }
 
   return (
-    <ApprovalDetailGrid columns="grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)_minmax(0,1.1fr)]">
-      <DetailColumn first title="What's flagged" label="Exception details">
-        {row.itemized ? (
+    <ApprovalDetailGrid
+      columns={`grid-cols-1 ${isClaim ? 'lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1.1fr)]' : 'lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)_minmax(0,1.1fr)]'}`}
+    >
+      <DetailColumn first title={isClaim ? 'The claim' : "What's flagged"} label="Exception details">
+        {isClaim ? (
+          <ClaimTabs
+            value={tab}
+            onChange={setTab}
+            counts={{
+              exceptions: row.itemized ? items.length : 1,
+              invoices: claim ? (claim.linked_invoices || []).length + (claim.vehicle_trips || []).length : null,
+            }}
+          />
+        ) : null}
+
+        {isClaim && tab === 'claim' ? (
+          claim ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                <ReimbursementCategoryBadge category={claim.reimbursement_category} />
+                {claim.submitted_at ? <span>Submitted {formatDate(claim.submitted_at)}</span> : null}
+                <ClaimSummaryButton claimId={row.claim_id} reference={row.claim_ref} label="Summary PDF" className={SUMMARY_LINK} />
+              </div>
+              <ClaimSummaryDetails claim={claim} showTrip hideExceptions onPreviewEvidence={previewEvidence} />
+            </>
+          ) : (
+            <ClaimLoadState claim={claim} />
+          )
+        ) : null}
+
+        {isClaim && tab === 'invoices' ? (
+          claim ? (
+            <>
+              <ClaimInvoiceList invoices={claim.linked_invoices || []} />
+              {claim.vehicle_trips?.length ? (
+                <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-3">
+                  <VehicleTripsList trips={claim.vehicle_trips} />
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <ClaimLoadState claim={claim} />
+          )
+        ) : null}
+
+        {isClaim && tab !== 'exceptions' ? null : row.itemized ? (
           <>
             <FactGrid
               facts={[
@@ -497,7 +641,7 @@ export default function ExceptionApprovalPanel({
               ]}
             />
           </>
-        ) : row.itemized ? null : (
+        ) : row.itemized || (isClaim && tab !== 'exceptions') ? null : (
           <FactGrid
             facts={[
               {
@@ -522,7 +666,9 @@ export default function ExceptionApprovalPanel({
         {tr ? <EditedByAdminNote edits={tr.admin_edits} /> : null}
         {tr ? <TravellerId request={tr} /> : null}
         {tr ? <TravelPicksSummary request={tr} name={name} /> : null}
-        {row.itemized ? null : <Quote title={`Reason from ${name}`} text={row.description} empty="No reason given" />}
+        {row.itemized || (isClaim && tab !== 'exceptions') ? null : (
+          <Quote title={`Reason from ${name}`} text={row.description} empty="No reason given" />
+        )}
         {tr?.notes ? <Quote title="Trip notes" text={tr.notes} /> : null}
       </DetailColumn>
 
@@ -533,6 +679,14 @@ export default function ExceptionApprovalPanel({
       <DetailColumn title="Your decision" className="max-lg:border-l-0 max-lg:border-t">
         {decision}
       </DetailColumn>
+      <TicketPreviewDrawer
+        open={Boolean(evidence)}
+        onClose={() => setEvidence(null)}
+        blob={evidence?.blob}
+        contentType={evidence?.type}
+        filename={evidence?.name}
+        title={evidence?.title}
+      />
     </ApprovalDetailGrid>
   );
 }

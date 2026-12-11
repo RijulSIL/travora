@@ -2248,6 +2248,18 @@ async def assert_user_can_view_claim_workflow(claim_id: int, user_id: int, db: A
         ).scalars().all()
         if await _can_user_act_on_exception(user, exc, approvals, db):
             return claim
+    # ...and whoever already decided a step of one of them, so the claim they accepted, rejected
+    # or sent back stays open to them from Exception Requests afterwards.
+    decided_a_step = (
+        await db.execute(
+            select(ExceptionApproval.id)
+            .join(ExceptionRequest, ExceptionRequest.id == ExceptionApproval.exception_request_id)
+            .where(ExceptionRequest.claim_id == claim_id, ExceptionApproval.acted_by_user_id == user_id)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if decided_a_step is not None:
+        return claim
     raise HTTPException(status_code=403, detail="Cannot view this claim")
 
 
@@ -4718,6 +4730,8 @@ async def decide_claim_exception_items(
         send_email = True
     else:
         step.status = ExceptionRequestStatus.APPROVED.value
+        # Comments given with Accept (optional) show under the step on the approval route too.
+        step.comment = lines([i for i in accepted if parsed[i.id][1]]) or None
         outcome = await _advance_claim_exception_route(row, approvals, step, claim, cfg, db, approver_id)
         if outcome == "approved":
             title = f"Exceptions approved: {claim_ref}"

@@ -19,6 +19,7 @@ import ClaimEdit from '../../components/admin/ClaimEdit';
 import OverridePanel, { waitingFor } from '../../components/admin/OverridePanel';
 import { EYEBROW, RouteTimeline, slaRemaining } from '../../components/approvals/ApprovalDetail';
 import ClaimExceptionList from '../../components/claims/ClaimExceptionList';
+import { invoicePurpose } from '../../components/claims/ClaimInvoiceList';
 import ClaimSummaryButton from '../../components/claims/ClaimSummaryButton';
 import { RelocationClaimPanel } from '../../components/claims/ClaimRelocationSteps';
 import { claimRouteItems } from '../../components/claims/claimRoute';
@@ -35,7 +36,7 @@ import { hasPermission } from '../../services/permissions';
 import { reimbursementApi } from '../../services/reimbursementApi';
 import { useAuthStore } from '../../store/authStore';
 import { claimEditPath } from '../../utils/claimRoutes';
-import { formatDate, formatDatetime, formatRole } from '../../utils/formatters';
+import { formatCurrency, formatDate, formatDatetime, formatRole } from '../../utils/formatters';
 
 const inr = (value) =>
   `₹${Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -561,9 +562,22 @@ export default function ClaimDetail() {
                 <div key={invoice.id} className="flex items-center gap-2.5 rounded-[10px] border border-slate-200 px-3 py-2.5">
                   <FileText size={17} className="shrink-0 text-slate-400" />
                   <div className="min-w-0 flex-1">
+                    {/* What the bill is for (Hotel · 2 nights), then vendor · no. · date · amount. */}
                     <div className="truncate text-[13px] font-bold text-ink" title={invoice.original_filename}>
-                      {invoice.original_filename}
+                      {invoicePurpose(invoice) || invoice.vendor_name || invoice.original_filename}
                     </div>
+                    {invoicePurpose(invoice) || invoice.invoice_number || invoice.invoice_date || invoice.total_amount != null ? (
+                      <div className="truncate text-[11.5px] text-slate-500">
+                        {[
+                          invoicePurpose(invoice) ? invoice.vendor_name || invoice.original_filename : null,
+                          invoice.invoice_number ? `No. ${invoice.invoice_number}` : null,
+                          invoice.invoice_date ? formatDate(invoice.invoice_date) : null,
+                          invoice.total_amount != null ? formatCurrency(invoice.total_amount) : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                    ) : null}
                   </div>
                   <button
                     type="button"

@@ -29,7 +29,7 @@ const inr = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
  * the trip and its tickets too, which the review window has its own tab for).
  *
  * `claim`: the claim detail (GET /claims/:id). `exceptions` / `awaitingExceptions`: from its
- * approval chain.
+ * approval chain. `hideExceptions`: leave the exceptions out (Exception Requests shows them itself).
  */
 /** A General Reimbursement's description and remarks, as the employee gave them on Submit. */
 export function ClaimNotes({ claim }) {
@@ -51,7 +51,14 @@ export function ClaimNotes({ claim }) {
   );
 }
 
-export default function ClaimSummaryDetails({ claim, exceptions = [], awaitingExceptions = false, onPreviewEvidence, showTrip = false }) {
+export default function ClaimSummaryDetails({
+  claim,
+  exceptions = [],
+  awaitingExceptions = false,
+  onPreviewEvidence,
+  showTrip = false,
+  hideExceptions = false,
+}) {
   const gst = claim.compliance_report?.gst_summary || {};
   const baseAmount = Number(gst.taxable_value ?? gst.total_taxable_value ?? 0);
   const totalTax = Number(gst.cgst || 0) + Number(gst.sgst || 0) + Number(gst.igst || 0) + Number(gst.other_tax || 0);
@@ -140,6 +147,11 @@ export default function ClaimSummaryDetails({ claim, exceptions = [], awaitingEx
               </div>
             </div>
           ) : null}
+          {claim.travel_type === 'PROJECT' ? (
+            <p className="mt-2.5 text-[12.5px] text-slate-600">
+              Project trip{claim.project_code ? <> · <b className="text-slate-800">{claim.project_code}</b></> : null}
+            </p>
+          ) : null}
           {linkedTrips.length ? (
             <ul className="mt-2.5 space-y-1.5">
               {linkedTrips.map((trip) => (
@@ -155,7 +167,7 @@ export default function ClaimSummaryDetails({ claim, exceptions = [], awaitingEx
 
       {claim.relocation ? <RelocationClaimPanel relocation={claim.relocation} onPreviewEvidence={onPreviewEvidence} /> : null}
 
-      {exceptions.length ? (
+      {hideExceptions ? null : exceptions.length ? (
         <div className="overflow-hidden rounded-xl border border-amber-200">
           <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-3.5 py-2.5">
             <AlertTriangle size={14} className="shrink-0 text-amber-600" />

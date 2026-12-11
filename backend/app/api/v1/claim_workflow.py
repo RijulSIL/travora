@@ -1,3 +1,6 @@
+from datetime import date
+from decimal import Decimal, InvalidOperation
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
@@ -8,7 +11,7 @@ from app.core import storage as file_storage
 from app.core.database import get_db
 from app.core.rbac import get_current_claims, require_any_permission, require_permission
 from app.models.auth import User
-from app.models.reimbursement import Invoice
+from app.models.reimbursement import Invoice, InvoiceField, InvoiceLineItem
 from app.models.relocation import RelocationRequest
 from app.models.travel_booking import TravelTrip
 from app.schemas.reimbursement import ClaimDraftOut, InvoiceOut
@@ -59,6 +62,57 @@ async def get_claim_detail(
     return await claim_detail_payload(claim, db)
 
 
+_GLANCE_FIELDS = ("vendor_name", "invoice_number", "invoice_date", "nights")
+
+
+async def _invoices_at_a_glance(invoice_ids: list[int], db: AsyncSession) -> dict[int, dict]:
+    """What each bill on a claim is for, so approvers read "Hotel · Marina Bay · 2 nights" rather
+    than a file name: its expense categories (its lines', in order), vendor, invoice no., date,
+    nights (hotel bills) and its total in INR (its lines' — what the claim and the summary PDF
+    add up)."""
+    out: dict[int, dict] = {
+        iid: {"categories": [], "vendor_name": None, "invoice_number": None, "invoice_date": None,
+              "nights": None, "total_amount": None}
+        for iid in invoice_ids
+    }
+    fields = (
+        await db.execute(
+            select(InvoiceField).where(
+                InvoiceField.invoice_id.in_(invoice_ids), InvoiceField.field_key.in_(_GLANCE_FIELDS)
+            )
+        )
+    ).scalars()
+    for row in fields:
+        value = (row.final_value or row.original_value or "").strip()
+        if not value:
+            continue
+        if row.field_key == "invoice_date":
+            try:
+                out[row.invoice_id]["invoice_date"] = date.fromisoformat(value[:10])
+            except ValueError:
+                pass
+        elif row.field_key == "nights":
+            try:
+                nights = int(Decimal(value))
+            except (InvalidOperation, ValueError):
+                continue
+            out[row.invoice_id]["nights"] = nights if nights > 0 else None
+        else:
+            out[row.invoice_id][row.field_key] = value
+    lines = (
+        await db.execute(
+            select(InvoiceLineItem).where(InvoiceLineItem.invoice_id.in_(invoice_ids)).order_by(InvoiceLineItem.id)
+        )
+    ).scalars()
+    for line in lines:
+        entry = out[line.invoice_id]
+        name = (line.category_name or "").strip()
+        if name and name not in entry["categories"]:
+            entry["categories"].append(name)
+        entry["total_amount"] = (entry["total_amount"] or Decimal("0")) + (line.total_amount or Decimal("0"))
+    return out
+
+
 async def claim_detail_payload(claim, db: AsyncSession) -> dict:
     """A claim as its approvers see it: the claim with its expenses, linked invoices and trips, the
     relocation summary behind a relocation claim, and the employee's name. Also what an admin
@@ -72,8 +126,9 @@ async def claim_detail_payload(claim, db: AsyncSession) -> dict:
             await db.execute(select(Invoice).where(Invoice.id.in_(invoice_ids)))
         ).scalars().all()
         inv_by_id = {i.id: i for i in inv_rows}
+        glance = await _invoices_at_a_glance(invoice_ids, db)
         linked_invoices = [
-            InvoiceOut.model_validate(inv_by_id[iid]).model_dump()
+            {**InvoiceOut.model_validate(inv_by_id[iid]).model_dump(), **glance.get(iid, {})}
             for iid in invoice_ids
             if iid in inv_by_id
         ]

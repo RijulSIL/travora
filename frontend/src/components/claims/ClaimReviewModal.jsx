@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  ChevronDown,
   CreditCard,
   FileText,
   History as HistoryIcon,
@@ -14,11 +13,11 @@ import {
 
 import ClaimStatusBadge from '../ui/ClaimStatusBadge';
 import ReimbursementCategoryBadge from '../ui/ReimbursementCategoryBadge';
+import ClaimInvoiceList from './ClaimInvoiceList';
 import ClaimSummaryDetails from './ClaimSummaryDetails';
 import { EditedByAdminNote } from '../admin/AdminEditParts';
 import ClaimTimeline from './ClaimTimeline';
 import { claimRouteItems } from './claimRoute';
-import InvoicePreviewDrawer from '../ui/InvoicePreviewDrawer';
 import Skeleton from '../ui/Skeleton';
 import TicketPreviewDrawer from '../ui/TicketPreviewDrawer';
 import useBodyScrollLock from '../../hooks/useBodyScrollLock';
@@ -44,12 +43,6 @@ import { useAuthStore } from '../../store/authStore';
 
 const money = (v) =>
   Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-/** An extracted invoice field's value as shown: the invoice date as DD/MM/YYYY. */
-const fieldText = (field) => {
-  const value = field.final_value || field.original_value;
-  return (field.field_key === 'invoice_date' && formatDate(value)) || value || '—';
-};
 
 const TABS = [
   { key: 'summary', label: 'Summary', icon: FileText },
@@ -89,9 +82,6 @@ export default function ClaimReviewModal({ claimId, onClose }) {
   const [payableAmount, setPayableAmount] = useState('');
   const [timeline, setTimeline] = useState([]);
   const [activeTab, setActiveTab] = useState('summary');
-  const [expandedInvoiceId, setExpandedInvoiceId] = useState(null);
-  const [invoiceExtractions, setInvoiceExtractions] = useState({});
-  const [invoicePreview, setInvoicePreview] = useState(null);
   const [ticketPreview, setTicketPreview] = useState({ open: false, blob: null, name: '', type: '', title: '' });
   // Exception requests raised with this claim at submit — each runs its own approver chain, and
   // together they replace the normal approval stages (see approval-chain's `exceptions`).
@@ -351,7 +341,7 @@ export default function ClaimReviewModal({ claimId, onClose }) {
                   {linkedInvoices.length || claim.vehicle_trips?.length ? (
                     <div className="flex items-center justify-between gap-3 rounded-xl border border-brand/20 bg-brand/5 px-3.5 py-2.5">
                       <p className="text-xs text-slate-600">
-                        Claim summary with every invoice&apos;s taxes and the bills attached, in one PDF.
+                        The expense statement &amp; payment voucher, every invoice&apos;s taxes, then the bills, in one PDF.
                       </p>
                       <ClaimSummaryButton
                         claimId={claim.id}
@@ -361,95 +351,7 @@ export default function ClaimReviewModal({ claimId, onClose }) {
                       />
                     </div>
                   ) : null}
-                  {linkedInvoices.map((invoice) => {
-                    const isExpanded = expandedInvoiceId === invoice.id;
-                    const toggleExpand = async () => {
-                      if (!invoiceExtractions[invoice.id]) {
-                        const res = await reimbursementApi.invoiceExtraction(invoice.id);
-                        setInvoiceExtractions((prev) => ({ ...prev, [invoice.id]: res.data }));
-                      }
-                      setExpandedInvoiceId(isExpanded ? null : invoice.id);
-                    };
-                    return (
-                      <div key={invoice.id} className="overflow-hidden rounded-xl border border-line">
-                        <button
-                          type="button"
-                          onClick={toggleExpand}
-                          className={`flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left text-sm transition-colors ${
-                            isExpanded ? 'bg-brand/5' : 'bg-white hover:bg-slate-50'
-                          }`}
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
-                              <ReceiptIndianRupee size={15} />
-                            </div>
-                            <div className="min-w-0">
-                              <span className="block truncate font-medium text-slate-700">{invoice.original_filename}</span>
-                              {invoice.remarks ? (
-                                <span className="block truncate text-xs text-slate-500" title={invoice.remarks}>
-                                  Remarks: {invoice.remarks}
-                                </span>
-                              ) : null}
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-3">
-                            <span
-                              role="button"
-                              tabIndex={0}
-                              className="text-xs font-bold text-brand hover:underline"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setInvoicePreview(invoice);
-                              }}
-                              onKeyDown={(event) => {
-                                if (event.key === 'Enter' || event.key === ' ') {
-                                  event.stopPropagation();
-                                  setInvoicePreview(invoice);
-                                }
-                              }}
-                            >
-                              Preview
-                            </span>
-                            <ChevronDown
-                              size={16}
-                              className={`text-slate-400 transition-transform duration-200 ${isExpanded ? 'rotate-180 text-brand' : ''}`}
-                            />
-                          </div>
-                        </button>
-                        {isExpanded && invoiceExtractions[invoice.id] ? (
-                          <div className="border-t border-line text-xs">
-                            {invoice.remarks ? (
-                              <div className="border-b border-line bg-sky-50 px-3.5 py-2.5 text-sky-950">
-                                <span className="font-bold">Employee&apos;s remarks: </span>
-                                <span className="whitespace-pre-line break-words">{invoice.remarks}</span>
-                              </div>
-                            ) : null}
-                            <table className="w-full">
-                              <thead>
-                                <tr className="bg-slate-50 text-center text-[11px] font-bold uppercase tracking-wide text-slate-400">
-                                  <th className="px-3.5 py-2">Field</th>
-                                  <th className="px-3.5 py-2">Value</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-line/70 bg-white">
-                                {(invoiceExtractions[invoice.id].fields || []).map((field) => (
-                                  <tr key={field.id} className="hover:bg-slate-50/60">
-                                    <td className="px-3.5 py-2 text-center font-medium capitalize text-slate-600">
-                                      {field.field_key.replace(/_/g, ' ')}
-                                    </td>
-                                    <td className="px-3.5 py-2 text-center font-semibold text-ink">
-                                      {fieldText(field)}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                  {!linkedInvoices.length ? <p className="text-sm text-slate-500">No invoices linked.</p> : null}
+                  <ClaimInvoiceList invoices={linkedInvoices} />
                   {claim.vehicle_trips?.length ? (
                     <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-3">
                       <VehicleTripsList trips={claim.vehicle_trips} />
@@ -712,7 +614,6 @@ export default function ClaimReviewModal({ claimId, onClose }) {
         )}
       </div>
 
-      <InvoicePreviewDrawer open={Boolean(invoicePreview)} onClose={() => setInvoicePreview(null)} invoice={invoicePreview} />
       <TicketPreviewDrawer
         open={ticketPreview.open}
         ticketId={ticketPreview.ticketId}
