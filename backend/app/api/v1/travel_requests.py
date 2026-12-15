@@ -40,6 +40,7 @@ from app.schemas.travel_request import (
     TravelRequestTicketAttachmentOut,
 )
 from app.services import travel_request_service as svc
+from app.services.employee_card_service import cards_for_users
 
 router = APIRouter(prefix="/travel-requests", tags=["travel-requests"])
 
@@ -263,6 +264,7 @@ async def manager_pending_requests(
     exceptions_by_request = await svc.get_latest_exceptions_for_requests(
         [e["request"].id for e in enriched], db
     )
+    cards = await cards_for_users((e["request"].employee_user_id for e in enriched), db)
     out: list[DeskQueueItemOut] = []
     for e in enriched:
         tout = _build_request_out(e["request"])
@@ -275,6 +277,7 @@ async def manager_pending_requests(
                 employee_display_name=e["employee_display_name"],
                 impact_level_code=e["impact_level_code"],
                 sla_passed_over=e.get("sla_passed_over", []),
+                employee_card=cards.get(e["request"].employee_user_id),
             )
         )
     return out

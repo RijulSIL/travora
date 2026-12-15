@@ -1283,12 +1283,16 @@ async def list_exception_requests_log(
                         "has_id_proof": travel_request.has_id_proof,
                         "requested_at": travel_request.requested_at,
                         "admin_edits": [public_note(edit) for edit in edits_map.get(travel_request.id, [])],
+                        # Who books: the trip's summary (COMPANY / SELF / MIXED) and each leg's own, so
+                        # the route can say who books once it's approved (agent, desk or employee).
+                        "booked_by": travel_request.booked_by or "COMPANY",
                         "legs": [
                             {
                                 "from_city": leg.from_city,
                                 "to_city": leg.to_city,
                                 "travel_date": leg.travel_date,
                                 "travel_mode": leg.travel_mode,
+                                "booked_by": getattr(leg, "booked_by", None),
                             }
                             for leg in legs_map.get(travel_request.id, [])
                         ],

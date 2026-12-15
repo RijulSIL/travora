@@ -1,4 +1,4 @@
-import { Navigate, Outlet, useSearchParams } from 'react-router-dom';
+import { Navigate, Outlet } from 'react-router-dom';
 
 import { selectResolvedRole, useAuthStore } from '../store/authStore';
 
@@ -15,7 +15,6 @@ import { selectResolvedRole, useAuthStore } from '../store/authStore';
 export default function ApprovalScopeGuard({ area, children }) {
   const profile = useAuthStore((state) => state.profile);
   const role = useAuthStore(selectResolvedRole);
-  const [searchParams] = useSearchParams();
   const scope = profile?.approver_scope;
 
   // IT_ADMIN reaches these routes via the shared 'configure_policy' permission for oversight
@@ -38,28 +37,14 @@ export default function ApprovalScopeGuard({ area, children }) {
   }
 
   if (area === 'pending-approvals') {
-    const tabParam = searchParams.get('tab');
-    // Claims this person decides on. Finance's own claim step is paying (Payment Queue), not a
-    // decision, so plain Finance has none, while Finance who is also a manager decides their
-    // team's claims here (approver_scope.claim_approvals, me_service). The role check is only
-    // for a profile from before that field existed.
+    // One inbox for everything since 15/12/2026 (claims, travel requests and their changes,
+    // relocation, exceptions): open to whoever decides any of them; ?tab= only picks a filter.
+    // Claims count only when this person decides them — Finance's own claim step is paying
+    // (Payment Queue), not a decision; Finance who is also a manager decides their team's claims
+    // (approver_scope.claim_approvals, me_service). The role check is only for a profile from
+    // before that field existed.
     const decidesClaims = scope.claim_approvals ?? (role !== 'FINANCE' && scope.claims);
-    // No tab given (e.g. a dashboard link): open the first queue this approver actually has.
-    if (!tabParam && !decidesClaims) {
-      if (scope.travel_request) return <Navigate to="/claims/pending?tab=travel" replace />;
-      if (scope.relocation) return <Navigate to="/claims/pending?tab=relocation" replace />;
-    }
-    if (tabParam === 'relocation') {
-      if (scope.relocation) return children || <Outlet />;
-      return <Navigate to="/access-denied" replace />;
-    }
-    const requestedTab = tabParam === 'travel' ? 'travel' : 'claims';
-
-    // Finance's claims stage (the Finance / Payment stage) is handled only through the Payment
-    // Queue page (approve_claim_stage rejects a Finance-stage approval), and the Claims tab
-    // leaves those claims out, so this tab is only for claims to decide.
-    const hasRequestedTab = requestedTab === 'travel' ? scope.travel_request : decidesClaims;
-    if (hasRequestedTab) return children || <Outlet />;
+    if (decidesClaims || scope.travel_request || scope.relocation || scope.exceptions?.length) return children || <Outlet />;
     return <Navigate to="/access-denied" replace />;
   }
 

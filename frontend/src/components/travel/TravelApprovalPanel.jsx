@@ -18,6 +18,7 @@ import {
 import { reimbursementApi } from '../../services/reimbursementApi';
 import { EditedByAdminNote } from '../admin/AdminEditParts';
 import RequestTickets from './RequestTickets';
+import { bookingModes, bookingSentence, bookingTitle, bookingWho } from './bookingStep';
 import { companySegments, isMixed, selfSegments } from './legBooking';
 import TravelPicksSummary from './TravelPicksSummary';
 import TravellerId from './TravellerId';
@@ -137,21 +138,25 @@ export function travelRouteItems(request, chain, { employeeName, decided, now })
               : `${own.length === 1 ? 'One leg' : `${own.length} legs`} they book themselves, uploaded once approved`,
     });
   }
-  const companyDone = underWay && companySegments(request).every((s) => s.ticket);
+  const companyLegs = companySegments(request);
+  const companyDone = underWay && companyLegs.every((s) => s.ticket);
+  // Approved, it goes straight out: flights to the flight agent, trains to the train agent, buses
+  // to the Travel Desk (bookingStep).
+  const modes = companyLegs.length ? companyLegs.map((s) => s.mode || request.travel_mode) : [request.travel_mode];
   items.push({
     key: 'desk',
     state: status === 'BOOKED' || companyDone ? 'done' : underWay ? 'current' : status === 'CANCELLED' ? 'cancelled' : 'todo',
-    title: 'Travel desk booking',
+    title: bookingTitle(modes),
     sub:
       status === 'BOOKED' || companyDone
         ? 'Booked'
         : status === 'APPROVED'
-          ? 'Waiting on the travel desk'
+          ? `Waiting on ${bookingModes(modes).length > 1 ? 'the agents to book' : bookingWho(modes)}`
           : status === 'PARTIALLY_BOOKED'
             ? 'Booking in progress'
             : rejected
               ? 'Not reached'
-              : 'Last step. Booked once approved',
+              : `Last step: once approved, ${bookingSentence(modes)}`,
   });
   return items;
 }
@@ -203,7 +208,8 @@ export function TravelTripDetails({ request, employeeName, entitlementText = nul
           { label: 'Travel type', value: request.travel_type === 'PROJECT' ? 'Project' : 'Non-project' },
           { label: 'Project code', value: request.project_code },
           { label: 'Purpose', value: request.purpose },
-          { label: 'Who books', value: whoBooks },
+          // An exception's copy of the trip has no legs' bookers: say nothing rather than guess.
+          { label: 'Who books', value: request.segments || request.booked_by ? whoBooks : null },
         ]}
       />
       <EditedByAdminNote edits={request.admin_edits} />
@@ -313,7 +319,7 @@ export default function TravelApprovalPanel({
               ) : isMixed(request) ? (
                 <>Yours is the last approval: approving sends the company&apos;s legs for booking and asks {name} to upload the tickets for theirs.</>
               ) : (
-                <>Yours is the last approval: approving sends it to the travel desk for booking.</>
+                <>Yours is the last approval: once approved, {bookingSentence(companySegments(request).map((s) => s.mode || request.travel_mode))}.</>
               )}{' '}
               Rejecting ends the request and tells {name} why.
             </>

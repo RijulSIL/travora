@@ -24,18 +24,6 @@ const EXCEPTION_QUEUE_PERMISSIONS = ['approve_claims', 'configure_policy', 'appr
 // Expense Limits / Expense Categories fall back to (they have no narrower, page-specific gate).
 const ADMIN_READONLY_PERMISSIONS = ['configure_policy', 'view_admin_readonly'];
 
-/** The travel-request approval chain is admin-configurable (see WorkflowConfig's "Travel
- * Request Approval" workflow type) and can route a stage to any of REPORTING_MANAGER, HRBP_HR,
- * PAYROLL, CEO or GROUP_HEAD_HR — not just the reporting manager, which is all this used to
- * ever be. Every one of those roles' "Pending Approvals"-style entry below gets this same
- * Claims / Travel Requests submenu so whichever role a stage is actually routed to can reach
- * it, instead of only Reporting Manager being able to see travel requests at all. */
-const PENDING_APPROVALS_SUBMENU = [
-  { to: '/claims/pending?tab=claims', label: 'Claims', icon: 'clipboard', badge: 'pending_claims', scopeGate: 'claim_approvals' },
-  { to: '/claims/pending?tab=travel', label: 'Travel Requests', icon: 'plane', badge: 'pending_travel', scopeGate: 'travel_request' },
-  { to: '/claims/pending?tab=relocation', label: 'Relocation', icon: 'relocation', badge: 'pending_relocation', scopeGate: 'relocation' },
-];
-
 /** Relocation approvals as a flat entry, for roles without the claim-approval permissions that
  * gate the shared "Pending Approvals" item (Recruiter) or without that item at all (Finance).
  * Gated only by the live Approval Matrix (Relocation Approval workflow) — the relocation queue
@@ -52,9 +40,10 @@ function relocationApprovalsItem() {
 }
 
 /** Builds the "Pending Approvals"-style entry shared by every role that can land on this queue —
- * same path/submenu/scope everywhere, only the label differs per role ("HR Review Queue",
- * "Payroll Queue", ...). A single builder keeps that shared shape (and its anyOf) from drifting
- * out of sync across roles, which is exactly how this item ended up ungated in the first place. */
+ * same path/scope everywhere, only the label differs per role ("HR Review Queue", "Payroll
+ * Queue", ...). One inbox since 15/12/2026: claims, travel requests and their changes, relocation
+ * and policy exceptions together, so no Claims / Travel / Relocation submenu and no separate
+ * Exception Requests link (its history stays at /hr/exceptions, linked from the inbox). */
 function pendingApprovalsItem(label) {
   return {
     to: '/claims/pending',
@@ -62,7 +51,6 @@ function pendingApprovalsItem(label) {
     icon: 'clock',
     badge: 'pending',
     badgeVariant: 'red',
-    submenu: PENDING_APPROVALS_SUBMENU,
     scopeGate: 'approvals',
     anyOf: APPROVAL_QUEUE_PERMISSIONS,
   };
@@ -131,7 +119,6 @@ export const navByRole = {
     sections: S([
       { to: '/dashboard', label: 'Home', icon: 'home', end: true },
       pendingApprovalsItem('Pending Approvals'),
-      exceptionRequestsItem(),
       { to: '/claims/my', label: 'My Claims', icon: 'clipboard' },
       NEW_CLAIM_ITEM,
       { to: '/travel-requests', label: 'My Travel Requests', icon: 'plane' },
@@ -144,7 +131,6 @@ export const navByRole = {
       ...S([
         { to: '/dashboard', label: 'Home', icon: 'home', end: true },
         pendingApprovalsItem('Pending Approvals'),
-        exceptionRequestsItem(),
         { to: '/compliance', label: 'Compliance', icon: 'chart', anyOf: ['view_reports'] },
       ]),
       { title: 'My Claims & Travel', items: SELF_SERVICE_ITEMS },
@@ -155,7 +141,6 @@ export const navByRole = {
     sections: S([
       { to: '/dashboard', label: 'Home', icon: 'home', end: true },
       pendingApprovalsItem('Pending Approvals'),
-      exceptionRequestsItem(),
       { to: '/team/claims', label: 'My Team Claims', icon: 'users', anyOf: ['view_team_claims'] },
       { to: '/team/spend', label: 'Team Spend', icon: 'chart', anyOf: ['view_team_claims'] },
       { to: '/claims/my', label: 'My Own Claims', icon: 'clipboard' },
@@ -172,7 +157,6 @@ export const navByRole = {
         items: [
           { to: '/dashboard', label: 'Home', icon: 'home', end: true },
           pendingApprovalsItem('HR Review Queue'),
-          exceptionRequestsItem(),
           { to: '/travel-desk', label: 'Travel Desk', icon: 'building', badge: 'travel_desk', badgeVariant: 'red', anyOf: ['view_travel_desk'] },
           { to: '/compliance', label: 'Compliance', icon: 'chart', anyOf: ['view_reports'] },
           { to: '/reports', label: 'Compliance Reports', icon: 'trend', anyOf: ['view_reports'] },
@@ -213,20 +197,10 @@ export const navByRole = {
           extra: 'payment_queue_sum',
           anyOf: ['view_reports'],
         },
-        // Finance doesn't get a stage in the default Travel Request approval chain, but an
-        // admin can route a travel-request stage to FINANCE in the Approval Matrix — without
-        // this, there'd be no nav path to that queue at all. scopeGate hides it unless that's
-        // actually configured (see navConfig's scopeAllows / get_approver_scope).
-        {
-          to: '/claims/pending?tab=travel',
-          label: 'Travel Request Approvals',
-          icon: 'plane',
-          badge: 'pending_travel',
-          badgeVariant: 'red',
-          scopeGate: 'travel_request',
-          anyOf: APPROVAL_QUEUE_PERMISSIONS,
-        },
-        relocationApprovalsItem(),
+        // What Finance decides besides paying (a travel-request or relocation step an admin routed
+        // to Finance, or their team's claims when they're a manager): the one approvals inbox,
+        // hidden unless the Approval Matrix gives them something there (scopeGate).
+        pendingApprovalsItem('Pending Approvals'),
         { to: '/finance/gst-dashboard', label: 'GST Dashboard', icon: 'chart', anyOf: ['view_reports'] },
         { to: '/reports', label: 'Reports', icon: 'trend', anyOf: ['view_reports'] },
         { to: '/finance/erp-ledger', label: 'ERP Ledger', icon: 'bank', anyOf: ['view_reports'] },
@@ -289,7 +263,6 @@ export const navByRole = {
       ...S([
         { to: '/dashboard', label: 'Home', icon: 'home', end: true },
         pendingApprovalsItem('Pending Approvals'),
-        exceptionRequestsItem(),
       ]),
       { title: 'My Claims & Travel', items: SELF_SERVICE_ITEMS },
     ],
@@ -385,7 +358,6 @@ const CONFIGURABLE_NAV_ITEMS = [
   },
   { to: '/requests', label: 'All Requests', icon: 'clipboard', anyOf: ['override_approvals', 'delete_claims', 'delete_travel_requests', 'edit_requests'] },
   pendingApprovalsItem('Pending Approvals'),
-  exceptionRequestsItem(),
 ];
 
 /** The manager pages someone gets from having people report to them. */
@@ -416,7 +388,8 @@ function flattenChildren(items) {
 function scopeAllows(scopeGate, scope) {
   if (!scopeGate) return true;
   if (!scope) return true; // profile not loaded yet — show everything rather than flash-hide
-  if (scopeGate === 'approvals') return Boolean((scope.claim_approvals ?? scope.claims) || scope.travel_request || scope.relocation);
+  if (scopeGate === 'approvals')
+    return Boolean((scope.claim_approvals ?? scope.claims) || scope.travel_request || scope.relocation || scope.exceptions?.length);
   if (scopeGate === 'claims') return Boolean(scope.claims);
   // Claim decisions only, not Finance's paying step (that's the Payment Queue).
   if (scopeGate === 'claim_approvals') return Boolean(scope.claim_approvals ?? scope.claims);

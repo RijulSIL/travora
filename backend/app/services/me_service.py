@@ -176,7 +176,10 @@ async def build_me_counts(user: User, db: AsyncSession, *, delegated_roles: set 
             exc_pending += 1
 
     return {
-        "pending_approvals_count": pending_claims_count + pending_travel_requests_count + pending_relocation_count,
+        # Everything in the one approvals inbox (15/12/2026), policy exceptions included.
+        "pending_approvals_count": (
+            pending_claims_count + pending_travel_requests_count + pending_relocation_count + exc_pending
+        ),
         "pending_claims_count": pending_claims_count,
         "pending_travel_requests_count": pending_travel_requests_count,
         "pending_relocation_count": pending_relocation_count,

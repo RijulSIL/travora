@@ -17,7 +17,7 @@ import { formatInr, relocationTravelType } from './ClaimRelocationSteps';
 
 /** The relocation request's route: requested, then each stage — done, waiting (with the SLA),
  * passed over after a missed SLA, rejected, or still to come. */
-function routeItems(row, slaLeft, decided) {
+export function relocationRouteItems(row, slaLeft, decided) {
   const stages = row.stages || [];
   const lastNumber = stages.length ? stages[stages.length - 1].stage_number : null;
   const rejected = stages.some((s) => s.status === 'REJECTED');
@@ -140,7 +140,7 @@ export default function RelocationApprovalPanel({
       </DetailColumn>
 
       <DetailColumn title="Approval route">
-        <RouteTimeline items={routeItems(row, slaLeft, decided)} />
+        <RouteTimeline items={relocationRouteItems(row, slaLeft, decided)} />
       </DetailColumn>
 
       <DetailColumn title="Your decision">

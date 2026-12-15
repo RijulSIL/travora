@@ -12,6 +12,7 @@ from app.core.rbac import get_current_claims, holds_permission, require_permissi
 from app.models.auth import Role
 from app.schemas.travel_request import TravelApproveIn, TravelChangeIn, TravelRejectIn
 from app.services import travel_change_service as svc
+from app.services.employee_card_service import attach_cards
 
 router = APIRouter(prefix="/travel-requests", tags=["travel-changes"])
 
@@ -44,7 +45,7 @@ def _role(claims: dict) -> Role:
 
 @router.get("/changes/pending", dependencies=[_APPROVERS])
 async def pending_changes(claims: dict = Depends(get_current_claims), db: AsyncSession = Depends(get_db)) -> list[dict]:
-    return await svc.list_pending_changes_for_approver(int(claims["sub"]), db)
+    return await attach_cards(await svc.list_pending_changes_for_approver(int(claims["sub"]), db), db)
 
 
 @router.post("/changes/{change_id}/approve", dependencies=[_APPROVERS])

@@ -154,21 +154,20 @@ export default function ExceptionRequestsPage() {
       }),
     );
     const name = row.employee || 'The employee';
-    const sentBack = choices.filter((c) => c.decision === 'SEND_BACK').length;
     setDecided((prev) => ({
       ...prev,
       [id]:
         outcome === 'REJECTED'
-          ? { ok: false, pill: 'Rejected', text: `Rejected. ${name}'s claim is rejected and they've been told which exception and why.` }
+          ? { ok: false, pill: 'Rejected', text: `Rejected. ${name}'s claim is rejected and they've been told why.` }
           : outcome === 'SENT_BACK'
             ? {
                 ok: false,
                 pill: 'Sent back',
-                text: `Sent back to ${name} with your comment${sentBack > 1 ? 's' : ''}. It comes back to you once they resubmit; what you accepted stays accepted.`,
+                text: `Sent back to ${name} with your comment. The whole claim comes back to you once they resubmit.`,
               }
             : next
-              ? { ok: true, pill: `Accepted → ${formatRole(next.required_role)}`, text: `Accepted. The claim moves on to ${formatRole(next.required_role)}.` }
-              : { ok: true, pill: 'Accepted', text: 'Accepted. Every exception is approved, so the claim goes to Finance for payment.' },
+              ? { ok: true, pill: `Approved → ${formatRole(next.required_role)}`, text: `Approved. The claim moves on to ${formatRole(next.required_role)}.` }
+              : { ok: true, pill: 'Approved', text: 'Approved. The claim goes to Finance for payment.' },
     }));
   });
 

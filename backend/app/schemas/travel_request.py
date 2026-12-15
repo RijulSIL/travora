@@ -283,6 +283,8 @@ class DeskQueueItemOut(BaseModel):
     impact_level_code: str
     # Approver queue only: earlier stages whose approver missed their SLA (request passed on).
     sla_passed_over: list[str] = Field(default_factory=list)
+    # Approver queue only: who is asking (employee_card_service).
+    employee_card: dict | None = None
 
 
 class TravelChangeLegIn(BaseModel):

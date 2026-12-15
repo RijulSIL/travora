@@ -1,4 +1,4 @@
-import { AlertTriangle, Bus, Check, FileText, Plane, ReceiptIndianRupee, TrainFront, Undo2, X } from 'lucide-react';
+import { AlertTriangle, Bus, FileText, Plane, ReceiptIndianRupee, TrainFront, Undo2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
@@ -17,6 +17,7 @@ import {
   slaRemaining,
   waitingOnYou,
 } from './ApprovalDetail';
+import { bookingSentence, bookingTitle, splitBookers } from '../travel/bookingStep';
 import TravelPicksSummary from '../travel/TravelPicksSummary';
 import { ChangeDiffList } from '../travel/TripChangeHistory';
 import TravellerId from '../travel/TravellerId';
@@ -39,17 +40,17 @@ const titleCase = (value) =>
     .join(' ');
 
 // ₹26,878.40, not ₹26,878.4; whole amounts without paise (₹4,000).
-const money = (value) => {
+export const money = (value) => {
   const amount = Number(value || 0);
   const paise = Number.isInteger(amount) ? 0 : 2;
   return `₹${amount.toLocaleString('en-IN', { minimumFractionDigits: paise, maximumFractionDigits: 2 })}`;
 };
 
-const itemName = (item) => item.category_name || formatExceptionType(item.exception_type);
+export const itemName = (item) => item.category_name || formatExceptionType(item.exception_type);
 
 const DECISION_WORDS = { ACCEPTED: 'Accepted', REJECTED: 'Rejected', SENT_BACK: 'Sent back' };
 
-function routeItems(row, { canDecide, decided, now }) {
+export function exceptionRouteItems(row, { canDecide, decided, now }) {
   const decisions = row.decisions || [];
   const ended = row.status === 'REJECTED' || row.status === 'CANCELLED';
   let upcoming = 0;
@@ -111,12 +112,30 @@ function routeItems(row, { canDecide, decided, now }) {
       sub: ended ? 'Not reached: the trip stays as it was' : 'Once this exception is approved, the trip is changed and its bookers are told',
     });
   } else if (row.travel_request) {
-    items.push({
-      key: 'after',
-      state: 'todo',
-      title: 'Travel desk booking',
-      sub: ended ? 'Not reached' : 'Once this exception is approved, the request goes to the travel desk',
-    });
+    // The exception route is the trip's whole approval: approved, it goes straight out for booking.
+    const tr = row.travel_request;
+    const who = firstName(row.employee);
+    const { companyModes, company, own } = splitBookers(tr.legs, tr.booked_by, tr.travel_mode);
+    if (own) {
+      items.push({
+        key: 'self',
+        state: ended ? 'cancelled' : 'todo',
+        title: `Tickets from ${who}`,
+        sub: ended
+          ? 'Not reached'
+          : company
+            ? `${who} uploads the tickets for the ${own === 1 ? 'leg' : 'legs'} they book once this is approved`
+            : `${who} uploads the tickets once this is approved, which books the trip`,
+      });
+    }
+    if (company) {
+      items.push({
+        key: 'after',
+        state: ended ? 'cancelled' : 'todo',
+        title: bookingTitle(companyModes),
+        sub: ended ? 'Not reached' : `Once this exception is approved, ${bookingSentence(companyModes)}`,
+      });
+    }
   } else if (row.claim_id) {
     items.push({
       key: 'after',
@@ -173,7 +192,7 @@ function ItemHistory({ item }) {
 }
 
 /** One exception on a claim's request: what it is, claimed vs cap, the employee's reason. */
-function ExceptionItemCard({ item, name, children }) {
+export function ExceptionItemCard({ item, name, children }) {
   return (
     <div className="space-y-1.5 rounded-[10px] border border-amber-200/80 bg-amber-50/50 px-3 py-2.5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
@@ -205,145 +224,6 @@ function ExceptionItemCard({ item, name, children }) {
       <ItemHistory item={item} />
       {children}
     </div>
-  );
-}
-
-const CHOICES = [
-  ['ACCEPT', 'Accept', Check, 'border-emerald-600 bg-emerald-600 text-white'],
-  ['REJECT', 'Reject', X, 'border-rose-700 bg-rose-700 text-white'],
-  ['SEND_BACK', 'Send back', Undo2, 'border-orange-600 bg-orange-600 text-white'],
-];
-
-/**
- * The decision column for a claim's exceptions: Accept / Reject / Send back on each one the step
- * still has to decide (a reason or comment when not accepting), then one Submit for all of them.
- */
-function ItemDecisionBox({ row, waiting, alreadyAccepted, busy, onSubmit, nextStep }) {
-  const [choices, setChoices] = useState({});
-  const [tried, setTried] = useState(false);
-  const who = firstName(row.employee);
-  const set = (id, patch) => setChoices((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
-  const needsText = (c) => c?.decision && c.decision !== 'ACCEPT' && !(c.comment || '').trim();
-  const decidedCount = waiting.filter((i) => choices[i.item_id]?.decision).length;
-  const ready = decidedCount === waiting.length && !waiting.some((i) => needsText(choices[i.item_id]));
-  const values = waiting.map((i) => choices[i.item_id]?.decision);
-  const outcome = values.includes('REJECT')
-    ? `Submitting rejects ${who}'s whole claim.`
-    : values.includes('SEND_BACK')
-      ? `Submitting sends the claim back to ${who}; it returns to you once they resubmit.`
-      : ready
-        ? nextStep
-          ? `Submitting passes it to ${formatRole(nextStep.required_role)}.`
-          : 'Yours is the last step: the claim then goes to Finance.'
-        : null;
-
-  const submit = () => {
-    if (!ready) {
-      setTried(true);
-      return;
-    }
-    onSubmit(
-      waiting.map((i) => ({
-        item_id: i.item_id,
-        decision: choices[i.item_id].decision,
-        comment: (choices[i.item_id].comment || '').trim() || null,
-      })),
-    );
-  };
-
-  return (
-    <>
-      {alreadyAccepted.length ? (
-        <NoticeBox tone="emerald">
-          You accepted {alreadyAccepted.map(itemName).join(', ')} before {who} resubmitted; only what you sent back needs a decision again.
-        </NoticeBox>
-      ) : null}
-      <ol className="m-0 flex list-none flex-col gap-2.5 p-0">
-        {waiting.map((item) => {
-          const choice = choices[item.item_id] || {};
-          const fieldId = `exception-${row.exception_id}-item-${item.item_id}`;
-          return (
-            <li key={item.item_id} className="space-y-2 rounded-[10px] border border-slate-200 bg-white px-3 py-2.5">
-              <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-                <b className="text-[13px] text-ink">{itemName(item)}</b>
-                <span className="font-mono text-[12px] font-semibold tabular-nums text-slate-600">{money(item.claimed_amount)}</span>
-              </div>
-              <div role="group" aria-label={`Decision for ${itemName(item)}`} className="flex flex-wrap gap-1.5">
-                {CHOICES.map(([value, label, Icon, on]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-pressed={choice.decision === value}
-                    disabled={busy}
-                    onClick={() => set(item.item_id, { decision: value })}
-                    className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                      choice.decision === value ? on : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <Icon size={12} /> {label}
-                  </button>
-                ))}
-              </div>
-              {choice.decision ? (
-                <div>
-                  <label htmlFor={fieldId} className="mb-1 block text-[11.5px] font-bold text-ink">
-                    {choice.decision === 'ACCEPT'
-                      ? 'Comment '
-                      : choice.decision === 'REJECT'
-                        ? 'Reason for rejecting '
-                        : 'What needs to change '}
-                    <span className="font-medium text-slate-500">
-                      {choice.decision === 'ACCEPT'
-                        ? `(optional; ${who}, the next approvers and Finance see it)`
-                        : `(required, sent to ${who})`}
-                    </span>
-                  </label>
-                  <textarea
-                    id={fieldId}
-                    className={`w-full resize-y rounded-[10px] border bg-white px-3 py-2 text-[13px] text-ink outline-none ${
-                      choice.decision === 'ACCEPT'
-                        ? 'min-h-[44px] border-slate-200 focus:border-emerald-600'
-                        : choice.decision === 'REJECT'
-                          ? 'min-h-[64px] border-rose-200 focus:border-rose-600'
-                          : 'min-h-[64px] border-orange-200 focus:border-orange-600'
-                    }`}
-                    maxLength={2000}
-                    placeholder={
-                      choice.decision === 'ACCEPT'
-                        ? 'e.g. Only hotel near the plant'
-                        : choice.decision === 'REJECT'
-                          ? 'e.g. A cheaper option was available'
-                          : 'e.g. Attach the itemised bill'
-                    }
-                    value={choice.comment || ''}
-                    onChange={(e) => set(item.item_id, { comment: e.target.value })}
-                  />
-                  {tried && needsText(choice) ? (
-                    <p className="mt-1 text-[11.5px] font-semibold text-rose-700">Add a note so {who} knows why.</p>
-                  ) : null}
-                </div>
-              ) : null}
-            </li>
-          );
-        })}
-      </ol>
-      <div className="flex flex-wrap items-center gap-2.5">
-        <button
-          type="button"
-          disabled={busy || !ready}
-          onClick={submit}
-          className="inline-flex h-[38px] items-center gap-1.5 rounded-[9px] border border-brand bg-brand px-4 text-[12.5px] font-bold text-white transition-colors hover:bg-brand/90 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <Check size={14} /> {busy ? 'Submitting…' : 'Submit decisions'}
-        </button>
-        <span className="text-[11.5px] font-semibold text-slate-500">
-          {decidedCount} of {waiting.length} decided
-        </span>
-      </div>
-      <p className="m-0 text-[11.5px] leading-relaxed text-slate-500">
-        {outcome || 'Decide every exception to submit. Reject or Send back needs a note; a comment on Accept is optional.'}
-      </p>
-    </>
   );
 }
 
@@ -422,7 +302,6 @@ export default function ExceptionApprovalPanel({
   const waitingOn = currentIndex >= 0 ? formatRole(decisions[currentIndex].required_role) : 'the next approver';
   const items = row.itemized ? row.items || [] : [];
   const waitingItems = items.filter((i) => i.awaiting_current_step);
-  const acceptedHere = items.filter((i) => i.status === 'PENDING' && !i.awaiting_current_step);
 
   // A claim's exception: the whole claim too (every expense, the trip, every bill), so the approver
   // decides with all of it in front of them, not only what's flagged.
@@ -460,15 +339,45 @@ export default function ExceptionApprovalPanel({
   if (decided) {
     decision = <OutcomeBox ok={decided.ok}>{decided.text}</OutcomeBox>;
   } else if (row.status === 'PENDING' && canDecide && row.itemized) {
+    // One decision for the whole claim (15/12/2026): the same Accept / Reject / Send back, with the
+    // same note, on every exception this step still has to decide.
+    const all = (value, note) =>
+      onSubmitItems(waitingItems.map((i) => ({ item_id: i.item_id, decision: value, comment: (note || '').trim() || null })));
     decision = (
-      <ItemDecisionBox
-        key={`${row.exception_id}-${currentIndex}`}
-        row={row}
-        waiting={waitingItems}
-        alreadyAccepted={acceptedHere}
+      <DecisionBox
+        idPrefix={`exception-${row.exception_id}`}
+        name={row.employee}
+        comment={comment}
+        onCommentChange={onCommentChange}
+        rejectMode={rejecting}
+        onRejectModeChange={onRejectingChange}
         busy={busy}
-        onSubmit={onSubmitItems}
-        nextStep={nextStep}
+        onApprove={() => all('ACCEPT', comment)}
+        onReject={(reason) => all('REJECT', reason)}
+        approveLabel="Approve claim"
+        rejectLabel="Reject claim"
+        commentPlaceholder="e.g. Only hotel near the plant"
+        reasonPlaceholder="e.g. A cheaper option was available"
+        extraAction={{
+          label: 'Send back',
+          icon: Undo2,
+          needsComment: true,
+          title: `Add a note saying what ${name} needs to change`,
+          onClick: () => all('SEND_BACK', comment),
+        }}
+        hint={
+          <>
+            Approving accepts {waitingItems.length === 1 ? 'the exception' : `all ${waitingItems.length} exceptions`} and{' '}
+            {nextStep ? (
+              <>
+                passes the claim to <b className="text-ink">{formatRole(nextStep.required_role)}</b>.
+              </>
+            ) : (
+              <>sends the claim to Finance for payment.</>
+            )}{' '}
+            Send back returns the whole claim to {name} to fix (add a note first); rejecting ends it.
+          </>
+        }
       />
     );
   } else if (row.status === 'PENDING' && canDecide) {
@@ -691,7 +600,7 @@ export default function ExceptionApprovalPanel({
       </DetailColumn>
 
       <DetailColumn title="Approval route" className="max-lg:border-l-0 max-lg:border-t">
-        <RouteTimeline items={routeItems(row, { canDecide, decided, now })} />
+        <RouteTimeline items={exceptionRouteItems(row, { canDecide, decided, now })} />
       </DetailColumn>
 
       <DetailColumn title="Your decision" className="max-lg:border-l-0 max-lg:border-t">

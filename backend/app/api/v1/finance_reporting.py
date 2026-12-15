@@ -27,6 +27,7 @@ from app.schemas.finance_reporting import (
     ReportScheduleOut,
     SpendByCategoryOut,
 )
+from app.services.employee_card_service import cards_for_codes
 from app.services.finance_reporting_service import (
     audit_actor_names,
     audit_overview,
@@ -311,7 +312,7 @@ async def exception_requests_log(
     db: AsyncSession = Depends(get_db),
     _claims: dict = _EXCEPTION_QUEUE_ACCESS,
 ) -> list[dict]:
-    return await list_exception_requests_log(
+    rows = await list_exception_requests_log(
         status_value=status,
         exception_type=exception_type,
         from_date=from_date,
@@ -319,6 +320,11 @@ async def exception_requests_log(
         db=db,
         current_user_id=int(_claims["sub"]),
     )
+    # Who is asking, for the approvals inbox's review window.
+    cards = await cards_for_codes((r.get("employee_id") for r in rows), db)
+    for r in rows:
+        r["employee_card"] = cards.get(r.get("employee_id"))
+    return rows
 
 
 @router.post("/reports/schedule", response_model=ReportScheduleOut)

@@ -86,7 +86,7 @@ export function useApprovalQueues(profile, role) {
           )}${mineNow.length > 1 ? ` · ${onClaims ? `${plural(onClaims, 'claim')}, ` : ''}${plural(mineNow.length - onClaims, 'trip')}` : ''}`,
           when: sla?.text || '',
           whenTone: sla?.tone,
-          to: '/hr/exceptions',
+          to: '/claims/pending?tab=exceptions',
           label: 'Review',
         });
       }

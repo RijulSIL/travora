@@ -8,6 +8,7 @@ from app.core import storage as file_storage
 from app.core.database import get_db
 from app.core.rbac import get_current_claims, require_permission
 from app.services import relocation_service as svc
+from app.services.employee_card_service import attach_cards
 
 # Relocation approvals for relocation reimbursement claims — see app.models.relocation. Employees
 # reach this from New Claim -> Relocation Claim; approvers act on it from the Relocation tab of
@@ -81,7 +82,7 @@ async def upload_prior_approval(
 async def pending_for_me(claims: dict = Depends(get_current_claims), db: AsyncSession = Depends(get_db)) -> list:
     """Relocation requests currently waiting on the caller (any role — it's the workflow's stage
     roles that decide who can act, not a permission)."""
-    return jsonable_encoder(await svc.list_pending_for_approver(int(claims["sub"]), db))
+    return jsonable_encoder(await attach_cards(await svc.list_pending_for_approver(int(claims["sub"]), db), db))
 
 
 @router.post("/requests/{request_id}/approve")

@@ -255,6 +255,8 @@ class ExceptionTravelRequestLegOut(BaseModel):
     to_city: str
     travel_date: date
     travel_mode: str | None = None
+    # COMPANY or SELF (who books this leg).
+    booked_by: str | None = None
 
 
 class ExceptionTravelRequestOut(BaseModel):
@@ -276,6 +278,8 @@ class ExceptionTravelRequestOut(BaseModel):
     id_type: str | None = None
     has_id_proof: bool = False
     requested_at: datetime
+    # COMPANY / SELF / MIXED: who books the trip's legs (each leg's own is on `legs`).
+    booked_by: str | None = None
     legs: list[ExceptionTravelRequestLegOut] = Field(default_factory=list)
     # IT admin edits, as everyone but the IT admins sees them (admin_edit_service.public_note).
     admin_edits: list[dict] = Field(default_factory=list)
@@ -309,3 +313,5 @@ class ExceptionRequestLogOut(BaseModel):
     # FLIGHT_ADVANCE_BOOKING_OVERRIDE, ...) — the claim-linked case has nothing analogous here
     # since claim_ref already links out to the full claim review screen.
     travel_request: ExceptionTravelRequestOut | None = None
+    # Who is asking (employee_card_service): level, designation, department, this year's claims.
+    employee_card: dict | None = None

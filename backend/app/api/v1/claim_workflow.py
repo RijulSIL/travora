@@ -26,6 +26,7 @@ from app.schemas.workflow import (
 )
 from app.services.claim_response_builder import claim_workflow_bundle_dict
 from app.services.claim_summary_pdf import build_claim_summary_pdf
+from app.services.employee_card_service import attach_cards
 from app.services.reimbursement_service import get_claim_bundle
 from app.services.relocation_service import relocation_summary_for_claim
 from app.services.travel_request_service import desk_ticket_ids_for_trips
@@ -49,7 +50,7 @@ async def pending_approvals(
     claims: dict = Depends(require_any_permission("approve_claims", "process_payments", "approve_exception")),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict]:
-    return await list_pending_approvals(int(claims["sub"]), db)
+    return await attach_cards(await list_pending_approvals(int(claims["sub"]), db), db)
 
 
 @router.get("/{claim_id}")

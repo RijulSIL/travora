@@ -88,10 +88,10 @@ export const TOURS = {
           "Your team's travel requests and claims. Open one to see the details and bills, then approve it, send it back with a note, or reject it.",
       },
       {
-        targets: ['nav:/hr/exceptions'],
+        targets: ['nav:/claims/pending'],
         title: 'Going past policy',
         body: () =>
-          'When someone needs more than policy allows, like a hotel over the limit or a trip asked for too late, you decide here whether to allow it.',
+          'When someone needs more than policy allows, like a hotel over the limit or a trip asked for too late, it shows in the same list, shaded amber. Open it to see each exception and their reason, then decide.',
       },
       {
         targets: ['nav:/team/claims'],
@@ -128,9 +128,9 @@ export const TOURS = {
           "Approved trips waiting to be booked. Upload the ticket for each journey, or resend the request to the travel agent. You can also cancel a booked trip that hasn't started.",
       },
       {
-        targets: ['nav:/hr/exceptions'],
+        targets: ['nav:/claims/pending'],
         title: 'Going past policy',
-        body: () => 'Requests over policy that are routed to HR for a decision.',
+        body: () => 'Requests over policy that are routed to HR are in the same list, shaded amber.',
       },
       {
         targets: ['group:Policy Administration', 'nav:/admin/policy-versions'],
@@ -264,7 +264,7 @@ export const TOURS = {
     hello: "here's your part in Travora",
     intro: 'Some requests need a senior yes, like certain trips and bigger exceptions. They reach you after the earlier approvers:',
     journey: ['Earlier approvers', 'You decide', 'Booked or paid'],
-    firsts: ['Clear anything in Pending Approvals', 'Check Exception Requests', 'Ask for your own trips and claims the same way as everyone'],
+    firsts: ['Clear anything in Pending Approvals', 'Look at anything shaded amber: it is over policy', 'Ask for your own trips and claims the same way as everyone'],
     stops: [
       ATTENTION('Requests that reach your step show up here first.'),
       {
@@ -273,9 +273,9 @@ export const TOURS = {
         body: () => 'Open a request to see who approved it so far, then decide. Most steps have a deadline in working days.',
       },
       {
-        targets: ['nav:/hr/exceptions'],
+        targets: ['nav:/claims/pending'],
         title: 'Going past policy',
-        body: () => 'Requests over policy that need your decision.',
+        body: () => 'Requests over policy are in the same list, shaded amber, with the reason for each.',
       },
       OWN,
     ],

@@ -2,6 +2,7 @@ import { CheckCircle2, Circle, Clock, SkipForward, XCircle } from 'lucide-react'
 import { useEffect, useState } from 'react';
 import { reimbursementApi } from '../../services/reimbursementApi';
 import { formatDatetime } from '../../utils/formatters';
+import { bookingTitle, splitBookers } from './bookingStep';
 
 const ROLE_LABELS = {
   REPORTING_MANAGER: 'Reporting Manager',
@@ -185,9 +186,13 @@ function buildApprovalSteps(request, chain) {
     deskState = 'cancelled';
     deskLabel = 'Cancelled';
   }
+  // Who books once it's approved: the flight / train agent, the Travel Desk (buses), or the
+  // traveller themselves when they book every leg (bookingStep).
+  const { companyModes, company } = splitBookers(request.segments, request.booked_by, request.travel_mode);
+  if (!company && status === 'APPROVED') deskLabel = 'Waiting for you to upload the tickets';
   steps.push({
     key: 'desk',
-    label: 'Travel desk booking',
+    label: company ? bookingTitle(companyModes) : 'Your tickets',
     state: deskState,
     stateLabel: deskLabel,
   });
