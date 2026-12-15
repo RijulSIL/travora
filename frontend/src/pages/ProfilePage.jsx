@@ -2,6 +2,7 @@ import { Check, Eye, EyeOff, Search, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
+import MyBankDetails from '../components/claims/BankDetails';
 import { roleAccent, roleChip } from '../components/layout/roleAccent';
 import { Pill } from '../components/approvals/ApprovalQueueParts';
 import { EMPTY_TRAVELLER_ID, MealChoice, MealTag, TravellerIdFields, idTypeLabel, travellerIdErrors } from '../components/travel/TravellerId';
@@ -436,6 +437,18 @@ function TravelDetailsCard({ profile, onSaved }) {
   );
 }
 
+/** Their bank account for claims' payments: asked for when they submit their first claim, changeable here. */
+function BankDetailsCard() {
+  return (
+    <section aria-label="Bank details" className={CARD}>
+      <CardHead title="Bank details" sub="Your claims are paid into this account" />
+      <div className="px-4 py-3.5">
+        <MyBankDetails openWhenMissing={false} />
+      </div>
+    </section>
+  );
+}
+
 function AdvanceCard({ amount }) {
   const left = Number(amount || 0);
   return (
@@ -729,6 +742,7 @@ export default function ProfilePage() {
   const right = [];
   if (canSeeOrgChart) left.push(<ReportingLine key="line" roots={orgChart} error={orgChartError} accent={accent} roleLabel={roleLabel} />);
   left.push(<TravelDetailsCard key="travel" profile={profile} onSaved={setProfile} />);
+  left.push(<BankDetailsCard key="bank" />);
   if (showOutOfOffice) left.push(<OutOfOfficeCard key="ooo" />);
   // No password to change once passwords are off and they sign in with Microsoft.
   const showPasswordCard = profile?.password_login !== false;

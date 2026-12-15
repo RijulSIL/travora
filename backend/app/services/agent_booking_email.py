@@ -35,7 +35,13 @@ MODE_LABELS = {"TRAIN": "Train", "FLIGHT": "Flight", "BUS": "Bus"}
 CHOICE_LABELS = ("1st", "2nd", "3rd")
 
 
-def _day(d: date | None) -> str:
+def _day(d: date | str | None) -> str:
+    # A trip change's legs keep their dates as text ("2027-01-22").
+    if isinstance(d, str):
+        try:
+            d = date.fromisoformat(d[:10])
+        except ValueError:
+            d = None
     return format_weekday_date(d, "Date to be confirmed")
 
 
@@ -256,6 +262,225 @@ def build_agent_booking_email(
     <tr><td style="padding:18px 32px 30px 32px;">
       <div style="padding:12px 14px;background:#fff8eb;border:1px solid #f5dfb3;border-radius:8px;font-size:12px;line-height:18px;color:#7a5512;">
         <b>This link is for this trip only.</b> If the Travel Desk sends you a new link for it, this one stops working.
+      </div>
+    </td></tr>
+
+    <tr><td style="padding:18px 32px;background:{SOFT};border-top:1px solid {LINE};font-size:12px;line-height:18px;color:{MUTED};text-align:center;">
+      Sent by the {escape(company_name)} Travel Desk through Travora.<br>This is an automated email; replies to it aren't monitored.
+    </td></tr>
+
+  </table>
+</td></tr>
+</table>
+</body>
+</html>"""
+    return subject, text, html
+
+
+# ---------------------------------------------------------------- an approved change to a trip
+
+
+def _money(value) -> str:
+    try:
+        return f"₹{float(value):,.2f}"
+    except (TypeError, ValueError):
+        return ""
+
+
+def _ticket_bits(ticket: dict | None) -> str:
+    """'PNR ABC123 · IndiGo · ₹4,200.00' for an old ticket (already safe text)."""
+    if not ticket:
+        return ""
+    bits = [
+        f"PNR {ticket['pnr']}" if ticket.get("pnr") else None,
+        ticket.get("provider"),
+        _money(ticket.get("amount")) if ticket.get("amount") is not None else None,
+    ]
+    return " · ".join(b for b in bits if b)
+
+
+def _change_rows(items: list[dict], kind: str) -> str:
+    """One section's legs. `kind`: cancel / reschedule / book / gone."""
+    rows = []
+    for i, item in enumerate(items):
+        top = "" if i == 0 else f"border-top:1px solid {LINE};"
+        old, new = item.get("old") or {}, item.get("new") or {}
+        leg = new if kind == "book" else old
+        mode = MODE_LABELS.get(leg.get("mode"), str(leg.get("mode") or "").title())
+        route = f"{escape(leg.get('from_city') or '—')} &rarr; {escape(leg.get('to_city') or '—')}"
+        lines = []
+        ticket = _ticket_bits(old.get("ticket")) if kind != "book" else ""
+        if ticket:
+            lines.append(f"Current ticket: {escape(ticket)}")
+        if kind == "reschedule":
+            moved = (old.get("from_city"), old.get("to_city"), str(old.get("travel_date"))) != (
+                new.get("from_city"), new.get("to_city"), str(new.get("travel_date"))
+            )
+            change_to = (
+                f"Change to: {escape(new.get('from_city') or '—')} → {escape(new.get('to_city') or '—')}, "
+                f"{escape(_day(new.get('travel_date')))}"
+                if moved
+                else "Same route and date: a different choice of travel"
+            )
+            lines.append(f"<b>{change_to}</b>")
+        prefs = "".join(
+            f'<div style="font-size:13px;line-height:19px;color:{INK};margin-top:4px;">{escape(line)}</div>'
+            for line in pick_lines(new.get("pick") if kind in ("reschedule", "book") else None)
+        )
+        pref_block = (
+            f'<div style="margin-top:10px;padding:10px 12px;background:{SOFT};border-radius:8px;">'
+            f'<div style="font-size:10px;line-height:14px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:{BRAND};">Traveller asked for</div>'
+            f"{prefs}</div>"
+            if prefs
+            else ""
+        )
+        line_style = f"font-size:13px;line-height:19px;color:{INK};margin-top:4px;"
+        extra = "".join(f'<div style="{line_style}">{line}</div>' for line in lines)
+        strike = "text-decoration:line-through;color:#94a3b8;" if kind in ("cancel", "gone") else f"color:{INK};"
+        rows.append(
+            f"""
+            <tr><td style="padding:14px 18px;{top}">
+              <div style="font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.6px;text-transform:uppercase;color:{MUTED};">{escape(mode)}</div>
+              <div style="font-size:16px;line-height:23px;font-weight:700;{strike}margin-top:2px;">{route}</div>
+              <div style="font-size:13px;line-height:19px;color:{MUTED};margin-top:1px;">{escape(_day(leg.get('travel_date')))}</div>
+              {extra}
+              {pref_block}
+            </td></tr>"""
+        )
+    return "".join(rows)
+
+
+CHANGE_SECTIONS = (
+    ("cancel", "Cancel these tickets",
+     "Cancel each one, then enter the cancellation charges on the link (₹0 if there were none)."),
+    ("reschedule", "Reschedule these tickets",
+     "Reschedule with the same airline or railway, or cancel and book another — then upload the new ticket and "
+     "enter the charges on the link."),
+    ("book", "Book these new tickets",
+     "As for any booking: send the company options through the link, and book once they choose."),
+    ("gone", "No longer needed", "These weren't booked yet. Don't book them."),
+)
+
+
+def build_agent_change_email(
+    *,
+    company_name: str,
+    reference: str,
+    change_reference: str,
+    traveller: str,
+    mode: str | None,
+    cancel: list[dict],
+    reschedule: list[dict],
+    book: list[dict],
+    gone: list[dict],
+    link: str,
+) -> tuple[str, str, str]:
+    """(subject, plain text, html): what an approved change to a trip needs from one agent — only
+    their mode's legs. Each item: {old: {mode, from_city, to_city, travel_date, ticket: {pnr,
+    provider, amount}}, new: {mode, from_city, to_city, travel_date, pick}}; `cancel` / `gone` have
+    only old, `book` only new."""
+    kind = {"FLIGHT": "Flight", "TRAIN": "Train"}.get(mode or "", "Ticket")
+    subject = f"{kind} changes needed: {traveller} — {reference}"
+    sections = {"cancel": cancel, "reschedule": reschedule, "book": book, "gone": gone}
+    counts = [
+        f"{len(items)} to {name}"
+        for name, items in (("cancel", cancel), ("reschedule", reschedule), ("book", book))
+        if items
+    ]
+    preheader = f"{change_reference} · {traveller} · " + (", ".join(counts) or "legs no longer needed")
+
+    text_lines = [
+        f"{company_name} has changed a trip you're booking for {traveller}.",
+        "",
+        f"Reference: {reference} ({change_reference})",
+        f"Traveller: {traveller}",
+    ]
+    for key, title, hint in CHANGE_SECTIONS:
+        items = sections[key]
+        if not items:
+            continue
+        text_lines += ["", f"{title.upper()} — {hint}"]
+        for item in items:
+            leg = item.get("new") if key == "book" else item.get("old")
+            line = f"- {leg.get('from_city')} -> {leg.get('to_city')}, {_day(leg.get('travel_date'))}"
+            ticket = _ticket_bits((item.get("old") or {}).get("ticket")) if key != "book" else ""
+            if ticket:
+                line += f" ({ticket})"
+            text_lines.append(line)
+            if key == "reschedule":
+                new = item.get("new") or {}
+                text_lines.append(
+                    f"  Change to: {new.get('from_city')} -> {new.get('to_city')}, {_day(new.get('travel_date'))}"
+                )
+            if key in ("reschedule", "book"):
+                text_lines += [f"  {line}" for line in pick_lines((item.get("new") or {}).get("pick"))]
+    text_lines += [
+        "",
+        f"Changes page (no login needed): {link}",
+        "",
+        "This link replaces any earlier one for this trip, which no longer works.",
+    ]
+    text = "\n".join(text_lines)
+
+    blocks = []
+    for key, title, hint in CHANGE_SECTIONS:
+        items = sections[key]
+        if not items:
+            continue
+        blocks.append(
+            f"""
+    <tr><td style="padding:16px 32px 4px 32px;">
+      <div style="font-size:12px;line-height:17px;font-weight:800;letter-spacing:0.6px;text-transform:uppercase;color:{INK};">{escape(title)} ({len(items)})</div>
+      <div style="font-size:13px;line-height:19px;color:{MUTED};margin:2px 0 8px 0;">{escape(hint)}</div>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid {LINE};border-radius:10px;">
+        {_change_rows(items, key)}
+      </table>
+    </td></tr>"""
+        )
+
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>{escape(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background:#eef2f0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-text-size-adjust:100%;">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#eef2f0;">{escape(preheader)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#eef2f0;">
+<tr><td align="center" style="padding:32px 12px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid {LINE};">
+
+    <tr><td bgcolor="{BRAND}" style="background:{BRAND};background-image:linear-gradient(135deg,{BRAND} 0%,{BRAND_DARK} 100%);padding:22px 32px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+        <td style="font-size:20px;line-height:26px;font-weight:800;color:#ffffff;letter-spacing:-0.3px;">Travora</td>
+        <td align="right" style="font-size:11px;line-height:16px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#bfe3d6;">{escape(company_name)}</td>
+      </tr></table>
+    </td></tr>
+
+    <tr><td style="padding:30px 32px 6px 32px;">
+      <div style="display:inline-block;padding:4px 10px;border-radius:999px;background:#fff4e0;color:#8a5a00;font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.5px;text-transform:uppercase;">Trip changed · {escape(change_reference)}</div>
+      <h1 style="margin:14px 0 0 0;font-size:24px;line-height:31px;font-weight:800;color:{INK};letter-spacing:-0.4px;">{escape(kind)} changes for {escape(traveller)}</h1>
+      <p style="margin:8px 0 0 0;font-size:15px;line-height:23px;color:{MUTED};">The company approved a change to this trip. Below is what it needs from you; record each one on the secure link. No login or password is needed.</p>
+    </td></tr>
+
+    {"".join(blocks)}
+
+    <tr><td style="height:12px;line-height:12px;font-size:0;">&nbsp;</td></tr>
+    <tr><td align="center" style="padding:4px 32px 10px 32px;">
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+        <td bgcolor="{BRAND}" style="border-radius:10px;">
+          <a href="{escape(link, quote=True)}" style="display:inline-block;padding:15px 34px;font-size:16px;line-height:20px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:10px;">Open the changes &rarr;</a>
+        </td>
+      </tr></table>
+      <p style="margin:14px 0 0 0;font-size:12px;line-height:18px;color:{MUTED};">Button not working? Copy this link into your browser:<br>
+        <a href="{escape(link, quote=True)}" style="color:{BRAND};word-break:break-all;">{escape(link)}</a></p>
+    </td></tr>
+
+    <tr><td style="padding:18px 32px 30px 32px;">
+      <div style="padding:12px 14px;background:#fff8eb;border:1px solid #f5dfb3;border-radius:8px;font-size:12px;line-height:18px;color:#7a5512;">
+        <b>This link replaces any earlier one for this trip</b>, which no longer works.
       </div>
     </td></tr>
 

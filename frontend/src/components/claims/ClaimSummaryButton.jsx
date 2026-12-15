@@ -4,8 +4,9 @@ import { useState } from 'react';
 import { reimbursementApi } from '../../services/reimbursementApi';
 import { showToast } from '../../store/toastStore';
 
-/** Save the claim summary PDF: the claim's totals, taxes and a row per invoice, then every bill as
- * uploaded, on the company letterhead (GET /claims/{id}/summary-pdf). */
+/** Save the claim summary PDF: the expense statement & payment voucher (any policy exceptions called
+ * out and marked on their rows), then every bill as uploaded, on the company letterhead
+ * (GET /claims/{id}/summary-pdf). */
 export async function downloadClaimSummary(claimId, reference) {
   const res = await reimbursementApi.claimSummaryPdfBlob(claimId, { suppressErrorToast: true });
   const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
@@ -40,7 +41,7 @@ export default function ClaimSummaryButton({ claimId, reference, className, labe
       type="button"
       className={className}
       disabled={busy}
-      title="Download the claim summary: totals, taxes and every invoice, then the bills, in one PDF"
+      title="Download the claim summary: the expense statement with any policy exceptions, then the bills, in one PDF"
       onClick={download}
     >
       <FileDown size={13} /> {busy ? 'Preparing…' : label}

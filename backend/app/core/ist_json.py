@@ -8,6 +8,10 @@ every browser reads as the right moment; the frontend shows it in IST (utils/for
 
 Dates without a time ("2026-12-02") and values that already carry a zone are left as they are. Only
 whole string values that are exactly a date-time are touched, never text that contains one.
+
+A train or bus leg's Leave after / Reach by ("2027-01-20T09:00", a leg's choice of travel) is a
+time on the traveller's clock, not a moment: it goes out exactly as it was entered, so the forms
+can read it back and send it again unchanged (the frontend's isJourneyTime wants no zone).
 """
 
 from __future__ import annotations
@@ -18,6 +22,8 @@ from typing import Any
 from fastapi.responses import JSONResponse
 
 IST_SUFFIX = "+05:30"
+# Keys whose values are wall-clock entries, sent as they were entered (see above).
+_AS_ENTERED = frozenset({"leave_after", "reach_by"})
 _NAIVE_DATETIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?")
 
 
@@ -28,7 +34,7 @@ def label_ist(value: Any) -> Any:
     if isinstance(value, list):
         return [label_ist(v) for v in value]
     if isinstance(value, dict):
-        return {k: label_ist(v) for k, v in value.items()}
+        return {k: v if k in _AS_ENTERED and isinstance(v, str) else label_ist(v) for k, v in value.items()}
     return value
 
 

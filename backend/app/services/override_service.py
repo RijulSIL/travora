@@ -38,7 +38,8 @@ from app.services.audit_service import log_event
 from app.services.notification_service import create_notification
 
 OVERRIDE_PERMISSION = "override_approvals"
-KINDS = ("claim", "travel", "relocation")
+# travel_change: a traveller's change to an approved trip (travel_change_service).
+KINDS = ("claim", "travel", "relocation", "travel_change")
 ACTIONS = ("approve", "reject", "send_back", "skip", "approve_all")
 MIN_REASON_CHARS = 10
 
@@ -133,14 +134,24 @@ async def _exception_steps(approvals: list[ExceptionApproval], db: AsyncSession)
     ]
 
 
-async def _pending_exception(db: AsyncSession, *, claim_id: int | None = None, travel_request_id: int | None = None):
-    """An item's exception request still on its route, and that route's steps (oldest first)."""
+async def _pending_exception(
+    db: AsyncSession,
+    *,
+    claim_id: int | None = None,
+    travel_request_id: int | None = None,
+    travel_change_id: int | None = None,
+):
+    """An item's exception request still on its route, and that route's steps (oldest first). A
+    trip's own — not one a change to it raised (travel_change_id)."""
     query = select(ExceptionRequest).where(ExceptionRequest.status == ExceptionRequestStatus.PENDING.value)
-    query = query.where(
-        ExceptionRequest.claim_id == claim_id
-        if claim_id is not None
-        else ExceptionRequest.travel_request_id == travel_request_id
-    )
+    if claim_id is not None:
+        query = query.where(ExceptionRequest.claim_id == claim_id)
+    elif travel_change_id is not None:
+        query = query.where(ExceptionRequest.travel_change_id == travel_change_id)
+    else:
+        query = query.where(
+            ExceptionRequest.travel_request_id == travel_request_id, ExceptionRequest.travel_change_id.is_(None)
+        )
     req = (await db.execute(query.order_by(ExceptionRequest.id.desc()))).scalars().first()
     if req is None:
         return None, []
@@ -354,6 +365,56 @@ async def _relocation_waiting(row: RelocationRequest, db: AsyncSession) -> Waiti
     )
 
 
+async def _change_waiting(change, db: AsyncSession) -> Waiting | None:
+    """A change to an approved trip, waiting on its approval route or its exception route."""
+    from app.models.travel_change import TravelChangeStatus
+    from app.services import travel_change_service as changes
+
+    base = dict(
+        kind="travel_change",
+        item_id=change.id,
+        reference=change.reference,
+        employee_user_id=change.employee_user_id,
+        employee_name=await _name(change.employee_user_id, db),
+        summary="; ".join(changes.diff_lines(change.diff or [])[:3]) or "Change to the trip",
+        link=None,
+    )
+    if change.status == TravelChangeStatus.PENDING_EXCEPTION.value:
+        exc, approvals = await _pending_exception(db, travel_change_id=change.id)
+        step = _exception_waiting_step(approvals) if exc else None
+        if step is None:
+            return None
+        return Waiting(
+            **base,
+            route="exception",
+            step_label=f"{_role_label(step.required_role)} (exception route)",
+            step_role=step.required_role,
+            waiting_since=_since([a.acted_at for a in approvals if a.id < step.id], change.created_at),
+            sla_deadline_at=step.sla_deadline_at,
+            actions=_actions(send_back=False, has_next=_has_later_exception_step(approvals, step)),
+            steps=await _exception_steps(approvals, db),
+            exception_request_id=exc.id,
+        )
+    if change.status != TravelChangeStatus.PENDING.value or change.current_approval_stage is None:
+        return None
+    stages = await changes.change_stages(change.id, db)
+    pending = changes._active_stage(change, stages)
+    if pending is None:
+        return None
+    return Waiting(
+        **base,
+        route="approval",
+        step_label=pending.stage_label,
+        step_role=pending.required_role,
+        waiting_since=_since(
+            [s.decided_at for s in stages if s.stage_number < pending.stage_number], change.created_at
+        ),
+        sla_deadline_at=pending.sla_deadline_at,
+        actions=_actions(send_back=False, has_next=any(s.stage_number > pending.stage_number for s in stages)),
+        steps=await _stage_steps(stages, db),
+    )
+
+
 async def waiting_on(kind: str, item_id: int, db: AsyncSession) -> Waiting | None:
     """Where one item is waiting, or None when there's nothing an override can act on (decided,
     a draft, or with Finance for payment)."""
@@ -366,6 +427,11 @@ async def waiting_on(kind: str, item_id: int, db: AsyncSession) -> Waiting | Non
     if kind == "relocation":
         row = await db.get(RelocationRequest, item_id, populate_existing=True)
         return await _relocation_waiting(row, db) if row else None
+    if kind == "travel_change":
+        from app.models.travel_change import TravelRequestChange
+
+        change = await db.get(TravelRequestChange, item_id, populate_existing=True)
+        return await _change_waiting(change, db) if change else None
     raise HTTPException(status_code=404, detail="Unknown kind of item")
 
 
@@ -415,6 +481,16 @@ async def list_waiting(db: AsyncSession) -> list[dict]:
     for row in relocations:
         if (w := await _relocation_waiting(row, db)) is not None:
             found.append(w)
+    from app.models.travel_change import OPEN_CHANGE_STATUSES, TravelRequestChange
+
+    changes = (
+        (await db.execute(select(TravelRequestChange).where(TravelRequestChange.status.in_(OPEN_CHANGE_STATUSES))))
+        .scalars()
+        .all()
+    )
+    for change in changes:
+        if (w := await _change_waiting(change, db)) is not None:
+            found.append(w)
     rows = [w.out() for w in found]
     rows.sort(key=lambda r: (not r["overdue"], r["waiting_since"] or datetime.max))
     return rows
@@ -434,6 +510,11 @@ async def _people_at_step(w: Waiting, db: AsyncSession) -> list[int]:
     if w.kind == "travel":
         req = await db.get(TravelRequest, w.item_id)
         return await ws._user_ids_for_exception_role_for_travel(req, role, db)
+    if w.kind == "travel_change":
+        from app.models.travel_change import TravelRequestChange
+
+        change = await db.get(TravelRequestChange, w.item_id)
+        return await ws._user_ids_for_exception_role_for_travel(change, role, db)
     owner = await db.get(User, w.employee_user_id)
     return await ws._user_ids_for_role(role, owner.employee_id if owner else None, db)
 
@@ -467,6 +548,13 @@ async def _decide(w: Waiting, action: str, actor_id: int, reason: str, db: Async
             await ws.approve_travel_request_stage(w.item_id, actor_id, None, db, override_reason=reason)
         else:
             await ws.reject_travel_request_stage(w.item_id, actor_id, "", db, override_reason=reason)
+    elif w.kind == "travel_change":
+        from app.services import travel_change_service as changes
+
+        if action == "approve":
+            await changes.approve_change_stage(w.item_id, actor_id, None, db, override_reason=reason)
+        else:
+            await changes.reject_change_stage(w.item_id, actor_id, "", db, override_reason=reason)
     elif action == "approve":
         await relocation_service.approve_relocation(w.item_id, actor_id, None, db, override_reason=reason)
     else:
@@ -479,7 +567,12 @@ async def _skip(w: Waiting, actor: User, reason: str, db: AsyncSession) -> None:
     now = now_ist()
     note = ws.override_note(actor, reason)
     passed_on = f"An admin passed this on from {w.step_label}, so it has moved to you."
-    entity = {"claim": "claim_draft", "travel": "travel_request", "relocation": "relocation_request"}[w.kind]
+    entity = {
+        "claim": "claim_draft",
+        "travel": "travel_request",
+        "relocation": "relocation_request",
+        "travel_change": "travel_request",
+    }[w.kind]
     if w.route == "exception":
         req = await ws._locked_exception_request(w.exception_request_id, db)
         approvals = await ws._locked_exception_steps(req.id, db)
@@ -554,6 +647,23 @@ async def _skip(w: Waiting, actor: User, reason: str, db: AsyncSession) -> None:
         stage_defs = await ws.travel_stage_defs(req, await ws.get_workflow_config(db), db)
         await ws._activate_travel_stage_rows(req, stages, stage_defs, later[0], now, db, note=passed_on)
         entity_id, to_label = req.id, next(s.stage_label for s in stages if s.stage_number == later[0])
+    elif w.kind == "travel_change":
+        from app.services import travel_change_service as changes
+
+        change = await changes.load_change(w.item_id, db, lock=True)
+        stages = await changes.change_stages(change.id, db)
+        pending = changes._active_stage(change, stages)
+        later = sorted({s.stage_number for s in stages if pending and s.stage_number > pending.stage_number})
+        if pending is None or not later:
+            raise HTTPException(status_code=409, detail="This is the last step — approve or reject it instead")
+        pending.status = ws.STAGE_STATUS_OVERRIDE_SKIPPED
+        pending.decided_at = now
+        pending.decided_by_user_id = actor.id
+        pending.comment = note
+        stage_defs = await changes.change_stage_defs(change, db)
+        await changes.activate_stage(change, stages, stage_defs, later[0], now, db, note=passed_on)
+        entity_id = change.travel_request_id
+        to_label = next(s.stage_label for s in stages if s.stage_number == later[0])
     else:
         row = (
             await db.execute(select(RelocationRequest).where(RelocationRequest.id == w.item_id).with_for_update())

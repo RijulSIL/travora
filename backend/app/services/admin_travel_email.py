@@ -519,26 +519,53 @@ def build_booking_switch_email(
     agents_had_it: list[str],
     agents_book_it: bool,
     changed_at: datetime,
+    mixed: bool = False,
+    self_legs: list[str] | None = None,
 ) -> tuple[str, str, str]:
-    """(subject, plain text, html): an IT admin switched a trip between company and self booking.
-    `legs` as for the agent's email; `other_changes`: what else that edit changed, [{label, before,
-    after}]; `agents_had_it`: the agents (FLIGHT / TRAIN) whose booking link it cancelled (to self
-    booking); `agents_book_it`: some leg is the travel agent's to book (to company booking)."""
+    """(subject, plain text, html): an IT admin switched a trip — or some of its legs — between
+    company and self booking. `legs` as for the agent's email; `other_changes`: what else that edit
+    changed, [{label, before, after}]; `agents_had_it`: the agents (FLIGHT / TRAIN) whose booking
+    link it cancelled; `agents_book_it`: some leg is the travel agent's to book. `mixed`: the trip
+    is now booked some legs each way, the employee booking `self_legs` (their names)."""
     approved = status in ("APPROVED", "PARTIALLY_BOOKED")
     when = format_datetime(changed_at)
-    if to_self:
+    whose = [f"the {AGENT_TITLES.get(m, 'Travel agent').lower()}'s" for m in agents_had_it]
+    links = "booking links now say" if len(whose) > 1 else "booking link now says"
+    if mixed:
+        names = [n for n in (self_legs or []) if n]
+        theirs = ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else "".join(names) or "some legs"
+        subject = f"Changed who books: {traveller}, {route} — {reference}"
+        heading = f"{traveller} is booking some legs themselves now"
+        badge = f"Company + self booking · {reference}"
+        lead = (
+            f"{reference} has been changed by IT Admin, with permission: {traveller} books {theirs} "
+            "themselves, and the company books the rest."
+        )
+        what = (
+            f"It stays approved. {traveller} books and uploads the tickets for their legs; the Travel Desk sends "
+            "the rest for booking."
+            if approved
+            else f"It's still waiting for approval; once it's approved, {traveller} books their legs and the "
+            "rest goes for booking."
+        )
+        agent_line = (
+            f"{' and '.join(whose).capitalize()} {links} the booking for {traveller} is no longer valid, as "
+            "the company doesn't book any of that agent's legs now."
+            if whose
+            else ""
+        )
+        sentences = [lead, what, agent_line, "There's nothing you have to do."]
+    elif to_self:
         subject = f"Changed to self booking: {traveller}, {route} — {reference}"
         heading = f"{traveller} is booking their own tickets now"
         badge = f"Self booking · {reference}"
-        lead = f"{reference} has been changed from company booking to self booking by IT Admin, with permission."
+        lead = f"{reference} has been changed from corporate booking to self booking by IT Admin, with permission."
         what = (
             f"It stays approved, and {traveller} books and uploads their own tickets."
             if approved
             else f"It's still waiting for approval; once it's approved, {traveller} books and uploads their own "
             "tickets."
         )
-        whose = [f"the {AGENT_TITLES.get(m, 'Travel agent').lower()}'s" for m in agents_had_it]
-        links = "booking links now say" if len(whose) > 1 else "booking link now says"
         agent_line = (
             f"{' and '.join(whose).capitalize()} {links} the booking for {traveller} is no longer valid, so "
             "it won't be booked there."
@@ -547,10 +574,10 @@ def build_booking_switch_email(
         )
         sentences = [lead, what, agent_line, "There's nothing you have to do."]
     else:
-        subject = f"Changed to company booking: {traveller}, {route} — {reference}"
+        subject = f"Changed to corporate booking: {traveller}, {route} — {reference}"
         heading = f"The company is booking {traveller}'s trip now"
-        badge = f"Company booking · {reference}"
-        lead = f"{reference} has been changed from self booking to company booking by IT Admin, with permission."
+        badge = f"Corporate booking · {reference}"
+        lead = f"{reference} has been changed from self booking to corporate booking by IT Admin, with permission."
         if approved:
             what = (
                 "It stays approved. The Travel Desk sends it to the travel agent, who'll send you ticket "
@@ -608,7 +635,8 @@ def build_booking_switch_email(
     body += '<tr><td style="height:22px;line-height:22px;font-size:0;">&nbsp;</td></tr>'
     html = _shell(
         subject=subject,
-        preheader=f"{reference} · {traveller} · {route} · now {'self' if to_self else 'company'} booking",
+        preheader=f"{reference} · {traveller} · {route} · now "
+        f"{'company + self' if mixed else 'self' if to_self else 'company'} booking",
         badge=badge,
         heading=heading,
         intro=escape(intro_text),
@@ -619,12 +647,13 @@ def build_booking_switch_email(
 
 
 async def email_admins_booking_switched(
-    req, *, to_self: bool, changes: list[dict], agents_had_it: list[str], db: AsyncSession
+    req, *, to_self: bool, changes: list[dict], agents_had_it: list[str], db: AsyncSession, mixed: bool = False
 ) -> int:
-    """Tell every active admin, once, that an IT admin switched this trip between company and self
-    booking (build_booking_switch_email). `req` with its legs loaded. Returns how many got it;
-    never raises."""
+    """Tell every active admin, once, that an IT admin switched this trip — or some of its legs —
+    between company and self booking (build_booking_switch_email). `req` with its legs loaded.
+    Returns how many got it; never raises."""
     from app.core.timezone import now_ist
+    from app.services.leg_booking import BOOKED_BY_SELF
     from app.services.travel_request_service import (
         AGENT_MODES,
         _agent_email_legs,
@@ -637,6 +666,12 @@ async def email_admins_booking_switched(
         owner = await db.get(User, req.employee_user_id)
         from_city, to_city, _start, _end = _trip_route_and_dates(req)
         segments = _segments_for_request(req)
+        legs = _agent_email_legs(req, segments)
+        if mixed:
+            # Who books each leg, beside it.
+            for leg, seg in zip(legs, segments, strict=False):
+                who = "booked by the employee" if seg.get("booked_by") == BOOKED_BY_SELF else "booked by the company"
+                leg["label"] = f"{leg['label']} · {who}"
         subject, text, html = build_booking_switch_email(
             reference=f"TR-{req.id:04d}",
             traveller=(owner.full_name or owner.email) if owner else "An employee",
@@ -644,16 +679,22 @@ async def email_admins_booking_switched(
             trip_type=req.trip_type,
             status=req.status,
             to_self=to_self,
-            legs=_agent_email_legs(req, segments),
+            legs=legs,
             # The switch itself, and the choices of travel it drops or needs (the legs show those).
             other_changes=[
                 {k: c.get(k) for k in ("label", "before", "after")}
                 for c in changes
-                if c.get("field") != "booked_by" and not str(c.get("field") or "").startswith("pick_")
+                if c.get("field") != "booked_by"
+                and not str(c.get("field") or "").endswith("_booked_by")
+                and not str(c.get("field") or "").startswith("pick_")
             ],
             agents_had_it=agents_had_it,
-            agents_book_it=any(segment_mode(req, s) in AGENT_MODES for s in segments),
+            agents_book_it=any(
+                segment_mode(req, s) in AGENT_MODES for s in segments if s.get("booked_by") != BOOKED_BY_SELF
+            ),
             changed_at=now_ist(),
+            mixed=mixed,
+            self_legs=[s["label"] for s in segments if s.get("booked_by") == BOOKED_BY_SELF],
         )
         return await _send_to_admins(db, subject, text, html)
     except Exception as e:  # noqa: BLE001 — the edit is saved either way
@@ -755,14 +796,21 @@ async def email_admins_trip_booked(request_id: int, db: AsyncSession) -> int:
             }
             for doc in sorted(req.supporting_documents or [], key=lambda d: (d.uploaded_at or datetime.min, d.id))
         ]
-        sources = {getattr(t, "external_booking_source", None) == "agent" for t in latest.values()}
-        booked_by = (
-            "the travel agent and the Travel Desk"
-            if sources == {True, False}
-            else "the travel agent"
-            if sources == {True}
-            else "the Travel Desk"
-        )
+        # Who booked the legs: the travel agent, the Travel Desk, and/or the employee (their own legs).
+        bookers = []
+        for seg in segments:
+            ticket = latest.get(seg["seq"])
+            if seg.get("booked_by") == "SELF":
+                who = "the employee"
+            elif getattr(ticket, "external_booking_source", None) == "agent":
+                who = "the travel agent"
+            else:
+                who = "the Travel Desk"
+            if who not in bookers:
+                bookers.append(who)
+        order = ["the travel agent", "the Travel Desk", "the employee"]
+        bookers.sort(key=order.index)
+        booked_by = " and ".join(bookers) if len(bookers) < 3 else f"{bookers[0]}, {bookers[1]} and {bookers[2]}"
         subject, text, html = build_booked_email(
             reference=reference,
             traveller=traveller,
@@ -775,4 +823,112 @@ async def email_admins_trip_booked(request_id: int, db: AsyncSession) -> int:
         return await _send_to_admins(db, subject, text, html, attachments)
     except Exception as e:  # noqa: BLE001 — never undo or block the booking itself
         logger.exception("Failed to email admins that TR-%s is booked: %s", request_id, e)
+        return 0
+
+
+# ---------------------------------------------------------------- an approved trip change
+
+
+def _line_rows(lines: list[str]) -> str:
+    return "".join(
+        f'<tr><td style="padding:10px 16px;{"" if i == 0 else f"border-top:1px solid {LINE};"}'
+        f'font-size:13px;line-height:19px;color:{INK};">{escape(line)}</td></tr>'
+        for i, line in enumerate(lines)
+    )
+
+
+def _agent_lines(parts: dict) -> list[str]:
+    """One agent's part of a change, as lines: 'Cancel Delhi → Goa · 20/01/2027 (PNR ABC123)'."""
+    out = []
+    for item in parts.get("cancel", []):
+        old = item["old"]
+        pnr = (old.get("ticket") or {}).get("pnr")
+        out.append(f"Cancel {old.get('label')}" + (f" (PNR {pnr})" if pnr else ""))
+    for item in parts.get("reschedule", []):
+        old, new = item["old"], item["new"]
+        pnr = (old.get("ticket") or {}).get("pnr")
+        out.append(f"Reschedule {old.get('label')}" + (f" (PNR {pnr})" if pnr else "") + f" to {new.get('label')}")
+    out += [f"Book {item['new'].get('label')}" for item in parts.get("book", [])]
+    out += [f"No longer needed: {item['old'].get('label')}" for item in parts.get("gone", [])]
+    return out
+
+
+def build_change_approved_email(
+    *,
+    reference: str,
+    change_reference: str,
+    traveller: str,
+    reason: str,
+    changes: list[str],
+    agents: list[dict],
+    desk: list[str],
+    traveller_lines: list[str],
+) -> tuple[str, str, str]:
+    """(subject, text, html) for the admins: a trip change was approved, what it changed and who
+    does what. `agents`: [{mode, parts}] as emailed (travel_change_apply.send_change_to_agents)."""
+    subject = f"Trip changed: {traveller} — {change_reference}"
+    whose = []
+    for agent in agents:
+        title = f"{AGENT_TITLES.get(agent['mode'], 'Travel agent')} (emailed a new link)"
+        whose.append((title, _agent_lines(agent["parts"])))
+    if desk:
+        whose.append(("Travel Desk", desk))
+    if traveller_lines:
+        whose.append((f"{traveller} (booked these themselves)", traveller_lines))
+
+    text_lines = [
+        f"{reference} was changed: {change_reference} was approved.",
+        "",
+        f"Traveller: {traveller}",
+        f"Reason: {reason}",
+        "",
+        "What changed:",
+        *[f"- {line}" for line in changes],
+    ]
+    for title, lines in whose:
+        text_lines += ["", f"{title}:", *[f"- {line}" for line in lines]]
+    text = "\n".join(text_lines)
+
+    body = _facts_block(
+        [("Traveller", escape(traveller)), ("Trip", escape(reference)), ("Change", escape(change_reference))]
+    )
+    body += _notes_block("Why it changed", reason)
+    body += _section("What changed", _line_rows(changes))
+    for title, lines in whose:
+        body += _section(title, _line_rows(lines))
+    html = _shell(
+        subject=subject,
+        preheader=f"{change_reference} · {traveller}",
+        badge=f"Trip changed · {reference}",
+        heading=f"{traveller}'s trip was changed",
+        intro="A change to a trip the company books was approved and made to the trip. Each agent was emailed "
+        "their part; the cancellation and rescheduling charges are recorded on the trip as they're entered.",
+        body=body,
+        footer="Sent to admins for every trip the company books.",
+    )
+    return subject, text, html
+
+
+async def email_admins_change_approved(
+    change, req, *, agents: list[dict], desk: list[str], traveller_lines: list[str], db: AsyncSession
+) -> int:
+    """Emails every admin that `change` was approved and who does what. Never raises."""
+    try:
+        from app.services.travel_change_service import diff_lines
+
+        owner = await db.get(User, req.employee_user_id)
+        traveller = (owner.full_name or owner.email) if owner else "An employee"
+        subject, text, html = build_change_approved_email(
+            reference=f"TR-{req.id:04d}",
+            change_reference=change.reference,
+            traveller=traveller,
+            reason=change.reason or "",
+            changes=diff_lines(change.diff or []),
+            agents=agents,
+            desk=desk,
+            traveller_lines=traveller_lines,
+        )
+        return await _send_to_admins(db, subject, text, html)
+    except Exception as e:  # noqa: BLE001 — never in the way of the change
+        logger.exception("Failed to email admins about %s: %s", getattr(change, "reference", "a change"), e)
         return 0

@@ -123,7 +123,7 @@ export default function ExceptionRequestsPage() {
         ? {
             ok: true,
             pill: next ? `Approved → ${formatRole(next.required_role)}` : 'Approved',
-            text: `Approved${comment ? ' with your comment' : ''}. ${row.claim_id ? 'The claim moves on once every exception on it is approved.' : row.travel_request ? 'The travel request moves on to the next step.' : ''}`,
+            text: `Approved${comment ? ' with your comment' : ''}. ${row.claim_id ? 'The claim moves on once every exception on it is approved.' : row.travel_change ? `${row.travel_change.reference} moves on to the next step, or is made once every step approves.` : row.travel_request ? 'The travel request moves on to the next step.' : ''}`,
           }
         : { ok: false, pill: 'Rejected', text: `Rejected. ${name} has been told why.` },
     }));

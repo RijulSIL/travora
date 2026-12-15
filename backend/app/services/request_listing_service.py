@@ -1,4 +1,4 @@
-"""Every travel request and relocation request, as rows for All Requests — the one list of claims
+"""Every travel request (and change to one) and relocation request, as rows for All Requests — the one list of claims
 and requests that replaced Stuck items (IT Admin, "override_approvals"). Claims come from the claims
 list itself (GET /claims?all_claims=true); which items are waiting on an approver, from the override
 service's list (GET /admin/overrides). The page puts the three together."""
@@ -67,6 +67,28 @@ async def travel_and_relocation_rows(db: AsyncSession) -> list[dict]:
             "amount": None,
         }
         for req in travel
+    ]
+    # Changes to trips (travel_change_service): each its own row, under its trip's reference.
+    from app.models.travel_change import TravelRequestChange
+    from app.services.travel_change_service import diff_lines
+
+    changes = (await db.execute(select(TravelRequestChange).order_by(TravelRequestChange.id.desc()))).scalars().all()
+    missing = {c.employee_user_id for c in changes} - set(users)
+    if missing:
+        users.update({u.id: u for u in (await db.execute(select(User).where(User.id.in_(missing)))).scalars()})
+    out += [
+        {
+            "kind": "travel_change",
+            "item_id": change.id,
+            "reference": change.reference,
+            "travel_request_id": change.travel_request_id,
+            **person(change.employee_user_id),
+            "summary": "; ".join(diff_lines(change.diff or [])[:3]) or "Change to the trip",
+            "status": change.status,
+            "submitted_at": change.created_at,
+            "amount": None,
+        }
+        for change in changes
     ]
     out += [
         {

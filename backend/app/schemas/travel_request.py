@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.travel_request import TravelRequestMode, TravelRequestTravelType
 from app.schemas.common import check_email_address
@@ -54,7 +54,16 @@ class TravelRequestSegmentOut(BaseModel):
     from_city: str | None = None
     to_city: str | None = None
     travel_date: date | None = None
+    # Who books this leg: COMPANY (the travel agent / Travel Desk) or SELF (the traveller).
+    booked_by: str = "COMPANY"
     ticket: TravelRequestTicketAttachmentOut | None = None
+
+
+class LegBookingIn(BaseModel):
+    """Who books one leg of a new trip whose booked_by is MIXED (legs numbered 1..N as on the form)."""
+
+    seq: int = Field(..., ge=1, le=50)
+    booked_by: str = Field(..., max_length=16)
 
 
 class TravelRequestLegIn(BaseModel):
@@ -73,6 +82,7 @@ class TravelRequestLegOut(BaseModel):
     to_city: str
     travel_date: date
     preferred_time: str | None = None
+    booked_by: str = "COMPANY"
 
 class LegPickIn(BaseModel):
     seq: int
@@ -125,16 +135,19 @@ class TravelRequestCreate(BaseModel):
     # Optional — needed for international travel (travel_id_proof_service.clean_passport).
     passport_number: str | None = Field(default=None, max_length=32)
     passport_expiry: date | None = None
-    # COMPANY (the travel agent books it once approved) or SELF (the employee already booked it and
-    # uploads a ticket for every leg once it's approved: /{id}/self-tickets).
+    # Who books the tickets: COMPANY (the travel agent / Travel Desk books every leg once approved),
+    # SELF (the employee books every leg and uploads its ticket once approved: /{id}/self-tickets), or
+    # MIXED — each leg's own choice in `leg_booking` (since 14/12/2026).
     booked_by: str = Field(default="COMPANY", max_length=16)
+    leg_booking: list[LegBookingIn] = Field(default_factory=list, max_length=50)
 
 
 class SelfTicketIn(BaseModel):
     """One leg's ticket on an approved self-booked request (its file uploaded first to
     /{id}/self-tickets/upload, which gives the `ref`)."""
 
-    seq: int = Field(..., ge=1, le=12)
+    # The leg's number (legs keep their numbers for good, so a trip that was changed can have gaps).
+    seq: int = Field(..., ge=1, le=99)
     ref: str = Field(..., max_length=80)
     filename: str | None = Field(default=None, max_length=255)
     pnr_or_booking_ref: str | None = Field(default=None, max_length=128)
@@ -225,6 +238,9 @@ class TravelRequestOut(BaseModel):
     rejection_reason: str | None = None
     requested_at: datetime
     updated_at: datetime | None = None
+    # Multi-city trips' legs (one-way and round trips also keep theirs as rows since 14/12/2026, but
+    # screens read those from the trip's own fields; every trip's legs, with who books each, are in
+    # `segments`).
     legs: list[TravelRequestLegOut] | None = None
     exception: TravelExceptionSummaryOut | None = None
     segments: list[TravelRequestSegmentOut] = Field(default_factory=list)
@@ -237,6 +253,23 @@ class TravelRequestOut(BaseModel):
     agent_modes: list[str] = Field(default_factory=list)
     # "Edited by IT Admin with permission" (admin_edit_service), oldest first.
     admin_edits: list[AdminEditNoteOut] = Field(default_factory=list)
+    # The traveller's change waiting for approval, if any ({id, reference, change_number, status,
+    # created_at} — travel_change_service.open_change_brief), and how many changes it has had.
+    open_change: dict | None = None
+    changes_count: int = 0
+    # The old tickets approved changes left to cancel or reschedule, and how each went
+    # (travel_ticket_task_service.task_out), oldest first.
+    tasks: list[dict] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _legs_for_multi_city_only(self):
+        # Only multi-city trips list `legs` (screens draw one-way / round trips from the trip's own
+        # fields); in travel order.
+        if self.trip_type != "MULTI_CITY":
+            self.legs = None
+        elif self.legs:
+            self.legs = sorted(self.legs, key=lambda leg: (leg.travel_date, leg.leg_sequence))
+        return self
 
 
 class TravelRequestListItemOut(BaseModel):
@@ -250,6 +283,24 @@ class DeskQueueItemOut(BaseModel):
     impact_level_code: str
     # Approver queue only: earlier stages whose approver missed their SLA (request passed on).
     sla_passed_over: list[str] = Field(default_factory=list)
+
+
+class TravelChangeLegIn(BaseModel):
+    """One leg of the trip as the traveller wants it: `seq` is the trip's own leg (None for a new
+    one); `pick` the company's legs' choice of travel, as on a new request (LegPickIn's fields)."""
+
+    seq: int | None = None
+    mode: str
+    from_city: str = Field(..., max_length=128)
+    to_city: str = Field(..., max_length=128)
+    travel_date: date
+    booked_by: str = "COMPANY"
+    pick: dict | None = None
+
+
+class TravelChangeIn(BaseModel):
+    reason: str = Field(..., max_length=2000)
+    legs: list[TravelChangeLegIn] = Field(default_factory=list, max_length=12)
 
 
 class TravelRejectIn(BaseModel):
@@ -372,6 +423,9 @@ class PublicAgentBookingSegmentOut(BaseModel):
     to_city: str | None = None
     travel_date: date | None = None
     ticketed: bool = False
+    # Its ticket is being rescheduled by an approved trip change (the page's "Changes to make"):
+    # not booked again until the new ticket is in.
+    rescheduling: bool = False
     # What the traveller asked for on this leg (see travel_request_service.agent_leg_pick).
     pick: dict | None = None
     # The option an admin chose for this leg ("Book this one": option_index, option, chosen_by,
@@ -412,3 +466,6 @@ class PublicAgentBookingOut(BaseModel):
     # What IT admins changed on the trip (only this agent's legs, nothing internal), newest first:
     # [{changed_at, switched_to_self, changes: [{label, before, after}]}].
     changes: list[dict] = Field(default_factory=list)
+    # The tickets an approved trip change left this agent to cancel or reschedule
+    # (travel_ticket_task_service.task_out; open ones only).
+    tasks: list[dict] = Field(default_factory=list)

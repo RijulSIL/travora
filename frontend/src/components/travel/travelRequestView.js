@@ -1,5 +1,6 @@
 import { dayOf, daysBetween, shortDate, today, weekdayDate } from '../home/HomeParts';
 import { formatRole, formatTime, formatWeekdayDate } from '../../utils/formatters';
+import { isMixed } from './legBooking';
 import { awaitingSelfTickets } from './selfTickets';
 
 /*
@@ -63,6 +64,23 @@ export function journeyLines(pick) {
   if (leave || reach) return [leave && `Leave after ${leave}`, reach && `Reach by ${reach}`].filter(Boolean);
   const when = leaveWindowsText(pick?.time_windows);
   return when ? [`Wanted to leave ${when}`] : [];
+}
+
+/** A leg's choice of travel in one line: "IndiGo 6E 6207, 09:30 (and 2 more)", "Leave after Wed,
+ * 23/12/2026, 7:00 pm · Reach by …", "Own choice: …". */
+export function pickSummary(pick) {
+  if (!pick) return 'No choice made';
+  const options = pickedOptions(pick);
+  if (pick.choice === 'option' && options.length) {
+    const first = options[0];
+    const name = [first.name || first.operator, first.number].filter(Boolean).join(' ');
+    const more = options.length > 1 ? ` (and ${options.length - 1} more)` : '';
+    return `${name}${first.depart_time ? `, ${first.depart_time}` : ''}${more}`;
+  }
+  if (pick.choice === 'own') return `Own choice: ${pick.note || ''}`;
+  const times = journeyLines(pick).join(' · ');
+  if (pick.choice === 'bus') return [times, busTypesText(pick.bus_types)].filter(Boolean).join(' · ');
+  return times || 'No choice made';
 }
 
 const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
@@ -150,7 +168,9 @@ export function describeRequest(request, chain, { trips = [], unclaimedIds = new
   // doesn't open. (A request cancelled before it was booked stays under Cancelled & rejected.)
   const cancelledBooking = isCancelledBooking(request);
   const selfBooked = request.booked_by === 'SELF';
-  // Approved, and it's the employee's turn: they booked it themselves and upload the tickets.
+  // Some legs booked by the employee, the rest by the company (chosen per leg).
+  const mixed = isMixed(request);
+  // Approved, and it's the employee's turn: they book their legs themselves and upload the tickets.
   const needsTickets = awaitingSelfTickets(request);
   // A trip more than the archive window past its to date is archived: it can no longer be claimed.
   const claimState = past && !cancelledBooking ? claimWindow(end, windowDays, now) : null;
@@ -189,16 +209,18 @@ export function describeRequest(request, chain, { trips = [], unclaimedIds = new
   } else if (status === 'APPROVED') {
     pill = 'Approved';
     tone = 'sky';
-    note = needsTickets ? 'Upload your tickets' : 'Sent to the travel agent to book';
+    note = needsTickets ? (mixed ? 'Upload your tickets · the company books the rest' : 'Upload your tickets') : 'Sent to the travel agent to book';
   } else if (status === 'PARTIALLY_BOOKED') {
     pill = 'Partly booked';
     tone = 'sky';
     note = `${ticketed.length} of ${segs.length} ticket${segs.length === 1 ? '' : 's'}`;
+    if (needsTickets) note = `Upload your tickets · ${note} in`;
   } else if (status === 'BOOKED') {
     pill = 'Booked';
     tone = 'ok';
     note = ticketed.length === 1 && ticketed[0].ticket?.pnr_or_booking_ref ? `PNR ${ticketed[0].ticket.pnr_or_booking_ref}` : `${ticketed.length} of ${segs.length} tickets`;
     if (selfBooked) note = `Booked by you · ${note}`;
+    else if (mixed) note = `Booked by you and the company · ${note}`;
   } else if (status === 'REJECTED') {
     pill = 'Rejected';
     tone = 'rose';
@@ -240,6 +262,7 @@ export function describeRequest(request, chain, { trips = [], unclaimedIds = new
     cancellable: status === 'PENDING' || status === 'PENDING_EXCEPTION',
     cancelledBooking,
     selfBooked,
+    mixed,
     needsTickets,
     past,
   };
@@ -271,7 +294,9 @@ export function requestBanner(request, view) {
       title: 'Approved. Upload your tickets',
       text: view.past
         ? 'The trip date has passed. Upload your tickets so the trip is booked and you can claim it.'
-        : 'Attach the ticket for each part of the journey. We read the details for you to check, and submitting books the trip.',
+        : view.mixed
+          ? 'Attach the tickets for the legs you’re booking yourself. We read the details for you to check; the company books the rest.'
+          : 'Attach the ticket for each part of the journey. We read the details for you to check, and submitting books the trip.',
     };
   }
   if (view.stale && (request.status === 'PENDING' || request.status === 'PENDING_EXCEPTION')) {
@@ -287,7 +312,7 @@ export function requestBanner(request, view) {
       const title = view.claim.closed ? 'Booked. Archived: too late to claim' : view.claim.late ? 'Booked. Claim it now (late)' : 'Booked. Now claim it';
       return { tone: view.claim.closed ? 'slate' : view.claim.late ? 'amber' : 'ok', title, text: view.claim.text };
     }
-    const by = view.selfBooked ? 'you' : 'the travel desk';
+    const by = view.selfBooked ? 'you' : view.mixed ? 'you and the travel desk' : 'the travel desk';
     return { tone: 'ok', title: 'Booked', text: `${view.ticketed.length} ticket${view.ticketed.length === 1 ? '' : 's'} uploaded by ${by}.` };
   }
   if (request.status === 'REJECTED') return { tone: 'rose', title: 'Rejected', text: view.note || request.rejection_reason || '' };

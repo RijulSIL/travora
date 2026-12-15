@@ -11,7 +11,7 @@ from app.core import storage as file_storage
 from app.core.database import get_db
 from app.core.rbac import get_current_claims, require_any_permission, require_permission
 from app.models.auth import User
-from app.models.reimbursement import Invoice, InvoiceField, InvoiceLineItem
+from app.models.reimbursement import ClaimStatus, Invoice, InvoiceField, InvoiceLineItem
 from app.models.relocation import RelocationRequest
 from app.models.travel_booking import TravelTrip
 from app.schemas.reimbursement import ClaimDraftOut, InvoiceOut
@@ -188,12 +188,57 @@ async def claim_summary_pdf(
     claims: dict = Depends(get_current_claims),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """The claim summary PDF (Review window → Invoices): the claim's totals, taxes and a row per
-    invoice, then every bill as uploaded, on the company letterhead — for anyone who can view the
-    claim."""
+    """The claim summary PDF (Review window → Invoices): the expense statement and payment voucher
+    (with any policy exceptions), then every bill as uploaded, on the company letterhead — for
+    anyone who can view the claim. Its bank boxes are full for the employee and Finance, the bank
+    and last 4 digits for anyone else (bank_details_service)."""
+    from app.services.bank_details_service import sees_full_details
+
     claim = await assert_user_can_view_claim_workflow(claim_id, int(claims["sub"]), db)
-    content, filename = await build_claim_summary_pdf(claim, db)
+    full_bank = await sees_full_details(claims, claim.employee_user_id, db)
+    content, filename = await build_claim_summary_pdf(claim, db, full_bank_details=full_bank)
     return file_storage.file_response(content, media_type="application/pdf", filename=filename)
+
+
+@router.get("/{claim_id}/bank-details")
+async def claim_bank_details(
+    claim_id: int,
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """The bank account a claim is paid to (its owner's latest, or the one it was paid into once
+    paid), for anyone who can view the claim: in full for the employee and Finance, only the bank
+    and the last 4 digits for anyone else."""
+    from app.services import bank_details_service as bank
+
+    claim = await assert_user_can_view_claim_workflow(claim_id, int(claims["sub"]), db)
+    full = await bank.sees_full_details(claims, claim.employee_user_id, db)
+    details = await bank.claim_details(claim, db)
+    return {
+        "details": bank.shown(details, full=full),
+        "full": full,
+        "paid": claim.status == ClaimStatus.PAID,
+    }
+
+
+@router.get("/{claim_id}/bank-details/proof")
+async def claim_bank_proof(
+    claim_id: int,
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """The cancelled cheque / passbook copy behind a claim's bank details — the employee's and
+    Finance's only."""
+    from app.services import bank_details_service as bank
+
+    claim = await assert_user_can_view_claim_workflow(claim_id, int(claims["sub"]), db)
+    if not await bank.sees_full_details(claims, claim.employee_user_id, db):
+        raise HTTPException(status_code=403, detail="Only Finance and the employee can see the cheque or passbook copy")
+    found = await bank.read_bank_proof(await bank.claim_details(claim, db))
+    if found is None:
+        raise HTTPException(status_code=404, detail="No cheque or passbook copy is saved for this claim")
+    content, media_type, filename = found
+    return file_storage.file_response(content, media_type=media_type, filename=filename, inline=True)
 
 
 @router.get("/{claim_id}/approval-chain")

@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     travel_ticket_storage_dir: str = "storage/travel_tickets"
     relocation_evidence_storage_dir: str = "storage/relocation_evidence"
     travel_id_proof_storage_dir: str = "storage/travel_id_proofs"
+    # Each employee's cancelled cheque / passbook copy, for their claims' payments (bank_details_service).
+    bank_proof_storage_dir: str = "storage/bank_proofs"
     boarding_pass_storage_dir: str = "storage/boarding_passes"
     # Proofs an IT admin attaches when editing someone's travel request or claim (admin_edit_service).
     admin_edit_proof_storage_dir: str = "storage/admin_edit_proofs"

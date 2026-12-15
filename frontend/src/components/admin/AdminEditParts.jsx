@@ -125,7 +125,7 @@ export function EditHistory({ edits }) {
             <span className="text-slate-600">
               <b className="text-ink">{edit.edited_by}</b> · {formatDatetime(edit.edited_at)}
               {edit.switched_to_self ? <span className="ml-1.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10.5px] font-bold text-amber-800">Switched to self booking</span> : null}
-              {edit.switched_to_company ? <span className="ml-1.5 rounded-full bg-sky-100 px-1.5 py-0.5 text-[10.5px] font-bold text-sky-800">Switched to company booking</span> : null}
+              {edit.switched_to_company ? <span className="ml-1.5 rounded-full bg-sky-100 px-1.5 py-0.5 text-[10.5px] font-bold text-sky-800">Switched to corporate booking</span> : null}
             </span>
             {edit.proof_filename ? (
               <button type="button" className="inline-flex items-center gap-1 font-bold text-brand hover:underline" onClick={() => openEditProof(edit.id)}>
@@ -176,7 +176,7 @@ export function EditedByAdminNote({ edits, className = '' }) {
           <span>
             <b>Edited by {edit.edited_by || 'IT Admin'} with permission</b> on {formatDate(edit.edited_at)}
             {edit.switched_to_self ? ' · changed to self booking' : ''}
-            {edit.switched_to_company ? ' · changed to company booking' : ''}
+            {edit.switched_to_company ? ' · changed to corporate booking' : ''}
             {edit.changed_fields?.length ? <span className="text-indigo-900/80"> · changed: {edit.changed_fields.join(', ')}</span> : null}
           </span>
         </p>

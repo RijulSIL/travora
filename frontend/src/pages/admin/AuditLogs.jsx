@@ -190,7 +190,7 @@ function AdminEditNote({ edit }) {
       <p>
         <b>Edited with permission</b> · <span className="font-mono">{edit.permission || 'edit_requests'}</span>
         {edit.switched_to_self ? ' · switched the trip to self booking' : ''}
-        {edit.switched_to_company ? ' · switched the trip to company booking' : ''}
+        {edit.switched_to_company ? ' · switched the trip to corporate booking' : ''}
       </p>
       <p className="mt-1">
         <span className="font-semibold">Reason:</span> {edit.reason || '—'}

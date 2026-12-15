@@ -4,7 +4,7 @@ import { claimStanding } from '../claims/ClaimListRow';
 import { RELOCATION_PURPOSE } from '../claims/ClaimRelocationSteps';
 import { reimbursementApi } from '../../services/reimbursementApi';
 import { claimWindow, claimWindowDays } from '../travel/travelRequestView';
-import { awaitingSelfTickets } from '../travel/selfTickets';
+import { awaitingSelfTickets, ownTicketTasks, selfLegsAwaiting } from '../travel/selfTickets';
 import { dayOf, daysBetween, shortDate, today, weekdayDate } from './HomeParts';
 
 /*
@@ -75,7 +75,9 @@ export function ticketsToUpload(requests, windowDays) {
       return {
         request,
         route: requestRoute(request).join(' → '),
-        sub: `${travelRef(request.id)} · ${MODE_NAME[request.travel_mode] || 'Trip'}${start ? ` on ${weekdayDate(start)}` : ''} · approved, booked by you`,
+        sub: `${travelRef(request.id)} · ${MODE_NAME[request.travel_mode] || 'Trip'}${start ? ` on ${weekdayDate(start)}` : ''} · approved, ${
+          selfLegsAwaiting(request).length < (request.segments || []).length ? 'some legs booked by you' : 'booked by you'
+        }`,
         when: passed
           ? 'Trip date passed'
           : inDays === null
@@ -212,6 +214,8 @@ export function useOwnHome(profile) {
         drafts: claims.filter((c) => c.status === 'DRAFT'),
         toClaim: tripsToClaim(booking, claimWindowDays(profile)),
         ticketsDue: ticketsToUpload(requests, claimWindowDays(profile)),
+        // Their own tickets an approved change left them to cancel or rebook.
+        ticketChanges: requests.map((row) => row.request || row).filter((r) => ownTicketTasks(r).length > 0),
         upcoming: upcoming.slice(0, UPCOMING).map((t) => ({
           ...t,
           // A trip they booked themselves: once approved, it's their turn to upload the tickets.

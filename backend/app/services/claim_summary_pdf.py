@@ -7,12 +7,16 @@ letterhead Finance supplied (SIMON India logo left, Travora SI logo right, A4):
    per bill (date, what it's for, vendor and invoice no.) and per trip without a bill, its amount
    split into Travel fare / Bhatta / Hotel / Taxi-Tips / Telephone / Others, with totals; the
    declaration, payment mode and UTR; and "For accounts use only": each account head's debit, the
-   credits (reduced on approval, TDS, advance), net payable, and boxes to sign. What Travora
-   doesn't hold (bank details, account / budget codes, voucher no.) is left blank, as on paper;
-2. the invoice details for Finance: the invoices' taxable value, each tax and their total, and one
-   row per invoice with what it's for, vendor and invoice no., date and its taxes;
-3. then every bill as it was uploaded, in the same order. (Each invoice used to get its own summary
-   page before its bill too; Finance asked for those to go — the row per invoice is enough.)
+   credits (reduced on approval, TDS, advance), net payable, and boxes to sign. The bank details
+   and A/C no. are the employee's bank account (bank_details_service) — in full in the employee's
+   and Finance's copy, the bank and the last 4 digits in anyone else's. What Travora doesn't hold
+   (account / budget codes, voucher no.) is left blank, as on paper.
+   A claim with policy exceptions gets them called out above the statement — each one's expense,
+   amount against the limit, the employee's reason and the decision — and the statement rows they
+   are on are shaded and marked;
+2. then every bill as it was uploaded, in the same order. (Each invoice used to get its own summary
+   page before its bill too, and later an invoice details page with the taxes; both were taken out
+   at the user's request — the statement's rows are enough.)
 
 Generated pages carry a footer with the page number. The uploaded bills are left as they are: a
 thin strip is added *below* each bill page (the page is made that much taller, so nothing on the
@@ -21,8 +25,8 @@ HEIC) goes on a letterhead page of its own. A bill that can't be put in a PDF (a
 or damaged file, a missing file) gets a page saying so, pointing to Travora's own preview.
 
 Amounts are the invoices' line items — stored in INR (a foreign bill's are converted when it's
-read) and the same figures the claim's GST summary is built from. render_claim_summary_pdf is
-plain data in, bytes out, so it's tested without a database; load_claim_sheet reads the claim."""
+read). render_claim_summary_pdf is plain data in, bytes out, so it's tested without a database;
+load_claim_sheet reads the claim."""
 
 from __future__ import annotations
 
@@ -47,6 +51,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import storage as file_storage
 from app.core.timezone import format_date, format_datetime, now_ist
 from app.models.auth import User
+from app.models.claim_workflow import (
+    ExceptionItemDecision,
+    ExceptionRequest,
+    ExceptionRequestItem,
+    ExceptionRequestStatus,
+)
 from app.models.employee import Employee
 from app.models.policy import ImpactLevel
 from app.models.reimbursement import (
@@ -67,7 +77,11 @@ from app.models.relocation import RelocationRequest
 from app.models.travel_request import TravelOptionType, TravelRequestTravelType
 from app.services.travel_booking_service import _file_kind
 from app.services.travel_request_service import find_travel_option
-from app.services.workflow_service import _authoritative_payable_amount
+from app.services.workflow_service import (
+    ITEM_STATUS_DROPPED,
+    _authoritative_payable_amount,
+    is_itemized_claim_request,
+)
 
 # Lets Pillow open HEIC / HEIF — the photos an iPhone takes — like any JPEG.
 pillow_heif.register_heif_opener()
@@ -92,6 +106,14 @@ BRAND = (17, 97, 73)
 LINE = (217, 222, 231)
 SHADE = (244, 246, 249)
 BRAND_TINT = (232, 242, 238)
+# Policy exceptions: the box's bar, its and the marked rows' shading, their text and lines.
+AMBER = (217, 119, 6)
+AMBER_TINT = (254, 243, 199)
+AMBER_WASH = (255, 251, 235)
+AMBER_INK = (146, 64, 14)
+AMBER_LINE = (245, 200, 120)
+DANGER = (185, 28, 28)
+WHITE = (255, 255, 255)
 
 STATUS_LABELS = {
     ClaimStatus.DRAFT: "Draft",
@@ -162,7 +184,7 @@ def _day(value: str | None) -> str:
 
 @dataclass
 class BillLine:
-    """One line item's amounts (INR) — what an invoice's taxes and total are summed from."""
+    """One line item's amounts (INR)."""
 
     taxable_value: Decimal = Decimal("0")
     cgst: Decimal = Decimal("0")
@@ -188,9 +210,6 @@ class Bill:
     # The employee's note on the bill, written on review.
     remarks: str = ""
 
-    def sum(self, head: str) -> Decimal:
-        return sum((Decimal(str(getattr(line, head) or 0)) for line in self.lines), Decimal("0"))
-
     @property
     def vendor(self) -> str:
         return self.fields.get("vendor_name") or ""
@@ -202,22 +221,6 @@ class Bill:
     @property
     def day(self) -> str:
         return _day(self.fields.get("invoice_date"))
-
-    @property
-    def expense(self) -> str:
-        """What the bill is for: its lines' expense categories (the claimable lines', when there
-        are any), and a hotel bill's nights."""
-        names: list[str] = []
-        claimable = [line for line in self.lines if not line.excluded]
-        for line in claimable or self.lines:
-            name = (line.category or "").strip()
-            if name and name not in names:
-                names.append(name)
-        text = ", ".join(names)
-        nights = self.nights
-        if nights:
-            text = f"{text} ({nights} night{'' if nights == 1 else 's'})" if text else f"{nights} nights"
-        return text
 
     @property
     def nights(self) -> int:
@@ -254,6 +257,80 @@ VEHICLE_LABELS = {
 def km_text(km: Decimal) -> str:
     """12.50 → "12.5", 30.00 → "30"."""
     return f"{km.normalize():f}"
+
+
+# Claim exception types in plain words, as the Approval Matrix names them (approvalMatrix.js). Any
+# other category's f"{CATEGORY}_DEVIATION" reads "Over the policy limit".
+EXCEPTION_LABELS = {
+    "ROOM_RENT_DEVIATION": "Room rent over the limit",
+    "FOOD_DEVIATION": "Food & meals over the limit",
+    "INCIDENTAL_DEVIATION": "Incidentals over the limit",
+    "DAY_VISIT_EXTERNAL_MEETING": "Day visit, external meeting",
+    "POLICY_EXCEPTION_GENERAL": "Over the policy limit",
+    "TRAIN_TATKAL": "Train Tatkal",
+    "AIR_TRAVEL_L5_L6": "Air travel at L5/L6",
+    "HIRED_TAXI_UNAUTHORIZED": "Hired taxi not allowed",
+    "CAB_WITHOUT_BILL": "Local taxi without a bill",
+    "FLIGHT_COST_DELTA": "Flight cost difference",
+    "MODE_DEVIATION": "Different travel mode",
+    "LATE_CLAIM": "Claim raised late",
+}
+EXCEPTION_STATUS_LABELS = {
+    ExceptionRequestStatus.PENDING.value: "Waiting for approval",
+    ExceptionRequestStatus.SENT_BACK.value: "Sent back to the employee",
+    ExceptionRequestStatus.APPROVED.value: "Approved",
+    ExceptionRequestStatus.REJECTED.value: "Rejected",
+}
+
+
+@dataclass
+class ClaimException:
+    """One policy exception on the claim, as its approvers see it: what was flagged and on which
+    expense, the amount claimed against the policy limit, the employee's reason and where it
+    stands (who decided it, when, and their note)."""
+
+    kind: str
+    expense: str
+    claimed: Decimal | None = None
+    limit: Decimal | None = None
+    reason: str = ""
+    status: str = ExceptionRequestStatus.PENDING.value
+    decided_by: str = ""
+    decided_on: str = ""
+    note: str = ""
+    # Which statement rows it's on: the bill line categories it covers (lower case) and the trips
+    # without a bill (by vehicle, as VEHICLE_LABELS names them).
+    covers: frozenset[str] = frozenset()
+    vehicles: frozenset[str] = frozenset()
+
+    @property
+    def label(self) -> str:
+        if self.kind in EXCEPTION_LABELS:
+            return EXCEPTION_LABELS[self.kind]
+        if self.kind.endswith("_DEVIATION"):
+            return EXCEPTION_LABELS["POLICY_EXCEPTION_GENERAL"]
+        return self.kind.replace("_", " ").capitalize()
+
+    @property
+    def about(self) -> str:
+        """The expense it's on: a late claim is about the whole claim, a taxi without a bill about
+        the taxi trips paid in cash (its expense name only repeats the label)."""
+        if self.kind == "LATE_CLAIM":
+            return "The whole claim"
+        if self.kind == "CAB_WITHOUT_BILL":
+            return "Taxi trips paid in cash"
+        return self.expense or "-"
+
+    @property
+    def status_label(self) -> str:
+        return EXCEPTION_STATUS_LABELS.get(self.status) or self.status.replace("_", " ").capitalize()
+
+    @property
+    def over_by(self) -> Decimal | None:
+        """Claimed less the limit, as the approver's panel shows it; None when not over one."""
+        if self.claimed is None or self.limit is None or self.claimed <= self.limit:
+            return None
+        return self.claimed - self.limit
 
 
 # The statement's expense columns, in the order of Finance's Travel Expense Statement format:
@@ -296,25 +373,50 @@ class StatementRow:
     day: str
     particulars: str
     amounts: dict[str, Decimal]
+    # The policy exceptions it's on, by their number in the exceptions box (1, 2, ...).
+    exceptions: list[int] = field(default_factory=list)
 
     @property
     def total(self) -> Decimal:
         return sum(self.amounts.values(), Decimal("0"))
 
 
-def statement_rows(bills: list[Bill], trips: list[VehicleLine]) -> list[StatementRow]:
+def _exception_marks(
+    exceptions: list[ClaimException], *, category: str | None = None, vehicle: str | None = None
+) -> tuple[list[int], list[str]]:
+    """The numbers of the exceptions on a bill line category / trip without a bill, and a line
+    for each to add to its row's particulars."""
+    numbers: list[int] = []
+    lines: list[str] = []
+    for n, exc in enumerate(exceptions, 1):
+        on_it = (category is not None and category.lower() in exc.covers) or (
+            vehicle is not None and vehicle in exc.vehicles
+        )
+        if on_it:
+            numbers.append(n)
+            lines.append(f"POLICY EXCEPTION {n}: {exc.label} ({exc.status_label.lower()})")
+    return numbers, lines
+
+
+def statement_rows(
+    bills: list[Bill], trips: list[VehicleLine], exceptions: list[ClaimException] | None = None
+) -> list[StatementRow]:
     """A row per expense on each bill, as the paper statement lists each particular on its own line:
     a hotel bill with room rent, food and incidentals is three rows (the nights on the room's), each
-    with the bill's date, vendor and invoice no., its amount under its column. Bills in the order
-    they follow (bill n = "Invoice n of N" further on). Then a row per trip without a bill, under
-    Taxi/Tips."""
+    with the bill's date, vendor and invoice no., its amount under its column; the employee's
+    remarks on the bill go on its first row. Bills in the order they follow (bill n = "Invoice n of
+    N" further on). Then a row per trip without a bill, under Taxi/Tips. A row a policy exception
+    is on says which one (`exceptions`, numbered as in the exceptions box)."""
+    exceptions = exceptions or []
     rows: list[StatementRow] = []
     for n, bill in enumerate(bills, 1):
         invoice_no = f"Inv. {bill.number}" if bill.number else ""
         source = f"{', '.join(part for part in (bill.vendor or bill.filename, invoice_no) if part)} (bill {n})"
+        remarks = f"Remarks: {bill.remarks.strip()}" if bill.remarks.strip() else ""
         if not bill.lines:
-            rows.append(StatementRow(bill.day or "-", f"Not read yet\n{source}", {}))
+            rows.append(StatementRow(bill.day or "-", "\n".join(p for p in ("Not read yet", source, remarks) if p), {}))
             continue
+        first = len(rows)
         # Each category on the bill, in the order its lines come: what's claimed, what's left out.
         claimed: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
         left_out: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
@@ -327,18 +429,26 @@ def statement_rows(bills: list[Bill], trips: list[VehicleLine]) -> list[Statemen
             head = expense_head(name)
             title = f"{name} ({nights} night{'' if nights == 1 else 's'})" if nights and head == HOTEL else name
             particulars = [title, source]
+            if len(rows) == first and remarks:
+                particulars.append(remarks)
             if left_out.get(name):
                 particulars.append(f"{inr(left_out[name])} can't be claimed, left out")
-            rows.append(StatementRow(bill.day or "-", "\n".join(particulars), {head: amount} if amount else {}))
+            # Only what's claimed counts toward an exception, not lines left out.
+            numbers, marks = _exception_marks(exceptions, category=name) if amount else ([], [])
+            rows.append(
+                StatementRow(
+                    bill.day or "-", "\n".join(particulars + marks), {head: amount} if amount else {}, numbers
+                )
+            )
     for trip in trips:
         how = (
             f"{km_text(trip.km)} km x {inr(trip.rate)}/km"
             if trip.km is not None and trip.rate is not None
             else "paid in cash, no bill"
         )
-        rows.append(
-            StatementRow("-", f"{trip.vehicle}: {trip.from_place} to {trip.to_place}\n{how}", {TAXI: trip.amount})
-        )
+        numbers, marks = _exception_marks(exceptions, vehicle=trip.vehicle)
+        particulars = [f"{trip.vehicle}: {trip.from_place} to {trip.to_place}", how, *marks]
+        rows.append(StatementRow("-", "\n".join(particulars), {TAXI: trip.amount}, numbers))
     return rows
 
 
@@ -400,22 +510,13 @@ class ClaimSheet:
     total_days: int | None = None
     night_halts: int | None = None
     vehicle_trips: list[VehicleLine] = field(default_factory=list)
-
-
-def _tax_rows(bills: list[Bill]) -> list[tuple[str, str, bool]]:
-    def total(head: str) -> Decimal:
-        return sum((bill.sum(head) for bill in bills), Decimal("0"))
-
-    taxes = total("cgst") + total("sgst") + total("igst") + total("other_tax")
-    return [
-        ("Taxable value", inr(total("taxable_value")), False),
-        ("CGST", inr(total("cgst")), False),
-        ("SGST", inr(total("sgst")), False),
-        ("IGST", inr(total("igst")), False),
-        ("Other tax", inr(total("other_tax")), False),
-        ("Total tax", inr(taxes), True),
-        ("Total invoice value", inr(total("total")), True),
-    ]
+    # Its policy exceptions, in the order they're numbered on the statement.
+    exceptions: list[ClaimException] = field(default_factory=list)
+    # The employee's bank account, for the statement's "Bank details" box (the account holder,
+    # then the bank and IFSC) and the voucher's "A/C no." — or just the bank and XXXXXX4521 in a
+    # copy for someone who doesn't see them in full; blank when none are saved.
+    bank_details: str = ""
+    account_number: str = ""
 
 
 # ----------------------------------------------------------------------------- the drawing
@@ -442,31 +543,6 @@ class _Letterhead(FPDF):
         self.set_char_spacing(0.4)
         self.cell(0, 4.5, _t(text.upper()), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         self.set_char_spacing(0)
-
-    def rule(self) -> None:
-        self.set_draw_color(*LINE)
-        self.set_line_width(0.25)
-        self.line(MARGIN, self.get_y(), PAGE_W - MARGIN, self.get_y())
-
-    def title_block(self, eyebrow: str, title: str, subtitle: str) -> None:
-        self.eyebrow(eyebrow)
-        self.style(17, "B")
-        self.multi_cell(0, 8, _t(title), align="L", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-        if subtitle:
-            self.style(9, "", MUTED)
-            self.multi_cell(0, 5, _t(subtitle), align="L", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-        self.ln(3)
-        self.rule()
-        self.ln(3.5)
-
-    def section(self, title: str, needs: float = 30.0) -> None:
-        """A section heading, on a new page if the section wouldn't start on this one."""
-        if self.will_page_break(needs):
-            self.add_page()
-        else:
-            self.ln(5)
-        self.eyebrow(title, MUTED)
-        self.ln(1)
 
     def details(self, pairs: list[tuple[str, str]]) -> None:
         """Label / value pairs, two to a row; a long value gets the whole row."""
@@ -510,34 +586,6 @@ class _Letterhead(FPDF):
                         flush()
             flush()
 
-    def money_table(self, headings, widths, aligns, rows, total_row=None) -> None:
-        self.style(7.5, "", TEXT)
-        self.set_draw_color(*LINE)
-        self.set_line_width(0.2)
-        heading_face = FontFace(family="helvetica", emphasis="B", size_pt=7, color=MUTED, fill_color=SHADE)
-        total_face = FontFace(family="helvetica", emphasis="B", size_pt=7.5, color=INK, fill_color=BRAND_TINT)
-        with self.table(
-            width=CONTENT_W,
-            col_widths=widths,
-            text_align=aligns,
-            headings_style=heading_face,
-            borders_layout=TableBordersLayout.HORIZONTAL_LINES,
-            line_height=3.8,
-            padding=(1.5, 1.2),
-            v_align=VAlign.T,
-        ) as table:
-            row = table.row()
-            for heading in headings:
-                row.cell(_t(heading))
-            for values in rows:
-                row = table.row()
-                for value in values:
-                    row.cell(_t(value))
-            if total_row:
-                row = table.row()
-                for value in total_row:
-                    row.cell(_t(value), style=total_face)
-
     def wrap(self, text: str, width: float, size: float, emphasis: str = "B") -> list[str]:
         """The lines `text` takes at this size in this width."""
         self.style(size, emphasis)
@@ -567,27 +615,11 @@ class _Letterhead(FPDF):
             self.set_xy(x + 1.3, y + 4.1 + i * step)
             self.cell(w - 2.6, step, line)
 
-    def figures(self, x: float, width: float, heading: str, rows, top: float) -> float:
-        """A column of label / amount rows starting at (x, top); returns where it ends."""
-        self.set_xy(x, top)
-        self.style(7, "B", MUTED)
-        self.cell(width, 5, _t(heading.upper()), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-        for label, value, strong in rows:
-            if strong:
-                self.set_draw_color(*LINE)
-                self.set_line_width(0.2)
-                self.line(x, self.get_y(), x + width, self.get_y())
-            self.set_x(x)
-            self.style(9, "B" if strong else "", INK if strong else TEXT)
-            self.cell(width * 0.55, 6, _t(label))
-            self.cell(width * 0.45, 6, _t(value), align="R", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-        return self.get_y()
-
-
 def _statement_page(pdf: _Letterhead, sheet: ClaimSheet, rows: list[StatementRow]) -> None:
     """Page 1, laid out like Finance's Travel Expense Statement / Payment Voucher: who and what
-    for, the expense statement (a row per bill, split into its columns), the payment part and
-    "For accounts use only" with each account head's debit, the credits and the net payable."""
+    for, the claim's policy exceptions (when it has any), the expense statement (a row per bill,
+    split into its columns), the payment part and "For accounts use only" with each account
+    head's debit, the credits and the net payable."""
     pdf.add_page()
     x0, y = MARGIN, BODY_TOP
     person = sheet.person
@@ -629,7 +661,7 @@ def _statement_page(pdf: _Letterhead, sheet: ClaimSheet, rows: list[StatementRow
     # Who.
     r = top + 13
     pdf.form_box(x0, r, 64, 10, "Name", person.name)
-    pdf.form_box(x0, r + 10, 64, 10, "Bank details", "")
+    pdf.form_box(x0, r + 10, 64, 10, "Bank details", sheet.bank_details, size=6.2)
     pdf.form_box(x0 + 64, r, 32, 10, "Designation", person.designation)
     pdf.form_box(x0 + 64, r + 10, 32, 10, "Grade", person.grade)
     pdf.form_box(x0 + 96, r, 30, 20, "Deptt/Section", person.department)
@@ -646,8 +678,97 @@ def _statement_page(pdf: _Letterhead, sheet: ClaimSheet, rows: list[StatementRow
     pdf.form_box(x0 + 149, r, 37, height, "Night halts", sheet.night_halts)
     pdf.set_xy(x0, r + height + 3)
 
+    if sheet.exceptions:
+        _exceptions_box(pdf, sheet.exceptions)
     _statement_table(pdf, rows)
     _voucher(pdf, sheet, rows)
+
+
+# Most pressing first: in the box's bar, "1 rejected  ·  2 waiting for approval  ·  1 approved".
+_TALLY_ORDER = (
+    ExceptionRequestStatus.REJECTED.value,
+    ExceptionRequestStatus.PENDING.value,
+    ExceptionRequestStatus.SENT_BACK.value,
+    ExceptionRequestStatus.APPROVED.value,
+)
+_DECISION_COLORS = {ExceptionRequestStatus.APPROVED.value: BRAND, ExceptionRequestStatus.REJECTED.value: DANGER}
+
+
+def _clip(text: str, limit: int = 400) -> str:
+    """A long reason or note cut short, so one exception can't take a page."""
+    text = " ".join((text or "").split())
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+def _exceptions_box(pdf: _Letterhead, exceptions: list[ClaimException]) -> None:
+    """The claim's policy exceptions, called out above the statement: an amber bar saying how many
+    and where they stand, then one row each — what was flagged and on which expense, the amount
+    claimed against the policy limit, the employee's reason (and the approver's note), and the
+    decision. The statement rows they're on carry their number."""
+    bar_h = 6.5
+    if pdf.will_page_break(bar_h + 20):
+        pdf.add_page()
+    x0, y = MARGIN, pdf.get_y()
+    count = len(exceptions)
+    pdf.set_fill_color(*AMBER)
+    pdf.rect(x0, y, CONTENT_W, bar_h, style="F")
+    pdf.style(8, "B", WHITE)
+    pdf.set_char_spacing(0.3)
+    pdf.set_xy(x0 + 2, y)
+    pdf.cell(CONTENT_W - 4, bar_h, f"POLICY EXCEPTION{'' if count == 1 else 'S'} ON THIS CLAIM ({count})")
+    pdf.set_char_spacing(0)
+    statuses = [exc.status for exc in exceptions]
+    order = [s for s in _TALLY_ORDER if s in statuses] + [s for s in dict.fromkeys(statuses) if s not in _TALLY_ORDER]
+    tally = "  ·  ".join(
+        f"{statuses.count(s)} {next(e.status_label for e in exceptions if e.status == s).lower()}" for s in order
+    )
+    pdf.style(7.5, "B", WHITE)
+    pdf.set_xy(x0 + 2, y)
+    pdf.cell(CONTENT_W - 4, bar_h, _t(tally), align="R")
+    pdf.set_fill_color(*WHITE)
+    pdf.set_xy(x0, y + bar_h)
+
+    heading = FontFace(family="helvetica", emphasis="B", size_pt=6.3, color=AMBER_INK, fill_color=AMBER_TINT)
+    plain = FontFace(family="helvetica", emphasis="", size_pt=7, color=INK, fill_color=AMBER_WASH)
+    strong = FontFace(family="helvetica", emphasis="B", size_pt=7, color=INK, fill_color=AMBER_WASH)
+    over = FontFace(family="helvetica", emphasis="B", size_pt=7, color=AMBER_INK, fill_color=AMBER_WASH)
+    pdf.style(7, "", INK)
+    pdf.set_draw_color(*AMBER_LINE)
+    pdf.set_line_width(0.25)
+    with pdf.table(
+        width=CONTENT_W,
+        col_widths=(7, 43, 20, 20, 20, 46, 30),
+        text_align=("CENTER", "LEFT", "RIGHT", "RIGHT", "RIGHT", "LEFT", "LEFT"),
+        headings_style=heading,
+        borders_layout=TableBordersLayout.ALL,
+        line_height=3.4,
+        padding=(1.2, 1.0),
+        v_align=VAlign.T,
+    ) as table:
+        head = table.row()
+        for title in ("#", "EXCEPTION  ·  EXPENSE", "CLAIMED", "POLICY LIMIT", "OVER BY", "EMPLOYEE'S REASON",
+                      "DECISION"):
+            head.cell(title)
+        for n, exc in enumerate(exceptions, 1):
+            row = table.row()
+            row.cell(str(n), style=strong)
+            row.cell(_t(f"{exc.label}\n{exc.about}"), style=strong)
+            row.cell(inr(exc.claimed) if exc.claimed is not None else "-", style=plain)
+            row.cell(inr(exc.limit) if exc.limit is not None else "-", style=plain)
+            row.cell(inr(exc.over_by) if exc.over_by is not None else "-", style=over)
+            reason = _clip(exc.reason) or "-"
+            if exc.note:
+                reason = f"{reason}\nApprover's note: {_clip(exc.note, 250)}"
+            row.cell(_t(reason), style=plain)
+            decision = "\n".join(
+                part for part in (exc.status_label, exc.decided_by and f"by {exc.decided_by}", exc.decided_on) if part
+            )
+            color = _DECISION_COLORS.get(exc.status, AMBER_INK)
+            row.cell(
+                _t(decision),
+                style=FontFace(family="helvetica", emphasis="B", size_pt=7, color=color, fill_color=AMBER_WASH),
+            )
+    pdf.ln(3)
 
 
 def _column_totals(rows: list[StatementRow]) -> dict[str, Decimal]:
@@ -657,7 +778,14 @@ def _column_totals(rows: list[StatementRow]) -> dict[str, Decimal]:
 def _statement_table(pdf: _Letterhead, rows: list[StatementRow]) -> None:
     heading = FontFace(family="helvetica", emphasis="B", size_pt=6.3, color=TEXT, fill_color=SHADE)
     total_face = FontFace(family="helvetica", emphasis="B", size_pt=7, color=INK, fill_color=BRAND_TINT)
-    bold = FontFace(family="helvetica", emphasis="B", size_pt=7, color=INK)
+    # Every row's fill is set: a row after a shaded one would otherwise take the last fill colour.
+    plain = FontFace(family="helvetica", emphasis="", size_pt=7, color=INK, fill_color=WHITE)
+    bold = FontFace(family="helvetica", emphasis="B", size_pt=7, color=INK, fill_color=WHITE)
+    # A row a policy exception is on: shaded amber, its particulars (which name the exception) in
+    # amber ink, so it stands out against the exceptions box above.
+    marked = FontFace(family="helvetica", emphasis="", size_pt=7, color=INK, fill_color=AMBER_TINT)
+    marked_text = FontFace(family="helvetica", emphasis="", size_pt=7, color=AMBER_INK, fill_color=AMBER_TINT)
+    marked_bold = FontFace(family="helvetica", emphasis="B", size_pt=7, color=INK, fill_color=AMBER_TINT)
     pdf.style(7, "", INK)
     pdf.set_draw_color(*FORM_LINE)
     pdf.set_line_width(0.25)
@@ -676,19 +804,20 @@ def _statement_table(pdf: _Letterhead, rows: list[StatementRow]) -> None:
         for title in ("DATE", "PARTICULARS", *(column for _k, column, _a in HEADS), "TOTAL"):
             head.cell(title, align="CENTER")
         for row in rows:
+            flagged = bool(row.exceptions)
             cells = table.row()
-            cells.cell(_t(row.day))
-            cells.cell(_t(row.particulars))
+            cells.cell(_t(row.day), style=marked if flagged else plain)
+            cells.cell(_t(row.particulars), style=marked_text if flagged else plain)
             for key, _c, _a in HEADS:
                 amount = row.amounts.get(key)
-                cells.cell(inr(amount) if amount else "")
-            cells.cell(inr(row.total) if row.total else "-", style=bold)
+                cells.cell(inr(amount) if amount else "", style=marked if flagged else plain)
+            cells.cell(inr(row.total) if row.total else "-", style=marked_bold if flagged else bold)
         if not rows:
             cells = table.row()
-            cells.cell("")
-            cells.cell("No expenses on this claim.")
+            cells.cell("", style=plain)
+            cells.cell("No expenses on this claim.", style=plain)
             for _ in range(len(HEADS) + 1):
-                cells.cell("")
+                cells.cell("", style=plain)
         cells = table.row()
         cells.cell("", style=total_face)
         cells.cell("TOTAL", style=total_face)
@@ -719,7 +848,7 @@ def _voucher(pdf: _Letterhead, sheet: ClaimSheet, rows: list[StatementRow]) -> N
     pdf.form_box(x0 + 122, y, 40, 8, "Mode", "")
     _mode_choices(pdf, x0 + 123.3, y + 4.4, paid=s.paid)
     pdf.form_box(x0 + 162, y, 24, 8, "Voucher no.", "")
-    pdf.form_box(x0 + 96, y + 8, 26, 8, "A/C no.", "")
+    pdf.form_box(x0 + 96, y + 8, 26, 8, "A/C no.", sheet.account_number, size=6.5)
     pdf.form_box(x0 + 122, y + 8, 40, 8, "Chq./DD/UTR no.", s.utr, size=7)
     pdf.form_box(x0 + 162, y + 8, 24, 8, "Date", s.paid_on, size=7)
 
@@ -803,85 +932,6 @@ def _mode_choices(pdf: _Letterhead, x: float, y: float, *, paid: bool) -> None:
         width = pdf.get_string_width(choice)
         pdf.cell(width + 0.5, 3, choice)
         x += 2.7 + width + 1.9
-
-
-def _invoice_page(pdf: _Letterhead, sheet: ClaimSheet, rows: list[StatementRow]) -> None:
-    """Page 2, for Finance: the invoices' taxes, the claim's figures, and each invoice's row with
-    what it's for, vendor, date and taxes."""
-    if not sheet.bills:
-        return
-    pdf.add_page()
-    pdf.title_block("Claim summary  ·  invoice details", sheet.reference, f"{sheet.kind}  ·  {sheet.status}")
-    claimed = sum((row.total for row in rows), Decimal("0"))
-    s = sheet.settlement
-    net = "Nil (rejected)" if s.net is None else inr(s.net)
-    # The voucher's credits, so these figures add up the same way: claimed less them is net payable.
-    names = {"REDUCED ON APPROVAL": "Reduced on approval", "TDS & OTHER DEDUCTIONS": "TDS & other deductions"}
-    claim_rows = [("Amount claimed", inr(claimed), False)] + [
-        (names.get(label, label.capitalize()), inr(amount), False) for label, amount in s.credits(claimed)
-    ]
-    claim_rows.append((f"Net payable ({s.note})" if s.net is not None and s.note else "Net payable", net, True))
-
-    pdf.section("Amounts (INR)", needs=62)
-    top = pdf.get_y()
-    half = (CONTENT_W - 12) / 2
-    left_end = pdf.figures(MARGIN, half, "Taxes on the invoices", _tax_rows(sheet.bills), top)
-    right_end = pdf.figures(MARGIN + half + 12, half, "The claim", claim_rows, top)
-    pdf.set_y(max(left_end, right_end))
-    if any(line.excluded for bill in sheet.bills for line in bill.lines):
-        pdf.ln(2)
-        pdf.style(7.5, "", MUTED)
-        pdf.multi_cell(
-            0, 4, "Invoice lines that can't be claimed count in the taxes and invoice totals here, but not in the "
-            "amount claimed or the statement on page 1.", align="L", new_x=XPos.LMARGIN, new_y=YPos.NEXT,
-        )
-
-    pdf.section("Invoices", needs=30)
-    _invoices_table(pdf, sheet)
-
-
-def _invoices_table(pdf: _Letterhead, sheet: ClaimSheet) -> None:
-    def vendor(bill: Bill) -> str:
-        name = bill.vendor or bill.filename
-        return f"{name}\nNo. {bill.number}" if bill.number else name
-
-    rows = [
-        (
-            str(n),
-            bill.expense or "-",
-            vendor(bill),
-            bill.day or "-",
-            inr(bill.sum("taxable_value")),
-            inr(bill.sum("cgst")),
-            inr(bill.sum("sgst")),
-            inr(bill.sum("igst")),
-            inr(bill.sum("other_tax")),
-            inr(bill.sum("total")),
-        )
-        for n, bill in enumerate(sheet.bills, 1)
-    ]
-
-    def total(head: str) -> str:
-        return inr(sum((bill.sum(head) for bill in sheet.bills), Decimal("0")))
-
-    pdf.money_table(
-        ("#", "Expense", "Vendor / invoice no.", "Date", "Taxable value", "CGST", "SGST", "IGST", "Other tax", "Total"),
-        (6, 28, 36, 17, 19, 15, 15, 15, 15, 20),
-        ("LEFT", "LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "RIGHT", "RIGHT", "RIGHT", "RIGHT"),
-        rows,
-        ("", "Total", "", "", total("taxable_value"), total("cgst"), total("sgst"), total("igst"),
-         total("other_tax"), total("total")),
-    )
-    noted = [(n, bill) for n, bill in enumerate(sheet.bills, 1) if bill.remarks]
-    if noted:
-        pdf.section("Employee's remarks on the invoices", needs=16)
-        pdf.style(8.5)
-        for n, bill in noted:
-            pdf.multi_cell(
-                0, 4.5, _t(f"#{n}  {bill.vendor or bill.filename}: {bill.remarks}"),
-                align="L", new_x=XPos.LMARGIN, new_y=YPos.NEXT,
-            )
-            pdf.ln(1)
 
 
 def _bill_heading(pdf: _Letterhead, bill: Bill, label: str) -> None:
@@ -1072,13 +1122,11 @@ def render_claim_summary_pdf(sheet: ClaimSheet) -> bytes:
         draw()
         runs.append(_Run(footer=footer, first=first, last=pdf.page_no()))
 
-    rows = statement_rows(sheet.bills, sheet.vehicle_trips)
-
-    def summary_pages() -> None:
-        _statement_page(pdf, sheet, rows)
-        _invoice_page(pdf, sheet, rows)
-
-    generated(f"{sheet.reference}  ·  Claim summary  ·  Generated {format_datetime(sheet.generated_at)}", summary_pages)
+    rows = statement_rows(sheet.bills, sheet.vehicle_trips, sheet.exceptions)
+    generated(
+        f"{sheet.reference}  ·  Claim summary  ·  Generated {format_datetime(sheet.generated_at)}",
+        lambda: _statement_page(pdf, sheet, rows),
+    )
     count = len(sheet.bills)
     for n, bill in enumerate(sheet.bills, 1):
         label = f"Invoice {n} of {count}"
@@ -1113,7 +1161,8 @@ def render_claim_summary_pdf(sheet: ClaimSheet) -> bytes:
 # ------------------------------------------------------------------------ reading the claim
 
 
-async def load_claim_sheet(claim: ClaimDraft, db: AsyncSession) -> ClaimSheet:
+async def load_claim_sheet(claim: ClaimDraft, db: AsyncSession, *, full_bank_details: bool = False) -> ClaimSheet:
+    """The claim as the PDF shows it; `full_bank_details` for the employee's and Finance's copy."""
     owner = await db.get(User, claim.employee_user_id)
     employee_code = claim.employee_id or (owner.employee_id if owner else None)
     employee = await db.get(Employee, employee_code) if employee_code else None
@@ -1221,6 +1270,8 @@ async def load_claim_sheet(claim: ClaimDraft, db: AsyncSession) -> ClaimSheet:
         )
         for trip in await _vehicle_trips(claim.id, db)
     ]
+    exceptions = await _claim_exceptions(claim, [line.category for bill in bills for line in bill.lines], db)
+    bank_details, account_number = await _bank_boxes(claim, db, full=full_bank_details)
 
     return ClaimSheet(
         reference=claim.claim_reference or f"Claim {claim.id}",
@@ -1236,6 +1287,29 @@ async def load_claim_sheet(claim: ClaimDraft, db: AsyncSession) -> ClaimSheet:
         total_days=total_days,
         night_halts=night_halts,
         vehicle_trips=vehicle_trips,
+        exceptions=exceptions,
+        bank_details=bank_details,
+        account_number=account_number,
+    )
+
+
+async def _bank_boxes(claim, db: AsyncSession, *, full: bool) -> tuple[str, str]:
+    """The "Bank details" and "A/C no." boxes: the account the claim is paid to."""
+    from app.services import bank_details_service as bank
+
+    return bank_boxes(bank.shown(await bank.claim_details(claim, db), full=full))
+
+
+def bank_boxes(shown: dict | None) -> tuple[str, str]:
+    """(Bank details, A/C no.) from bank_details_service.shown: the holder on the first line, the
+    bank and IFSC on the second; only the bank and the masked number when not shown in full."""
+    if not shown:
+        return "", ""
+    if "account_number" not in shown:
+        return shown["bank_name"], shown["account_number_masked"]
+    return (
+        f"{shown['account_holder_name']}\n{shown['bank_name']}  ·  IFSC {shown['ifsc']}",
+        shown["account_number"],
     )
 
 
@@ -1243,6 +1317,125 @@ async def _vehicle_trips(claim_id: int, db: AsyncSession) -> list:
     from app.services.reimbursement_service import claim_vehicle_trips
 
     return await claim_vehicle_trips(claim_id, db)
+
+
+# Exceptions no longer on the claim: closed without a decision, or dropped once the employee's
+# changes meant they weren't flagged any more.
+_GONE_ITEM_STATUSES = (ITEM_STATUS_DROPPED, ExceptionRequestStatus.CANCELLED.value)
+
+
+async def _claim_exceptions(claim, categories: list[str], db: AsyncSession) -> list[ClaimException]:
+    """The claim's policy exceptions as its approval route shows them (get_approval_chain): every
+    exception on its requests that weren't closed without a decision, less those dropped — the
+    latest one where the same exception was raised again on resubmission. A decided one carries
+    who decided it last, when, and their note. `categories` are the claim's bill line categories,
+    so each exception knows the statement rows it's on (a day visit's food and incidentals count
+    toward Day Visit Expenses)."""
+    from app.services.reimbursement_service import _is_day_visit, _policy_group_name
+
+    requests = list(
+        (
+            await db.execute(
+                select(ExceptionRequest)
+                .where(
+                    ExceptionRequest.claim_id == claim.id,
+                    ExceptionRequest.status != ExceptionRequestStatus.CANCELLED.value,
+                )
+                .order_by(ExceptionRequest.id)
+            )
+        ).scalars()
+    )
+    if not requests:
+        return []
+    itemized = {req.id for req in requests if is_itemized_claim_request(req)}
+    items: dict[int, list[ExceptionRequestItem]] = defaultdict(list)
+    latest: dict[int, ExceptionItemDecision] = {}
+    if itemized:
+        rows = (
+            await db.execute(
+                select(ExceptionRequestItem)
+                .where(
+                    ExceptionRequestItem.exception_request_id.in_(itemized),
+                    ExceptionRequestItem.status.notin_(_GONE_ITEM_STATUSES),
+                )
+                .order_by(ExceptionRequestItem.position, ExceptionRequestItem.id)
+            )
+        ).scalars()
+        for item in rows:
+            items[item.exception_request_id].append(item)
+        item_ids = [item.id for group in items.values() for item in group]
+        if item_ids:
+            decisions = (
+                await db.execute(
+                    select(ExceptionItemDecision)
+                    .where(ExceptionItemDecision.item_id.in_(item_ids))
+                    .order_by(ExceptionItemDecision.decided_at, ExceptionItemDecision.id)
+                )
+            ).scalars()
+            for decision in decisions:
+                latest[decision.item_id] = decision
+
+    deciders = {d.decided_by_user_id for d in latest.values() if d.decided_by_user_id} | {
+        req.decided_by_user_id for req in requests if req.id not in itemized and req.decided_by_user_id
+    }
+    names: dict[int, str] = {}
+    if deciders:
+        for user in (await db.execute(select(User).where(User.id.in_(deciders)))).scalars():
+            names[user.id] = user.full_name or user.email or ""
+
+    day_visit = _is_day_visit(claim)
+
+    def covers(expense: str) -> frozenset[str]:
+        group = (expense or "").strip().lower()
+        if not group:
+            return frozenset()
+        on_it = {
+            (name or "").strip().lower() or "uncategorised"
+            for name in categories
+            if _policy_group_name((name or "").strip() or None, day_visit).lower() == group
+        }
+        return frozenset(on_it | {group})
+
+    pending = ExceptionRequestStatus.PENDING.value
+    found: dict[tuple[str, str], ClaimException] = {}
+    for req in requests:
+        if req.id in itemized:
+            raised = []
+            for item in items.get(req.id, []):
+                last = latest.get(item.id) if item.status != pending else None
+                raised.append(
+                    ClaimException(
+                        kind=item.exception_type,
+                        expense=item.expense_category_name or "",
+                        claimed=item.claimed_amount,
+                        limit=item.cap_amount,
+                        reason=item.reason or "",
+                        status=item.status,
+                        decided_by=names.get(last.decided_by_user_id, "") if last else "",
+                        decided_on=format_date(last.decided_at) if last else "",
+                        note=(last.comment or "") if last else "",
+                    )
+                )
+        else:
+            decided = req.status != pending
+            raised = [
+                ClaimException(
+                    kind=req.exception_type,
+                    expense=req.expense_category_name or "",
+                    claimed=req.claimed_amount,
+                    reason=req.description or "",
+                    status=req.status,
+                    decided_by=names.get(req.decided_by_user_id, "") if decided else "",
+                    decided_on=format_date(req.decided_at) if decided else "",
+                    note=(req.decision_comment or "") if decided else "",
+                )
+            ]
+        for exc in raised:
+            exc.covers = covers(exc.expense)
+            if exc.kind == "CAB_WITHOUT_BILL":
+                exc.vehicles = frozenset({VEHICLE_LABELS[VEHICLE_CAB]})
+            found[(exc.kind, exc.expense.strip().lower())] = exc
+    return list(found.values())
 
 
 def _is_project(travel_type) -> bool:
@@ -1310,9 +1503,12 @@ def settlement_for(claim) -> Settlement:
     )
 
 
-async def build_claim_summary_pdf(claim: ClaimDraft, db: AsyncSession) -> tuple[bytes, str]:
-    """The claim summary PDF and the name to download it as."""
-    sheet = await load_claim_sheet(claim, db)
+async def build_claim_summary_pdf(
+    claim: ClaimDraft, db: AsyncSession, *, full_bank_details: bool = False
+) -> tuple[bytes, str]:
+    """The claim summary PDF and the name to download it as. `full_bank_details`: the employee's
+    or Finance's copy, with the bank account in full."""
+    sheet = await load_claim_sheet(claim, db, full_bank_details=full_bank_details)
     content = await asyncio.to_thread(render_claim_summary_pdf, sheet)
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", sheet.reference).strip("-") or f"claim-{claim.id}"
     return content, f"{name}-summary.pdf"

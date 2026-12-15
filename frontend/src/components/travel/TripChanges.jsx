@@ -14,7 +14,7 @@ import { formatDatetime } from '../../utils/formatters';
 
 function switchText(edit) {
   if (edit.switched_to_self) return ' · switched to self booking';
-  if (edit.switched_to_company) return ' · switched to company booking';
+  if (edit.switched_to_company) return ' · switched to corporate booking';
   return '';
 }
 

@@ -211,13 +211,16 @@ def build_agent_ticket_email(
     """(subject, plain text, html) to the travel agent who uploaded the ticket: it's booked and
     uploaded. `legs_left`: the legs on their link still without a ticket."""
     route = _route(leg)
-    subject = f"Booked and uploaded: {traveller}, {route} — {reference}"
     if replaced:
+        subject = f"Ticket updated: {traveller}, {route} — {reference}"
+        heading, badge, state = "Ticket updated", "Updated", "ticket updated"
         lead = (
             f"The new ticket you uploaded for {traveller}'s {_journey(leg)} is saved in place of the "
             f"earlier one. {traveller} and the Travel Desk have it."
         )
     else:
+        subject = f"Booked and uploaded: {traveller}, {route} — {reference}"
+        heading, badge, state = "Ticket booked and uploaded", "Booked", "booked and uploaded"
         lead = (
             f"The ticket for {traveller}'s {_journey(leg)} is booked and uploaded. "
             f"{traveller} and the Travel Desk have it."
@@ -231,9 +234,9 @@ def build_agent_ticket_email(
     text = [lead, "", *_text_facts(facts)]
     html = _shell(
         subject=subject,
-        preheader=f"{reference} · {traveller} · {route} · booked and uploaded",
-        badge=f"Booked · {reference}",
-        heading="Ticket booked and uploaded",
+        preheader=f"{reference} · {traveller} · {route} · {state}",
+        badge=f"{badge} · {reference}",
+        heading=heading,
         intro=escape(lead),
         body=_facts_block(facts) + _SPACER,
         footer="Sent to the travel agent for every ticket they upload.",

@@ -375,15 +375,45 @@ async def _share_out(req, message, share, messages, by_id, name_of) -> dict:
     }
 
 
+def _naive(value):
+    return value.replace(tzinfo=None) if getattr(value, "tzinfo", None) else value
+
+
+async def _legs_moved_at(req_id: int, db: AsyncSession) -> dict[int, object]:
+    """{leg: when an approved trip change last changed its route or date}."""
+    from app.models.travel_change import TravelRequestChange
+
+    rows = (
+        await db.execute(
+            select(TravelRequestChange.applied_at, TravelRequestChange.diff).where(
+                TravelRequestChange.travel_request_id == req_id, TravelRequestChange.applied_at.is_not(None)
+            )
+        )
+    ).all()
+    moved: dict[int, object] = {}
+    for applied_at, diff in rows:
+        for entry in diff or []:
+            if entry.get("kind") == "CHANGE" and entry.get("seq") is not None:
+                seq = int(entry["seq"])
+                moved[seq] = max(moved.get(seq, _naive(applied_at)), _naive(applied_at))
+    return moved
+
+
 async def agreed_choices(req_id: int, mode: str, db: AsyncSession) -> dict[int, dict]:
     """{leg: the option an admin chose for it with "Book this one"} in this agent's conversation —
-    the legs the agent may book. Choosing again replaces the earlier choice (the latest wins)."""
+    the legs the agent may book. Choosing again replaces the earlier choice (the latest wins). A
+    choice made before an approved trip change moved the leg (another route or date) no longer
+    counts: the admins choose again for the new leg."""
     messages = await _messages(req_id, db, mode)
     by_id = {m.id: m for m in messages}
     names: dict[int | None, str] = {}
     out: dict[int, dict] = {}
+    moved = await _legs_moved_at(req_id, db) if any(m.kind == KIND_CHOICE for m in messages) else {}
     for m in messages:  # oldest first, so the latest choice for a leg wins
         if m.kind != KIND_CHOICE or m.leg_sequence is None:
+            continue
+        if m.leg_sequence in moved and (m.created_at is None or _naive(m.created_at) < moved[m.leg_sequence]):
+            out.pop(m.leg_sequence, None)
             continue
         offered = by_id.get(m.reply_to_id)
         options = (offered.options or []) if offered is not None else []
@@ -470,7 +500,12 @@ async def admin_conversations(token: str, db: AsyncSession) -> dict:
                 "travel_date": s["travel_date"],
                 "ticketed": s["ticket"] is not None,
                 "pick": trs.agent_leg_pick(req, s["seq"]),
-                "booked_by": "AGENT" if trs.segment_mode(req, s) in trs.AGENT_MODES else "DESK",
+                # Who books this leg: the traveller themselves (SELF), an agent, or the Travel Desk.
+                "booked_by": "SELF"
+                if s.get("booked_by") == "SELF"
+                else "AGENT"
+                if trs.segment_mode(req, s) in trs.AGENT_MODES
+                else "DESK",
             }
             for s in segments
         ],

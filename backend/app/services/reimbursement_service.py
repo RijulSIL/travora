@@ -2523,9 +2523,10 @@ async def trip_end_dates(trips: list, db: AsyncSession) -> dict[int, date]:
                 )
             ).tuples().all()
         )
+        # Not a leg cancelled since (a trip change removed it, or the desk cancelled it).
         legs = await db.execute(
             select(TravelTrip.travel_request_id, TravelTrip.travel_date).where(
-                TravelTrip.travel_request_id.in_(request_ids)
+                TravelTrip.travel_request_id.in_(request_ids), TravelTrip.status != TripStatus.CANCELLED
             )
         )
         for request_id, leg_date in legs.tuples().all():
@@ -3141,6 +3142,11 @@ async def submit_claim(
 
     if claim.reimbursement_category == ReimbursementCategory.GENERAL:
         claim.description, claim.remarks = clean_general_details(description, remarks, current=claim)
+
+    # Every claim is paid into the employee's bank account, given on the Submit step (14/12/2026).
+    from app.services.bank_details_service import assert_ready_to_submit
+
+    await assert_ready_to_submit(claim.employee_user_id, db)
 
     relocation = None
     if claim.reimbursement_category == ReimbursementCategory.RELOCATION:

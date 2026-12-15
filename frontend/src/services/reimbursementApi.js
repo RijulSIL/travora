@@ -44,6 +44,16 @@ export const reimbursementApi = {
   // "Skip for now" on the travel details screen after the first sign-in (added later on My profile).
   skipTravellerProfile: () => api.post('me/traveller-profile/skip', {}, { suppressErrorToast: true }),
   myIdProofBlob: () => api.get('me/id-proof', { responseType: 'blob' }),
+  // Bank details for claims' payments: needed to submit any claim, saved for next time, changeable
+  // on My profile. Upload the cheque / passbook copy first (returns its ref), then save.
+  myBankDetails: () => api.get('me/bank-details', { suppressErrorToast: true }),
+  saveMyBankDetails: (payload) => api.put('me/bank-details', payload, { suppressErrorToast: true }),
+  uploadMyBankProof: (formData) =>
+    api.post('me/bank-details/proof', formData, { headers: { 'Content-Type': 'multipart/form-data' }, suppressErrorToast: true }),
+  myBankProofBlob: () => api.get('me/bank-details/proof', { responseType: 'blob' }),
+  // The account a claim is paid to: in full for the employee and Finance, bank + last 4 digits otherwise.
+  claimBankDetails: (claimId) => api.get(`claims/${claimId}/bank-details`, { suppressErrorToast: true }),
+  claimBankProofBlob: (claimId) => api.get(`claims/${claimId}/bank-details/proof`, { responseType: 'blob' }),
   // A welcome tour was finished or skipped; answers with the new pending_tours / available_tours.
   recordTour: (tour, outcome) => api.post(`me/tours/${tour}`, { outcome }, { suppressErrorToast: true }),
   travelRequestsManagerPending: () => api.get('travel-requests/manager/pending'),
@@ -92,6 +102,41 @@ export const reimbursementApi = {
   sendRequestToAgent: (id, mode) => api.post(`travel-requests/${id}/send-to-agent`, null, { params: { mode } }),
   // { configured, flight, train }: which agents have an email in Company Profile.
   travelAgentEmailConfigured: () => api.get('travel-requests/agent-email-configured'),
+  // Trip changes: the traveller asks to change the legs of an approved or booked trip; the change
+  // goes through the Travel requests approval route (travel_change_service).
+  travelChangeForm: (id) => api.get(`travel-requests/${id}/change-form`, { suppressErrorToast: true }),
+  travelSubmitChange: (id, payload) => api.post(`travel-requests/${id}/changes`, payload, { suppressErrorToast: true }),
+  travelTripChanges: (id) => api.get(`travel-requests/${id}/changes`),
+  travelWithdrawChange: (changeId) => api.post(`travel-requests/changes/${changeId}/withdraw`, {}, { suppressErrorToast: true }),
+  travelChangesPending: () => api.get('travel-requests/changes/pending'),
+  travelApproveChange: (changeId, payload) => api.post(`travel-requests/changes/${changeId}/approve`, payload ?? {}),
+  travelRejectChange: (changeId, payload) => api.post(`travel-requests/changes/${changeId}/reject`, payload),
+  // The old tickets an approved change left to cancel or reschedule (travel_ticket_task_service):
+  // company tickets by the Travel Desk (for the agent, or bus tickets), the traveller's own by them.
+  // Each form posts FormData: cancel {charges, note}; reschedule {outcome, file, pnr_or_booking_ref,
+  // provider, ticket_amount, charges, note}; own {charges, receipt, claim, ...}.
+  travelDeskCancelTicket: (id, taskId, formData) =>
+    api.post(`travel-requests/${id}/tasks/${taskId}/cancel`, formData, { suppressErrorToast: true }),
+  travelDeskRescheduleTicket: (id, taskId, formData) =>
+    api.post(`travel-requests/${id}/tasks/${taskId}/reschedule`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      suppressErrorToast: true,
+    }),
+  readOwnNewTicket: (id, taskId, formData) =>
+    api.post(`travel-requests/${id}/self-tasks/${taskId}/read-ticket`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      suppressErrorToast: true,
+    }),
+  cancelOwnTicket: (id, taskId, formData) =>
+    api.post(`travel-requests/${id}/self-tasks/${taskId}/cancel`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      suppressErrorToast: true,
+    }),
+  rescheduleOwnTicket: (id, taskId, formData) =>
+    api.post(`travel-requests/${id}/self-tasks/${taskId}/reschedule`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      suppressErrorToast: true,
+    }),
 
   invoices: (params) => api.get('invoices', { params }),
   // `config` takes extra axios options, e.g. onUploadProgress for a progress bar.

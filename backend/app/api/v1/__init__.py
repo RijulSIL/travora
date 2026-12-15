@@ -18,6 +18,7 @@ from app.api.v1 import (
     public_travel_booking,
     relocation,
     travel_booking,
+    travel_changes,
     travel_requests,
     traveller_messages,
     workflow_admin,
@@ -54,6 +55,7 @@ api_router.include_router(travel_booking.router)
 api_router.include_router(public_travel_booking.router)
 api_router.include_router(public_agent_messages.router)
 api_router.include_router(traveller_messages.router)
+api_router.include_router(travel_changes.router)  # before travel_requests: /changes/...
 api_router.include_router(travel_requests.router)
 api_router.include_router(policy.router)
 api_router.include_router(users.router)

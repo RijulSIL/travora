@@ -60,6 +60,8 @@ class TravelTrip(Base):
     status: Mapped[TripStatus] = mapped_column(Enum(TripStatus), nullable=False, default=TripStatus.CONFIRMED)
     cancellation_reason: Mapped[str | None] = mapped_column(Text)
     refunded_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    # What cancelling or rescheduling this leg's ticket cost (a trip change, travel_ticket_tasks).
+    cancellation_charges: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     boarding_pass_path: Mapped[str | None] = mapped_column(String(512))
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())

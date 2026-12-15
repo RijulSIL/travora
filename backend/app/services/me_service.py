@@ -145,6 +145,10 @@ async def build_me_counts(user: User, db: AsyncSession, *, delegated_roles: set 
     # so this must be checked for every user the same way pending_claims_count already is above,
     # rather than pre-filtering by role and silently returning 0 for a valid approver.
     pending_travel_requests_count = len(await list_pending_travel_requests_for_approver(user.id, db))
+    # Changes to approved trips wait in the same queue (travel_change_service).
+    from app.services.travel_change_service import count_pending_changes_for_approver
+
+    pending_travel_requests_count += await count_pending_changes_for_approver(user.id, db)
     # Relocation requests waiting on this user (Relocation Approval workflow — stage roles decide,
     # e.g. any Recruiter), same stage-aware check as above.
     pending_relocation_count = len(await list_pending_relocations(user.id, db))

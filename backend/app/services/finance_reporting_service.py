@@ -873,14 +873,28 @@ async def generate_report(report_type: str, filters: FinanceFilterParams, db: As
         return {"report_type": report_type, "rows": out_rows}
 
     if report_type == "travel-spend-summary":
+        from sqlalchemy import case
+
+        from app.models.travel_booking import TripStatus
+
+        # A ticket a trip change cancelled counts only its cancellation charges once they're entered
+        # (until then, and for a trip the desk cancelled, its fare as before); a rescheduled one its
+        # new fare plus the charges.
+        spend = case(
+            (
+                and_(TravelTrip.status == TripStatus.CANCELLED, TravelTrip.cancellation_charges.is_not(None)),
+                TravelTrip.cancellation_charges,
+            ),
+            else_=TravelTrip.amount + func.coalesce(TravelTrip.cancellation_charges, 0),
+        )
         q = (
-            select(TravelTrip.mode, func.coalesce(func.sum(TravelTrip.amount), 0))
+            select(TravelTrip.mode, func.coalesce(func.sum(spend), 0))
             .select_from(TravelTrip)
             .outerjoin(User, User.id == TravelTrip.employee_user_id)
             .outerjoin(Employee, Employee.employee_id == User.employee_id)
             .outerjoin(ImpactLevel, ImpactLevel.id == Employee.impact_level_id)
             .group_by(TravelTrip.mode)
-            .order_by(func.sum(TravelTrip.amount).desc())
+            .order_by(func.sum(spend).desc())
         )
         # By the trip's travel date.
         if filters.from_date:
@@ -1142,6 +1156,20 @@ async def list_exception_requests_log(
 
     edits_map = await edits_for_many(TRAVEL, travel_request_ids, db)
 
+    # A change to a trip that needs a flight approved (travel_change_service): the change itself.
+    from app.models.travel_change import TravelRequestChange
+    from app.services.travel_change_service import diff_lines
+
+    change_ids = {row[0].travel_change_id for row in result if getattr(row[0], "travel_change_id", None)}
+    changes_map = {}
+    if change_ids:
+        changes_map = {
+            c.id: c
+            for c in (
+                await db.execute(select(TravelRequestChange).where(TravelRequestChange.id.in_(change_ids)))
+            ).scalars()
+        }
+
     # Someone without a company-wide view (HR, Finance, Payroll, CEO, admins have one) only sees
     # exceptions from people who report to them, ones they raised or acted on, and ones waiting on
     # them — a manager (by role or by having reports) shouldn't browse the whole company's history.
@@ -1195,6 +1223,9 @@ async def list_exception_requests_log(
             resolved_ref = f"TR-{exc.travel_request_id:04d}"
         else:
             resolved_ref = None
+        change = changes_map.get(getattr(exc, "travel_change_id", None))
+        if change is not None:
+            resolved_ref = change.reference
 
         # A claim's one request listing every exception on it, each decided at every step.
         itemized = is_itemized_claim_request(exc)
@@ -1263,6 +1294,19 @@ async def list_exception_requests_log(
                         ],
                     }
                     if travel_request
+                    else None
+                ),
+                "travel_change": (
+                    {
+                        "id": change.id,
+                        "reference": change.reference,
+                        "change_number": change.change_number,
+                        "status": change.status,
+                        "reason": change.reason,
+                        "summary": diff_lines(change.diff or []),
+                        "diff": change.diff or [],
+                    }
+                    if change is not None
                     else None
                 ),
             }

@@ -189,6 +189,48 @@ async def _travel(db: AsyncSession) -> int:
     return moved
 
 
+async def _travel_changes(db: AsyncSession) -> int:
+    """Changes to approved trips (travel_change_service), the same way as the trips' own steps."""
+    from app.models.travel_change import TravelChangeApprovalStage, TravelChangeStatus, TravelRequestChange
+    from app.services import travel_change_service as changes
+
+    ids = (
+        await db.execute(
+            select(TravelChangeApprovalStage.change_id)
+            .join(TravelRequestChange, TravelRequestChange.id == TravelChangeApprovalStage.change_id)
+            .where(
+                TravelChangeApprovalStage.required_role == RM,
+                TravelChangeApprovalStage.status.in_(OPEN_STAGE),
+                TravelRequestChange.status == TravelChangeStatus.PENDING.value,
+            )
+        )
+    ).scalars().all()
+    moved = 0
+    cfg = await ws.get_workflow_config(db)
+    for change_id in sorted(set(ids)):
+        change = await db.get(TravelRequestChange, change_id)
+        if await ws.has_manager(await _employee_id_of(change.employee_user_id, db), db):
+            continue
+        stage_defs = await ws.travel_stage_defs(change, cfg, db)
+
+        async def open_next(remaining, number, change=change, stage_defs=stage_defs):
+            await changes.activate_stage(change, remaining, stage_defs, number, ws._now(), db, PASSED_ON_NOTE)
+
+        async def hand_to_hrbp(rows, change=change, stage_defs=stage_defs):
+            for row in rows:
+                await _restart_clock(row, ws._stage_hours(stage_defs, row.stage_number), db)
+                await changes._notify_stage_approver(change, _hrbp_def(row.stage_number), db, FALLBACK_NOTE)
+
+        stages = await changes.change_stages(change.id, db)
+        outcome = await _move_stages(
+            stages, change.current_approval_stage, db, open_next=open_next, hand_to_hrbp=hand_to_hrbp
+        )
+        if outcome:
+            await _log("travel_request", change.travel_request_id, outcome, db, change_id=change.id)
+            moved += outcome != "dropped"
+    return moved
+
+
 async def _relocation(db: AsyncSession) -> int:
     from app.services import relocation_service
 
@@ -319,6 +361,7 @@ async def release_steps_without_manager(db: AsyncSession) -> int:
     a Manager step moved on (to the next step or to HRBP)."""
     moved = await _claims(db)
     moved += await _travel(db)
+    moved += await _travel_changes(db)
     moved += await _relocation(db)
     moved += await _exceptions(db)
     await db.commit()

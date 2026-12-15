@@ -140,9 +140,14 @@ class TravelRequest(Base):
     # the travel request route, whoever books the trip. "SELF_BOOKED_TRAVEL" only on self-booked
     # trips whose route was set up before 08/12/2026 (they finish on it). Set when the route is set up.
     approval_route: Mapped[str | None] = mapped_column(String(32))
-    # COMPANY: the travel agent books it once approved. SELF: the employee booked their own tickets
-    # and attached one per leg with the request — booked as soon as it's approved, no agent.
+    # Who books the tickets, for the whole trip: COMPANY (the travel agent / Travel Desk books every
+    # leg once approved), SELF (the employee books every leg and uploads the tickets), or MIXED (some
+    # legs each way, since 14/12/2026). Each leg's own choice is TravelRequestLeg.booked_by, which is
+    # what decides who books it; this summary is kept in step with the legs (leg_booking.sync_booked_by).
     booked_by: Mapped[str] = mapped_column(String(16), nullable=False, default="COMPANY", server_default="COMPANY")
+    # The number the next new leg gets. Leg numbers are never reused or renumbered: tickets, choices of
+    # travel, agent messages and agreed options all refer to a leg by its number.
+    next_leg_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     # When the Travel Desk cancelled this booked trip (travel_request_service.cancel_booked_trip).
     desk_cancelled_at: Mapped[datetime | None] = mapped_column(DateTime)
     requested_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
@@ -159,15 +164,27 @@ class TravelRequest(Base):
         viewonly=True,
     )
 
+    # Every trip's legs as rows (one-way and round trips too, since 14/12/2026 — see
+    # travel_request_service._segments_for_request). selectin: so reading a trip's legs never needs an
+    # explicit load, whatever query returned it.
     legs = relationship(
         "TravelRequestLeg",
         back_populates="request",
         cascade="all, delete-orphan",
-        order_by="TravelRequestLeg.leg_sequence"
+        order_by="TravelRequestLeg.leg_sequence",
+        lazy="selectin",
     )
     tickets = relationship(
         "TravelRequestTicket",
         order_by="TravelRequestTicket.leg_sequence, TravelRequestTicket.uploaded_at",
+        viewonly=True,
+    )
+    # Tickets approved changes need cancelled or rescheduled (travel_change_apply). selectin: the
+    # booking status counts a leg whose ticket is being rescheduled as not booked yet.
+    ticket_tasks = relationship(
+        "TravelTicketTask",
+        order_by="TravelTicketTask.id",
+        lazy="selectin",
         viewonly=True,
     )
     # selectin so every query that returns a TravelRequest (there are many, each with its own
@@ -198,7 +215,7 @@ class TravelRequest(Base):
     def live_agent_links(self) -> list:
         """The agents' booking links still in force: none while the trip is self booked, and never
         one cancelled when it was switched to self booking (voided_at) — that stays cancelled even
-        if the trip goes back to company booking, until the Travel Desk sends the agent a new one."""
+        if the trip goes back to corporate booking, until the Travel Desk sends the agent a new one."""
         if (self.booked_by or "COMPANY") == "SELF":
             return []
         return [link for link in self.agent_links or [] if link.voided_at is None]
@@ -325,6 +342,9 @@ class TravelRequestLeg(Base):
     to_city: Mapped[str] = mapped_column(String(128), nullable=False)
     travel_date: Mapped[date] = mapped_column(Date, nullable=False)
     preferred_time: Mapped[str | None] = mapped_column(String(64))
+    # COMPANY: the travel agent (flight / train) or the Travel Desk (bus) books this leg once the trip
+    # is approved. SELF: the employee books it and uploads its ticket (self_booked_travel_service).
+    booked_by: Mapped[str] = mapped_column(String(16), nullable=False, default="COMPANY", server_default="COMPANY")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
 
     request = relationship("TravelRequest", back_populates="legs")

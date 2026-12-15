@@ -84,6 +84,55 @@ async def agent_upload_ticket(
     }
 
 
+# ---- Tickets an approved trip change left this agent to cancel or reschedule
+# (travel_ticket_task_service; the task is looked up through the token, never on its own).
+
+
+@router.post("/{token}/tasks/{task_id}/cancel")
+async def agent_cancel_ticket(
+    token: str,
+    task_id: int,
+    # Required, ₹0 allowed (checked in the service).
+    charges: Annotated[str | None, Form()] = None,
+    note: Annotated[str | None, Form()] = None,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    from app.services.travel_ticket_task_service import agent_cancel
+
+    return {"ok": True, "task": await agent_cancel(token=token, task_id=task_id, charges=charges, note=note, db=db)}
+
+
+@router.post("/{token}/tasks/{task_id}/reschedule")
+async def agent_reschedule_ticket(
+    token: str,
+    task_id: int,
+    file: Annotated[UploadFile, File(...)],
+    # RESCHEDULED (same airline / railway / operator) or REBOOKED (cancelled and booked again).
+    outcome: Annotated[str | None, Form()] = None,
+    charges: Annotated[str | None, Form()] = None,
+    pnr_or_booking_ref: Annotated[str | None, Form()] = None,
+    provider: Annotated[str | None, Form()] = None,
+    notes_for_employee: Annotated[str | None, Form()] = None,
+    ticket_amount: Annotated[str | None, Form()] = None,
+    note: Annotated[str | None, Form()] = None,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """The new ticket for a rescheduled leg, with the charges. Read it first with /read-ticket and
+    the task's leg_sequence."""
+    from app.services.travel_ticket_task_service import agent_reschedule
+
+    payload = {
+        "pnr_or_booking_ref": pnr_or_booking_ref,
+        "provider": provider,
+        "notes_for_employee": notes_for_employee,
+        "ticket_amount": ticket_amount,
+    }
+    task = await agent_reschedule(
+        token=token, task_id=task_id, outcome=outcome, charges=charges, file=file, payload=payload, note=note, db=db
+    )
+    return {"ok": True, "task": task}
+
+
 # ---- The agent's conversation with the admins about this trip (agent_conversation_service).
 
 

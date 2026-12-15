@@ -1,6 +1,9 @@
+import { selfSegments } from './legBooking';
+import { openTasks } from './ticketTask';
+
 /*
- * A trip the employee booked themselves (booked_by SELF): once it's fully approved they upload a
- * ticket for every leg. Each ticket is read as it's attached (booking reference, who it's with,
+ * Legs the employee books themselves (a whole self-booked trip, or some legs of one booked both
+ * ways — legBooking): once the trip is fully approved they upload a ticket for each of those legs. Each ticket is read as it's attached (booking reference, who it's with,
  * fare) and they check every field before submitting (self_booked_travel_service on the server).
  */
 
@@ -63,7 +66,21 @@ export function providerLabel(mode) {
   return { FLIGHT: 'Airline', TRAIN: 'Railway', BUS: 'Bus operator' }[mode] || 'Airline / railway / operator';
 }
 
-/** Whether this request is approved and waiting on the employee's own tickets. */
+/** The legs the employee books themselves that don't have their ticket yet. */
+export function selfLegsAwaiting(request) {
+  return selfSegments(request).filter((s) => !s.ticket);
+}
+
+/**
+ * Whether this request is approved and waiting on the employee's own tickets (the company may
+ * already have booked its legs: partly booked).
+ */
 export function awaitingSelfTickets(request) {
-  return request?.booked_by === 'SELF' && request.status === 'APPROVED' && !(request.segments || []).some((s) => s.ticket);
+  return ['APPROVED', 'PARTIALLY_BOOKED'].includes(request?.status) && selfLegsAwaiting(request).length > 0;
+}
+
+/** The tickets the employee booked themselves that an approved trip change left them to cancel or
+ * rebook (OwnTicketTasksDialog). */
+export function ownTicketTasks(request) {
+  return openTasks(request?.tasks, 'SELF');
 }

@@ -18,6 +18,7 @@ import { EditedByAdminNote } from '../../components/admin/AdminEditParts';
 import ClaimEdit from '../../components/admin/ClaimEdit';
 import OverridePanel, { waitingFor } from '../../components/admin/OverridePanel';
 import { EYEBROW, RouteTimeline, slaRemaining } from '../../components/approvals/ApprovalDetail';
+import { ClaimBankAccount } from '../../components/claims/BankDetails';
 import ClaimExceptionList from '../../components/claims/ClaimExceptionList';
 import { invoicePurpose } from '../../components/claims/ClaimInvoiceList';
 import ClaimSummaryButton from '../../components/claims/ClaimSummaryButton';
@@ -644,6 +645,8 @@ export default function ClaimDetail() {
           ) : (
             <p className="text-xs text-slate-400">Loading the route…</p>
           )}
+          {/* The account it's paid into: in full for the employee and Finance, bank + last 4 for others. */}
+          {claim.status !== 'DRAFT' ? <ClaimBankAccount claimId={claim.id} compact /> : null}
         </div>
       </section>
 

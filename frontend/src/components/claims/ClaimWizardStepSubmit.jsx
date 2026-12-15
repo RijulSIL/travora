@@ -1,6 +1,8 @@
 import { Bus, FileText, Plane, Send, Train } from 'lucide-react';
+import { useState } from 'react';
 
 import { billDate, billName } from '../../utils/bills';
+import MyBankDetails from './BankDetails';
 import { Card, Note, StepActions, dateSpan, dayMonth, foreignAmount, inr } from './ClaimWizardShell';
 import VehicleTripsList from './VehicleTripsList';
 
@@ -94,6 +96,8 @@ export default function ClaimWizardStepSubmit({
   const exceptionCount = flagged.length;
   const asksDetails = Boolean(isGeneral && onDetailsChange);
   const missingDescription = asksDetails && !String(details?.description || '').trim();
+  // Every claim is paid into the employee's bank account: given here once, then saved for them.
+  const [bankReady, setBankReady] = useState(false);
 
   return (
     <>
@@ -203,20 +207,26 @@ export default function ClaimWizardStepSubmit({
         </label>
       </Card>
 
+      <Card title="Bank account for the payment" sub="Your claim is paid into this account. It's saved for your next claims too.">
+        <MyBankDetails onReadyChange={setBankReady} />
+      </Card>
+
       <StepActions
         onBack={onBack}
         onNext={onSubmit}
         nextLabel="Submit claim"
         nextIcon={<Send size={14} />}
-        nextDisabled={!declarationChecked || missingDescription}
+        nextDisabled={!declarationChecked || missingDescription || !bankReady}
         busy={submitting}
         busyLabel="Submitting…"
         title={
           missingDescription
             ? 'Add the purpose of this reimbursement'
-            : exceptionCount
-              ? `You'll give a reason for ${exceptionCount} policy exception${exceptionCount > 1 ? 's' : ''} next`
-              : undefined
+            : !bankReady
+              ? 'Save your bank details first'
+              : exceptionCount
+                ? `You'll give a reason for ${exceptionCount} policy exception${exceptionCount > 1 ? 's' : ''} next`
+                : undefined
         }
       />
     </>

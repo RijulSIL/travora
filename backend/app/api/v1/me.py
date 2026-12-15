@@ -11,6 +11,7 @@ from app.core.rbac import get_current_claims, is_manager
 from app.models.auth import Delegation, Role, User
 from app.schemas.me import (
     AutoApproveThresholdIn,
+    BankDetailsIn,
     DelegationIn,
     DelegationOut,
     MeCountsOut,
@@ -126,6 +127,75 @@ async def save_traveller_profile(
         return await build_me_profile(user_id, db)
     except ValueError:
         raise HTTPException(status_code=404, detail="User not found") from None
+
+
+@router.get("/me/bank-details")
+async def read_my_bank_details(
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Your bank account for your claims' payments, as saved (None until you give it), and whether
+    your account is linked to an employee record (they can't be saved without one)."""
+    from app.services import bank_details_service as bank
+
+    user = await db.get(User, int(claims["sub"]))
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    details = await bank.saved_details(user.id, db)
+    return {
+        "details": _mine(bank, details),
+        "can_save": await bank.employee_of(user, db) is not None,
+        "banks_by_ifsc": bank.BANKS_BY_IFSC,
+    }
+
+
+def _mine(bank, details: dict | None) -> dict | None:
+    """Your own details in full, with the copy's ref — so changing them can keep the same copy."""
+    shown = bank.shown(details, full=True)
+    return {**shown, "proof_ref": details["proof_ref"]} if shown else None
+
+
+@router.put("/me/bank-details")
+async def save_my_bank_details(
+    payload: BankDetailsIn,
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Save your bank account: asked for on the Submit step of your first claim (every claim needs
+    it) and changeable here. Claims not yet paid are paid to the account saved last."""
+    from app.services import bank_details_service as bank
+
+    user_id = int(claims["sub"])
+    details = await bank.save_details(user_id, payload.model_dump(), db)
+    await db.commit()
+    return {"details": _mine(bank, details), "can_save": True, "banks_by_ifsc": bank.BANKS_BY_IFSC}
+
+
+@router.post("/me/bank-details/proof")
+async def upload_my_bank_proof(
+    file: UploadFile = File(...),
+    claims: dict = Depends(get_current_claims),
+) -> dict:
+    """Upload a cancelled cheque or the passbook's front page; PUT /me/bank-details refers to it."""
+    from app.services.bank_details_service import store_bank_proof
+
+    return await store_bank_proof(int(claims["sub"]), file)
+
+
+@router.get("/me/bank-details/proof")
+async def download_my_bank_proof(
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """The cancelled cheque / passbook copy saved with your current bank details."""
+    from app.core import storage as file_storage
+    from app.services import bank_details_service as bank
+
+    found = await bank.read_bank_proof(await bank.saved_details(int(claims["sub"]), db))
+    if found is None:
+        raise HTTPException(status_code=404, detail="No cheque or passbook copy is saved")
+    content, media_type, filename = found
+    return file_storage.file_response(content, media_type=media_type, filename=filename, inline=True)
 
 
 @router.post("/me/traveller-profile/skip", response_model=MeOut)

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import { BTN_PLAIN, PageHead, Pill, QueueRow, RowSub, RowTitle, SlaBlock } from '../../components/approvals/ApprovalQueueParts';
+import { ClaimBankAccount } from '../../components/claims/BankDetails';
 import ClaimReviewModal from '../../components/claims/ClaimReviewModal';
 import ClaimSummaryButton from '../../components/claims/ClaimSummaryButton';
 import { Empty, Figure, Modal, PaidTotal, day, errorText, money, rupees } from '../../components/finance/FinanceParts';
@@ -88,6 +89,7 @@ function PayWindow({ row, canProcessPayments, onClose, onPaid }) {
         </>
       }
     >
+      <ClaimBankAccount claimId={row.claim_id} compact />
       <Figure label="Claimed">{money(row.amount)}</Figure>
       <Figure label="Approved" strong>
         {money(approvedAmount)}

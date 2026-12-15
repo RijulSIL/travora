@@ -18,6 +18,7 @@ import {
 import { reimbursementApi } from '../../services/reimbursementApi';
 import { EditedByAdminNote } from '../admin/AdminEditParts';
 import RequestTickets from './RequestTickets';
+import { companySegments, isMixed, selfSegments } from './legBooking';
 import TravelPicksSummary from './TravelPicksSummary';
 import TravellerId from './TravellerId';
 import { formatDate, formatDatetime, formatRole } from '../../utils/formatters';
@@ -116,12 +117,33 @@ export function travelRouteItems(request, chain, { employeeName, decided, now })
     });
     return items;
   }
+  const underWay = status === 'APPROVED' || status === 'PARTIALLY_BOOKED';
+  if (isMixed(request)) {
+    // Some legs are the employee's to book (they upload those tickets), the rest the company's.
+    const who = employeeName || 'the employee';
+    const own = selfSegments(request);
+    const theirsDone = own.every((s) => s.ticket);
+    items.push({
+      key: 'self-booked',
+      state: status === 'BOOKED' || (underWay && theirsDone) ? 'done' : underWay ? 'current' : status === 'CANCELLED' ? 'cancelled' : 'todo',
+      title: `Tickets from ${who}`,
+      sub:
+        status === 'BOOKED' || (underWay && theirsDone)
+          ? `Uploaded for the ${own.length === 1 ? 'leg' : 'legs'} they book`
+          : underWay
+            ? `Waiting for ${who} to upload ${own.length === 1 ? 'one leg' : `${own.length} legs`}`
+            : rejected
+              ? 'Not reached'
+              : `${own.length === 1 ? 'One leg' : `${own.length} legs`} they book themselves, uploaded once approved`,
+    });
+  }
+  const companyDone = underWay && companySegments(request).every((s) => s.ticket);
   items.push({
     key: 'desk',
-    state: status === 'BOOKED' ? 'done' : status === 'APPROVED' || status === 'PARTIALLY_BOOKED' ? 'current' : status === 'CANCELLED' ? 'cancelled' : 'todo',
+    state: status === 'BOOKED' || companyDone ? 'done' : underWay ? 'current' : status === 'CANCELLED' ? 'cancelled' : 'todo',
     title: 'Travel desk booking',
     sub:
-      status === 'BOOKED'
+      status === 'BOOKED' || companyDone
         ? 'Booked'
         : status === 'APPROVED'
           ? 'Waiting on the travel desk'
@@ -145,6 +167,13 @@ export function TravelTripDetails({ request, employeeName, entitlementText = nul
   const isMultiCity = request.trip_type === 'MULTI_CITY' && request.legs?.length > 0;
   const firstDate = isMultiCity ? request.legs[0].travel_date : request.travel_date;
   const ModeIcon = MODE_ICONS[request.travel_mode] || Plane;
+  // Who books the tickets — chosen per leg, so on a trip booked both ways, which legs are whose.
+  const own = selfSegments(request);
+  const whoBooks = !own.length
+    ? 'The company'
+    : isMixed(request)
+      ? `${name} books ${own.map((s) => s.label).join('; ')}; the company books the rest`
+      : `${name}, themselves`;
   return (
     <>
       {isMultiCity ? (
@@ -174,6 +203,7 @@ export function TravelTripDetails({ request, employeeName, entitlementText = nul
           { label: 'Travel type', value: request.travel_type === 'PROJECT' ? 'Project' : 'Non-project' },
           { label: 'Project code', value: request.project_code },
           { label: 'Purpose', value: request.purpose },
+          { label: 'Who books', value: whoBooks },
         ]}
       />
       <EditedByAdminNote edits={request.admin_edits} />
@@ -280,6 +310,8 @@ export default function TravelApprovalPanel({
                 <>Yours is the last approval: approving books the trip with the tickets {name} attached.</>
               ) : request.booked_by === 'SELF' ? (
                 <>Yours is the last approval: approving asks {name} to upload their tickets, which books the trip.</>
+              ) : isMixed(request) ? (
+                <>Yours is the last approval: approving sends the company&apos;s legs for booking and asks {name} to upload the tickets for theirs.</>
               ) : (
                 <>Yours is the last approval: approving sends it to the travel desk for booking.</>
               )}{' '}

@@ -5,6 +5,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import OverridePanel, { RequestDetails, waitingFor } from '../../components/admin/OverridePanel';
 import TravelRequestDelete from '../../components/admin/TravelRequestDelete';
 import TravelRequestEdit from '../../components/admin/TravelRequestEdit';
+import TripChangeHistory from '../../components/travel/TripChangeHistory';
 import { PageHead, Pill, Tabs } from '../../components/approvals/ApprovalQueueParts';
 import { Empty, day, errorText, money, rupees } from '../../components/finance/FinanceParts';
 import { CARD } from '../../components/policy/PolicyAdminParts';
@@ -41,7 +42,16 @@ const RELOCATION_STATUS = {
   REJECTED: ['Rejected', '#dc2626'],
   CANCELLED: ['Cancelled', '#94a3b8'],
 };
-const STATUS = { claim: CLAIM_STAGE, travel: TRAVEL_STATUS, relocation: RELOCATION_STATUS };
+// A change to a trip: waiting like a request, then approved (the trip changed) or not.
+const CHANGE_STATUS = {
+  PENDING: ['Awaiting approval', '#f59e0b'],
+  PENDING_EXCEPTION: ['Exception review', '#a855f7'],
+  APPROVED: ['Approved', '#0F6B52'],
+  REJECTED: ['Rejected', '#dc2626'],
+  WITHDRAWN: ['Withdrawn', '#94a3b8'],
+  CANCELLED: ['Cancelled', '#94a3b8'],
+};
+const STATUS = { claim: CLAIM_STAGE, travel: TRAVEL_STATUS, relocation: RELOCATION_STATUS, travel_change: CHANGE_STATUS };
 // Status tabs in this order (by label, so "Rejected" is one tab for every kind); anything else after.
 const STATUS_ORDER = [
   ['travel', 'PENDING'],
@@ -62,6 +72,7 @@ const TYPES = {
   'claim:GENERAL': ['General claim', 'violet'],
   'claim:RELOCATION': ['Relocation claim', 'orange'],
   travel: ['Travel request', 'brand'],
+  travel_change: ['Trip change', 'violet'],
   relocation: ['Relocation request', 'amber'],
 };
 const INPUT = 'h-8 rounded-[10px] border border-slate-200 bg-white px-2.5 text-[12.5px] text-ink outline-none focus:border-brand';
@@ -78,6 +89,15 @@ function StatusPill({ row }) {
       <i className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: color }} />
       {label}
     </span>
+  );
+}
+
+/** An opened trip's changes, if it has any (nothing shows when it has none). */
+function TripChangesBox({ requestId, refreshKey }) {
+  return (
+    <div className="mt-3 empty:hidden">
+      <TripChangeHistory requestId={requestId} viewer="admin" refreshKey={refreshKey} quiet />
+    </div>
   );
 }
 
@@ -409,6 +429,7 @@ export default function AllRequestsPage() {
                     ) : (
                       <RequestDetails key={`${r.key}-${editCount}`} kind={r.kind} id={r.id} summary={r.summary} />
                     )}
+                    {r.kind === 'travel' ? <TripChangesBox requestId={r.id} refreshKey={editCount} /> : null}
                     <TravelRequestEdit key={`edit-${r.key}`} row={r} onEdited={onTripEdited} />
                     <TravelRequestDelete key={`delete-${r.key}`} row={r} onDeleted={onTripDeleted} />
                   </div>

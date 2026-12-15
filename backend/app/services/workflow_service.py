@@ -1524,6 +1524,36 @@ async def _reassign_pending_travel_stages(swaps: dict[int, tuple[str, str, dict]
         stage.sla_breached_at = None
         await _notify_travel_stage_approver(travel_request, new_def, db)
         count += 1
+
+    # Changes to trips follow the same route (travel_change_service), so their open steps move too.
+    from app.models.travel_change import TravelChangeApprovalStage, TravelChangeStatus, TravelRequestChange
+    from app.services.travel_change_service import _notify_stage_approver as notify_change_approver
+
+    change_rows = (
+        await db.execute(
+            select(TravelChangeApprovalStage, TravelRequestChange)
+            .join(TravelRequestChange, TravelRequestChange.id == TravelChangeApprovalStage.change_id)
+            .where(
+                TravelChangeApprovalStage.status == ClaimApprovalStageStatus.PENDING.value,
+                TravelRequestChange.status == TravelChangeStatus.PENDING.value,
+            )
+        )
+    ).all()
+    for stage, change in change_rows:
+        swap = swaps.get(stage.stage_number)
+        if not swap:
+            continue
+        old_role, new_role, new_def = swap
+        if stage.required_role != old_role or getattr(change, "approval_route", None):
+            continue
+        stage.required_role = new_role
+        stage.stage_label = str(new_def.get("label") or stage.stage_label)
+        hours = _sla_hours_value(new_def.get("sla_hours", DEFAULT_SLA_HOURS))
+        stage.sla_deadline_at = await sla_deadline(db, hours, now)
+        stage.last_notified_at = now
+        stage.sla_breached_at = None
+        await notify_change_approver(change, new_def, db)
+        count += 1
     return count
 
 
@@ -3280,10 +3310,16 @@ async def _notify_travel_exception_approver(
     body = f"Exception '{_exception_label(req)}' requires your review."
     if note:
         body += f" {note}"
+    ref = f"TR-{travel_request.id:04d}"
+    if getattr(req, "travel_change_id", None):
+        from app.models.travel_change import TravelRequestChange
+
+        change = await db.get(TravelRequestChange, req.travel_change_id)
+        ref = change.reference if change else ref
     for user_id in recipients:
         await create_notification(
             user_id=user_id,
-            title=f"Exception Approval Required: TR-{travel_request.id:04d}",
+            title=f"Exception Approval Required: {ref}",
             body=body,
             link="/hr/exceptions",
             category=NotificationCategory.EXCEPTION.value,
@@ -3449,25 +3485,32 @@ async def _notify_travel_stage_approver(
         )
 
 
+async def starting_travel_stage_defs(item, db: AsyncSession) -> list[dict]:
+    """The steps a travel request — or a change to one (travel_change_service) — starts its route
+    with: records its route (the CEO's own follow the CEO's route, with no manager or department
+    head steps), then drops the department head step when it doesn't apply to the traveller and
+    the Manager step when they have no manager. `item` has employee_user_id and approval_route."""
+    cfg = await get_workflow_config(db)
+    await set_approval_route(item, db)
+    stage_defs = await travel_stage_defs(item, cfg, db)
+    subject = await db.get(User, item.employee_user_id)
+    employee_id = subject.employee_id if subject else None
+    if any(s["route_role"] == DEPARTMENT_HEAD for s in stage_defs):
+        if not await department_head_applies(employee_id, "travel_requests", cfg, db):
+            stage_defs = [s for s in stage_defs if s["route_role"] != DEPARTMENT_HEAD] or _normalize_stage_defs(
+                {"stages": TRAVEL_REQUEST_DEFAULT_STAGES}
+            )
+    # No manager (the CEO, or nobody set): there's no one for the Reporting Manager step to wait on.
+    return await without_manager_step(stage_defs, employee_id, db)
+
+
 async def init_travel_request_approval_chain(travel_request, db: AsyncSession) -> None:
     """Creates this request's TravelRequestApprovalStage rows and notifies the first stage's
     approver(s) — called once a travel request is actually ready to enter the normal approval
     flow (on creation with no exception, or once every exception on it clears)."""
     from app.models.travel_request import TravelRequestApprovalStage
 
-    cfg = await get_workflow_config(db)
-    # The CEO's own requests follow the CEO's route (no manager or department head steps on it).
-    await set_approval_route(travel_request, db)
-    stage_defs = await travel_stage_defs(travel_request, cfg, db)
-    if any(s["route_role"] == DEPARTMENT_HEAD for s in stage_defs):
-        subject = await db.get(User, travel_request.employee_user_id)
-        if not await department_head_applies(subject.employee_id if subject else None, "travel_requests", cfg, db):
-            stage_defs = [s for s in stage_defs if s["route_role"] != DEPARTMENT_HEAD] or _normalize_stage_defs(
-                {"stages": TRAVEL_REQUEST_DEFAULT_STAGES}
-            )
-    # No manager (the CEO, or nobody set): there's no one for the Reporting Manager step to wait on.
-    manager_subject = await db.get(User, travel_request.employee_user_id)
-    stage_defs = await without_manager_step(stage_defs, manager_subject.employee_id if manager_subject else None, db)
+    stage_defs = await starting_travel_stage_defs(travel_request, db)
     now = _now()
 
     await db.execute(
@@ -3592,22 +3635,29 @@ async def _finalize_travel_request_approval(
     of the HRBP who approved it (they're told when an agent books), or the final approver when no
     HRBP stage was involved. The admins get one email saying who books which leg.
 
-    A trip the employee booked themselves never goes to the travel agent: it stays APPROVED and
-    they're told to upload their tickets, which books it (self_booked_travel_service). One raised
-    before 23/11/2026 already has its tickets, so it's booked straight away."""
+    Legs the employee books themselves (since 14/12/2026 chosen per leg) never go to an agent: the
+    trip stays APPROVED and they're told to upload those tickets (self_booked_travel_service). A trip
+    whose every leg is self-booked goes to nobody else; one with legs each way does both. A
+    self-booked trip raised before 23/11/2026 already has its tickets, so it's booked straight away."""
+    from app.services.leg_booking import self_segments
     from app.services.travel_request_service import (
         AGENT_NAMES,
         _notify_stakeholders_once_booked,
+        _segments_for_request,
         _trip_route_and_dates,
+        company_segments_of,
         desk_booking_legs,
         issue_agent_booking_links,
     )
 
-    if getattr(travel_request, "booked_by", None) == "SELF":
+    await db.refresh(travel_request, ["legs"])
+    self_legs = self_segments(_segments_for_request(travel_request))
+    company_legs = company_segments_of(travel_request)
+
+    if self_legs and not company_legs:
         from app.services.self_booked_travel_service import book_self_booked_trip, has_tickets, upload_link
 
         if not await has_tickets(travel_request.id, db):
-            await db.refresh(travel_request, ["legs"])
             from_city, to_city, _start, _end = _trip_route_and_dates(travel_request)
             await create_notification(
                 user_id=travel_request.employee_user_id,
@@ -3634,14 +3684,31 @@ async def _finalize_travel_request_approval(
         await _notify_stakeholders_once_booked(travel_request, db)
         return
 
-    await create_notification(
-        user_id=travel_request.employee_user_id,
-        title="Travel Request Approved",
-        body=f"Your travel request for {travel_request.from_city} -> {travel_request.to_city} has been approved.",
-        link="/travel-requests",
-        category=NotificationCategory.CLAIM_UPDATE.value,
-        db=db,
-    )
+    if self_legs:
+        from app.services.self_booked_travel_service import upload_link
+
+        from_city, to_city, _start, _end = _trip_route_and_dates(travel_request)
+        yours = "; ".join(s["label"] for s in self_legs)
+        await create_notification(
+            user_id=travel_request.employee_user_id,
+            title="Travel Request Approved: upload your tickets",
+            body=f"Your travel request for {from_city} -> {to_city} has been approved. The company books "
+            f"the other legs; upload the ticket{'s' if len(self_legs) > 1 else ''} for the "
+            f"leg{'s' if len(self_legs) > 1 else ''} you're booking yourself: {yours}.",
+            link=upload_link(travel_request.id),
+            category="ACTION_REQUIRED",
+            db=db,
+        )
+    else:
+        from_city, to_city, _start, _end = _trip_route_and_dates(travel_request)
+        await create_notification(
+            user_id=travel_request.employee_user_id,
+            title="Travel Request Approved",
+            body=f"Your travel request for {from_city} -> {to_city} has been approved.",
+            link="/travel-requests",
+            category=NotificationCategory.CLAIM_UPDATE.value,
+            db=db,
+        )
     hrbp_stage = next(
         (s for s in stages or [] if s.required_role == Role.HRBP_HR.value and s.decided_by_user_id),
         None,
@@ -3663,6 +3730,10 @@ async def _finalize_travel_request_approval(
         lines.append(f"No {missing} email is set, so send those legs from the Travel Desk.")
     elif desk_legs:
         lines.append(f"Book its bus leg{'s' if len(desk_legs) > 1 else ''} on the Travel Desk (no agent books buses).")
+    if self_legs:
+        n = len(self_legs)
+        tickets = "those tickets" if n > 1 else "that ticket"
+        lines.append(f"The traveller books {n} of its legs themselves and uploads {tickets}.")
     hrbps = (await db.execute(select(User).where(User.role == Role.HRBP_HR))).scalars().all()
     for hrbp in hrbps:
         await create_notification(
@@ -4067,21 +4138,32 @@ async def get_travel_request_approval_chain(travel_request, db: AsyncSession) ->
 
 
 async def create_travel_exception_request(
-    travel_request_id: int, user_id: int, exception_types: list[str], description: str | None, db: AsyncSession
+    travel_request_id: int,
+    user_id: int,
+    exception_types: list[str],
+    description: str | None,
+    db: AsyncSession,
+    *,
+    change=None,
 ) -> ExceptionRequest:
     """Raises exactly one ExceptionRequest covering every type in `exception_types` (only the
     switched-on ones are ever raised — see travel_request_service._determine_blocking_exceptions).
     It goes through the shared travel request exception route (Approval Matrix -> Exception
-    flows), with one approve/reject decision for the whole request at each step."""
+    flows), with one approve/reject decision for the whole request at each step.
+
+    `change`: a change to the trip raised it (travel_change_service) — deciding it decides the
+    change, not the trip."""
     from app.models.travel_request import TravelRequest
 
     travel_request = await db.get(TravelRequest, travel_request_id)
     if travel_request is None:
         raise HTTPException(status_code=404, detail="Travel request not found")
+    ref = change.reference if change is not None else f"TR-{travel_request.id:04d}"
 
     row = ExceptionRequest(
         claim_id=None,
         travel_request_id=travel_request_id,
+        travel_change_id=change.id if change is not None else None,
         requested_by_user_id=user_id,
         exception_type=exception_types[0],
         exception_types=list(exception_types),
@@ -4127,7 +4209,7 @@ async def create_travel_exception_request(
         for target_uid in target_uids:
             await create_notification(
                 user_id=target_uid,
-                title=f"Exception Approval Required: TR-{travel_request.id:04d}",
+                title=f"Exception Approval Required: {ref}",
                 body=f"Exception Type: {exception_label}. Justification: {description}",
                 link="/hr/exceptions",
                 category=NotificationCategory.EXCEPTION.value,
@@ -4136,7 +4218,7 @@ async def create_travel_exception_request(
 
     await create_notification(
         user_id=user_id,
-        title=f"Exception Request Submitted: TR-{travel_request.id:04d}",
+        title=f"Exception Request Submitted: {ref}",
         body=f"Your {exception_label} exception request has been sent for approval.",
         link="/travel-requests",
         category=NotificationCategory.EXCEPTION.value,
@@ -4833,10 +4915,19 @@ async def advance_exception_route(
                 await init_claim_exception_route(claim, db, exceptions_pending=False)
         return
 
+    if row.travel_change_id is not None:
+        # A change's exception route is the change's whole approval: the change is approved.
+        from app.services.travel_change_service import change_exception_decided
+
+        await change_exception_decided(row, True, approver_id, None, db)
+        return
+
     from app.models.travel_request import TravelRequestStatus
 
     active_exceptions_stmt = select(ExceptionRequest).where(
         ExceptionRequest.travel_request_id == travel_request.id,
+        # Exceptions raised by changes to the trip are the changes' own.
+        ExceptionRequest.travel_change_id.is_(None),
         ExceptionRequest.status != ExceptionRequestStatus.APPROVED.value
     )
     other_active = (await db.execute(active_exceptions_stmt)).scalars().first()
@@ -4958,7 +5049,12 @@ async def decide_exception_request(
             if a.status in (ExceptionRequestStatus.PENDING.value, "AWAITING"):
                 a.status = ExceptionRequestStatus.REJECTED.value
 
-        if travel_request is not None:
+        if row.travel_change_id is not None:
+            # Rejects the change it was raised for; the trip stays as it was.
+            from app.services.travel_change_service import change_exception_decided
+
+            await change_exception_decided(row, False, approver_id, comment, db)
+        elif travel_request is not None:
             from app.models.travel_request import TravelRequestStatus
 
             travel_request.status = TravelRequestStatus.REJECTED.value
@@ -5013,6 +5109,11 @@ async def decide_exception_request(
         link = f"/claims/{row.claim_id}" if claim else "/claims/my"
     else:
         claim_ref = f"TR-{row.travel_request_id:04d}"
+        if row.travel_change_id is not None:
+            from app.models.travel_change import TravelRequestChange
+
+            change = await db.get(TravelRequestChange, row.travel_change_id)
+            claim_ref = change.reference if change else claim_ref
         link = "/travel-requests"
 
     # Only the final decision (approved or rejected) is emailed to the employee — an
@@ -5028,6 +5129,8 @@ async def decide_exception_request(
             body += f" Comment: {comment}"
         if claim is not None and claim.status == ClaimStatus.REJECTED:
             body += " Because of this, the whole claim has been rejected."
+        if row.travel_change_id is not None:
+            body += " Because of this, the change wasn't made: your trip stays as it was."
     elif row.status == ExceptionRequestStatus.APPROVED.value:
         title = f"Exception Request Approved: {claim_ref}"
         body = f"Your exception request for {exception_label} has been fully approved!"

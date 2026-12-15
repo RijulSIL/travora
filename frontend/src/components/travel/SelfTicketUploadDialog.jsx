@@ -8,11 +8,13 @@ import { showToast } from '../../store/toastStore';
 import { formatWeekdayDate } from '../../utils/formatters';
 import { LABEL, MODE_ICON } from './TravelRequestFormParts';
 import SelfTicketsDone from './SelfTicketsDone';
-import { fillFromRead, plainAmount, providerLabel, selfTicketError, selfTicketsPayload } from './selfTickets';
+import { companySegments } from './legBooking';
+import { fillFromRead, plainAmount, providerLabel, selfLegsAwaiting, selfTicketError, selfTicketsPayload } from './selfTickets';
 import { MODE_NAME } from './travelRequestView';
 
 /*
- * An approved trip the employee booked themselves: they attach the ticket for every leg. Each one
+ * An approved trip with legs the employee books themselves (all of them, or some — the company
+ * books the rest): they attach the ticket for each of their legs still without one. Each one
  * is read as it's attached (booking reference, who it's with, fare); they check every field
  * against the ticket and submit them together, which books the trip. Ticking "Submit these fares
  * for reimbursement" also creates and submits a travel claim with the tickets (the server keeps it
@@ -80,7 +82,9 @@ function LegStatus({ ticket, read, uploading, className = '' }) {
 
 export default function SelfTicketUploadDialog({ request, onClose, onSubmitted }) {
   useBodyScrollLock(true);
-  const segments = request.segments || [];
+  // Only their own legs that are still waiting on a ticket.
+  const segments = selfLegsAwaiting(request);
+  const companyBooks = companySegments(request).length > 0;
   const [tickets, setTickets] = useState({});
   // What reading each leg's ticket found: { status: 'done', values, filled, mismatch } or
   // { status: 'failed', message }.
@@ -219,7 +223,14 @@ export default function SelfTicketUploadDialog({ request, onClose, onSubmitted }
           aria-labelledby="self-ticket-done-title"
           className="flex max-h-[92vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[18px] bg-white shadow-2xl"
         >
-          <SelfTicketsDone request={request} segments={segments} tickets={tickets} claim={done.claim} onDone={finish} />
+          <SelfTicketsDone
+            request={request}
+            segments={segments}
+            tickets={tickets}
+            claim={done.claim}
+            fullyBooked={!done.request || done.request.status === 'BOOKED'}
+            onDone={finish}
+          />
         </div>
       </div>,
       document.body,
@@ -243,7 +254,9 @@ export default function SelfTicketUploadDialog({ request, onClose, onSubmitted }
               Upload your tickets
             </h2>
             <p className="mt-1 text-[12.5px] leading-relaxed text-slate-500">
-              Your trip is approved. Attach each ticket and we&apos;ll fill in the details for you to check. Submitting books the trip.
+              {companyBooks
+                ? 'Your trip is approved. Attach the tickets for the legs you’re booking yourself and we’ll fill in the details for you to check; the company books the rest.'
+                : 'Your trip is approved. Attach each ticket and we’ll fill in the details for you to check. Submitting books the trip.'}
             </p>
           </div>
           <button

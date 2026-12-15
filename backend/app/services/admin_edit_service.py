@@ -16,7 +16,7 @@ A trip can be switched between company and self booking, either way, while no le
   the same upload, reminders and Travel Desk view as any self-booked trip). Each travel agent's link
   is cancelled (voided_at): it opens saying the booking for that traveller is no longer valid, and
   takes nothing more. The admins' links say the trip was changed to self booking.
-- to company booking: the trip needs a choice of travel for every leg, as on the request form. An
+- to corporate booking: the trip needs a choice of travel for every leg, as on the request form. An
   approved one isn't sent to the travel agent by the edit (that would email them): the Travel Desk
   sends it, and is told so in Travora. A link cancelled by an earlier switch stays cancelled until
   then.
@@ -179,6 +179,20 @@ def check_travel_editable(req: TravelRequest | None, actor_id: int) -> TravelReq
             detail=f"{travel_reference(req.id)} {why}, so it can't be edited any more.",
         )
     return req
+
+
+async def check_no_open_change(req: TravelRequest, db: AsyncSession) -> None:
+    """A trip with a change waiting for approval (travel_change_service) isn't edited here until
+    that's decided — the change was worked out against the trip as it is."""
+    from app.services.travel_change_service import open_change_for
+
+    change = await open_change_for(req.id, db)
+    if change is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{change.reference} is waiting for approval, so {travel_reference(req.id)} can't be edited "
+            "until it's decided.",
+        )
 
 
 def check_claim_editable(claim: ClaimDraft | None, actor_id: int) -> ClaimDraft:
@@ -450,7 +464,11 @@ async def delete_files(paths: list[str]) -> None:
 
 TRIP_TYPE_LABELS = {"ONE_WAY": "One way", "ROUND_TRIP": "Round trip", "MULTI_CITY": "Multi-city"}
 MODE_LABELS = {"FLIGHT": "Flight", "TRAIN": "Train", "BUS": "Bus"}
-BOOKED_BY_LABELS = {"COMPANY": "The company (travel agent)", "SELF": "The employee (self booking)"}
+BOOKED_BY_LABELS = {
+    "COMPANY": "The company (travel agent)",
+    "SELF": "The employee (self booking)",
+    "MIXED": "Some legs each (the company and the employee)",
+}
 TRAVEL_TYPE_LABELS = {"PROJECT": "Project", "NON_PROJECT": "Non-project"}
 
 
@@ -482,7 +500,7 @@ def trip_segments(*, trip_type: str, mode: str, from_city, to_city, travel_date,
                 to_city=_leg_value(leg, "to_city"),
                 travel_date=_leg_value(leg, "travel_date"),
             )
-            for i, leg in enumerate(legs or [], start=1)
+            for i, leg in enumerate((legs or []) if trip_type == TripType.MULTI_CITY.value else [], start=1)
         ],
     )
     return [
@@ -514,18 +532,23 @@ def travel_snapshot(state: SimpleNamespace) -> list[dict]:
     segments = state.segments
     trip_modes = sorted({_mode(s["mode"]) for s in segments}) or None
     out = [
-        entry("booked_by", "Who books the tickets", BOOKED_BY_LABELS.get(state.booked_by, state.booked_by)),
+        entry(
+            "booked_by", "Who books the tickets", BOOKED_BY_LABELS.get(state.booked_by, state.booked_by), agent=False
+        ),
         entry("trip_type", "Trip type", TRIP_TYPE_LABELS.get(state.trip_type, state.trip_type), modes=trip_modes),
     ]
     if multi:
-        for s in segments:
-            n, modes = s["seq"], [_mode(s["mode"])]
+        for n, s in enumerate(segments, start=1):
+            key, modes = s["seq"], [_mode(s["mode"])]
             out += [
-                entry(f"leg_{n}_mode", f"Leg {n}: travel mode", MODE_LABELS.get(_mode(s["mode"])), modes=modes),
+                entry(f"leg_{key}_mode", f"Leg {n}: travel mode", MODE_LABELS.get(_mode(s["mode"])), modes=modes),
                 entry(
-                    f"leg_{n}_route", f"Leg {n}: route", f"{s['from_city'] or '—'} → {s['to_city'] or '—'}", modes=modes
+                    f"leg_{key}_route",
+                    f"Leg {n}: route",
+                    f"{s['from_city'] or '—'} → {s['to_city'] or '—'}",
+                    modes=modes,
                 ),
-                entry(f"leg_{n}_date", f"Leg {n}: date", s["travel_date"], modes=modes),
+                entry(f"leg_{key}_date", f"Leg {n}: date", s["travel_date"], modes=modes),
             ]
     else:
         modes = [_mode(state.travel_mode)]
@@ -542,8 +565,20 @@ def travel_snapshot(state: SimpleNamespace) -> list[dict]:
             ),
         ]
     count = len(segments)
-    for s in segments:
-        label = "Choice of travel" if count == 1 else f"Leg {s['seq']}: choice of travel"
+    if count > 1:
+        # Who books each leg (chosen per leg since 14/12/2026). Like the trip's, never on an agent's link.
+        for n, s in enumerate(segments, start=1):
+            out.append(
+                entry(
+                    f"leg_{s['seq']}_booked_by",
+                    f"Leg {n}: who books",
+                    BOOKED_BY_LABELS.get(s.get("booked_by") or "COMPANY"),
+                    modes=[_mode(s["mode"])],
+                    agent=False,
+                )
+            )
+    for n, s in enumerate(segments, start=1):
+        label = "Choice of travel" if count == 1 else f"Leg {n}: choice of travel"
         out.append(entry(f"pick_{s['seq']}", label, pick_text(state.picks.get(s["seq"])), modes=[_mode(s["mode"])]))
     from app.services.travel_id_proof_service import id_type_label, meal_label
 
@@ -585,7 +620,7 @@ def request_state(req: TravelRequest) -> SimpleNamespace:
         travel_date=req.travel_date,
         return_date=req.return_date,
         segments=[
-            {k: s[k] for k in ("seq", "mode", "from_city", "to_city", "travel_date")}
+            {k: s[k] for k in ("seq", "mode", "from_city", "to_city", "travel_date", "booked_by")}
             for s in _segments_for_request(req)
         ],
         picks=picks_by_seq(req.leg_picks),
@@ -601,9 +636,10 @@ def request_state(req: TravelRequest) -> SimpleNamespace:
     )
 
 
-def validate_one_pick(pick: dict, *, seq: int, mode: str, count: int, day=None) -> dict:
+def validate_one_pick(pick: dict, *, seq: int, mode: str, count: int, day=None, position: int | None = None) -> dict:
     """One leg's choice, checked as on the travel request form (validate_leg_picks). `day`: the
-    leg's travel date (a train or bus leg's Leave after is on it or the day after)."""
+    leg's travel date (a train or bus leg's Leave after is on it or the day after). `position`: the
+    leg's place in the trip, for messages ("leg 2"; its number when left out)."""
     from app.services.travel_request_service import validate_leg_picks
 
     try:
@@ -616,7 +652,7 @@ def validate_one_pick(pick: dict, *, seq: int, mode: str, count: int, day=None) 
         )[0]
     except HTTPException as exc:
         if count > 1 and isinstance(exc.detail, str):
-            exc.detail = exc.detail.replace("the trip", f"leg {seq}")
+            exc.detail = exc.detail.replace("the trip", f"leg {position or seq}")
         raise
     return {**cleaned, "seq": seq}
 
@@ -673,30 +709,26 @@ async def load_travel_request(request_id: int, db: AsyncSession) -> TravelReques
 
 TO_SELF = "TO_SELF"
 TO_COMPANY = "TO_COMPANY"
+# Some legs switched, and the trip ends up booked some legs each way (MIXED).
+TO_MIXED = "TO_MIXED"
 
 
 async def plan_travel_edit(
     req: TravelRequest, data, db: AsyncSession
 ) -> tuple[SimpleNamespace, list[dict], str | None]:
     """Checks the edited trip and works out what changes: (the new state, the changes, the switch
-    of who books it — TO_SELF, TO_COMPANY or None). Changes nothing."""
-    from app.services.self_booked_travel_service import BOOKED_BY_COMPANY, BOOKED_BY_SELF, clean_booked_by
+    of who books it — TO_SELF / TO_COMPANY when the whole trip now goes one way, TO_MIXED when some
+    legs switched and it's booked both ways, or None). Changes nothing.
+
+    The form numbers the legs 1..N in travel order; they're matched to the trip's own leg numbers
+    in that order (numbers can have gaps once a trip has been changed), and a leg added past the
+    last gets a new number (`after.seq_map`: form position → leg number)."""
+    from app.services.leg_booking import BOOKED_BY_COMPANY, BOOKED_BY_SELF, clean_leg_booking, summary
     from app.services.travel_id_proof_service import clean_meal_preference, clean_passport
-    from app.services.travel_request_service import validate_trip_shape
+    from app.services.travel_request_service import leg_label, validate_trip_shape
 
     before = request_state(req)
     ticketed = {t.leg_sequence for t in (req.tickets or [])}
-
-    booked_by = clean_booked_by(data.booked_by)
-    switch = None
-    if before.booked_by != booked_by:
-        switch = TO_SELF if booked_by == BOOKED_BY_SELF else TO_COMPANY
-    if switch and ticketed:
-        to = "self booking" if switch == TO_SELF else "company booking"
-        raise HTTPException(
-            status_code=409,
-            detail=f"Some of this trip's tickets are already booked, so it can't be switched to {to}.",
-        )
 
     mode = _mode(data.travel_mode)
     if mode not in MODE_LABELS:
@@ -733,6 +765,48 @@ async def plan_travel_edit(
         return_date=return_date,
         legs=legs,
     )
+    # Form positions → the trip's leg numbers (see above).
+    existing = [s["seq"] for s in before.segments]
+    next_seq = max(
+        [int(getattr(req, "next_leg_seq", None) or 1), *(n + 1 for n in existing), *(n + 1 for n in ticketed)]
+    )
+    seq_map: dict[int, int] = {}
+    for position in range(1, len(segments) + 1):
+        if position <= len(existing):
+            seq_map[position] = existing[position - 1]
+        else:
+            seq_map[position] = next_seq
+            next_seq += 1
+    for seg in segments:
+        seg["seq"] = seq_map[seg["seq"]]
+
+    # Who books each leg (COMPANY / SELF), and which legs that switches.
+    by_position = clean_leg_booking(
+        data.booked_by, getattr(data, "leg_booking", None), list(range(1, len(segments) + 1))
+    )
+    booking = {seq_map[position]: who for position, who in by_position.items()}
+    for seg in segments:
+        seg["booked_by"] = booking[seg["seq"]]
+    booked_by = summary(booking.values())
+    before_who = {seg["seq"]: seg.get("booked_by") or BOOKED_BY_COMPANY for seg in before.segments}
+    to_self = sorted(seq for seq, who in booking.items() if who == BOOKED_BY_SELF and before_who.get(seq, who) != who)
+    to_company = sorted(
+        seq for seq, who in booking.items() if who == BOOKED_BY_COMPANY and before_who.get(seq, who) != who
+    )
+    switch = None
+    if to_self or to_company:
+        switch = TO_SELF if booked_by == BOOKED_BY_SELF else TO_COMPANY if booked_by == BOOKED_BY_COMPANY else TO_MIXED
+    switched_booked = sorted(set(to_self + to_company) & ticketed)
+    if switched_booked:
+        if switch in (TO_SELF, TO_COMPANY) and before.booked_by not in (booked_by, "MIXED"):
+            # The whole trip switched (as it could before legs were chosen one by one).
+            to = "self booking" if switch == TO_SELF else "corporate booking"
+            detail = f"Some of this trip's tickets are already booked, so it can't be switched to {to}."
+        else:
+            seg = next((x for x in before.segments if x["seq"] == switched_booked[0]), None)
+            name = leg_label(seg["from_city"], seg["to_city"], seg["travel_date"]) if seg else "A leg"
+            detail = f"{name} is already booked, so who books it can't change."
+        raise HTTPException(status_code=409, detail=detail)
 
     # A booked leg stays as it was booked, and so does the trip's shape.
     if ticketed:
@@ -745,38 +819,37 @@ async def plan_travel_edit(
         for seq in sorted(ticketed):
             old, new = old_by_seq.get(seq), next((s for s in segments if s["seq"] == seq), None)
             if old is not None and new is not None and not _same_segment(old, new):
-                from app.services.travel_request_service import leg_label
-
                 raise HTTPException(
                     status_code=409,
                     detail=f"{leg_label(old['from_city'], old['to_city'], old['travel_date'])} is already booked, "
                     "so it can't be changed.",
                 )
 
-    # Choices of travel: none on a self-booked trip; otherwise one per leg, as on the form. A leg
-    # that's booked keeps its choice; one whose route, date, mode and choice are unchanged keeps
+    # Choices of travel: none on a leg the employee books; otherwise one per leg, as on the form. A
+    # leg that's booked keeps its choice; one whose route, date, mode and choice are unchanged keeps
     # what it had (even an older kind of choice the form no longer makes).
     picks: dict[int, dict] = {}
-    if booked_by == BOOKED_BY_COMPANY:
-        sent = picks_by_seq(data.leg_picks)
-        old_by_seq = {s["seq"]: s for s in before.segments}
-        for s in segments:
-            seq = s["seq"]
-            old_pick = before.picks.get(seq)
-            unchanged_leg = seq in old_by_seq and _same_segment(old_by_seq[seq], s)
-            if seq in ticketed and old_pick is not None:
-                picks[seq] = old_pick
-                continue
-            pick = sent.get(seq)
-            if unchanged_leg and old_pick is not None and (pick is None or _pick_key(pick) == _pick_key(old_pick)):
-                picks[seq] = old_pick
-                continue
-            if pick is None:
-                leg_name = "the trip" if len(segments) == 1 else f"leg {seq}"
-                raise HTTPException(status_code=422, detail=f"Choose a flight, train or bus for {leg_name}")
-            picks[seq] = validate_one_pick(
-                pick, seq=seq, mode=_mode(s["mode"]), count=len(segments), day=s.get("travel_date")
-            )
+    sent = {seq_map[pos]: pick for pos, pick in picks_by_seq(data.leg_picks).items() if pos in seq_map}
+    old_by_seq = {s["seq"]: s for s in before.segments}
+    for position, s in enumerate(segments, start=1):
+        if s["booked_by"] != BOOKED_BY_COMPANY:
+            continue
+        seq = s["seq"]
+        old_pick = before.picks.get(seq)
+        unchanged_leg = seq in old_by_seq and _same_segment(old_by_seq[seq], s)
+        if seq in ticketed and old_pick is not None:
+            picks[seq] = old_pick
+            continue
+        pick = sent.get(seq)
+        if unchanged_leg and old_pick is not None and (pick is None or _pick_key(pick) == _pick_key(old_pick)):
+            picks[seq] = old_pick
+            continue
+        if pick is None:
+            leg_name = "the trip" if len(segments) == 1 else f"leg {position}"
+            raise HTTPException(status_code=422, detail=f"Choose a flight, train or bus for {leg_name}")
+        picks[seq] = validate_one_pick(
+            pick, seq=seq, mode=_mode(s["mode"]), count=len(segments), day=s.get("travel_date"), position=position
+        )
 
     travel_type = _mode(data.travel_type) or TravelRequestTravelType.NON_PROJECT.value
     if travel_type not in TRAVEL_TYPE_LABELS:
@@ -804,6 +877,11 @@ async def plan_travel_edit(
 
     after = SimpleNamespace(
         booked_by=booked_by,
+        leg_booking=booking,
+        seq_map=seq_map,
+        next_leg_seq=next_seq,
+        to_self=to_self,
+        to_company=to_company,
         trip_type=trip_type,
         travel_mode=mode,
         from_city=from_city,
@@ -842,8 +920,9 @@ def _pick_key(pick: dict | None) -> tuple:
         " ".join(str(pick.get("note") or "").split()),
         tuple(clean_time_windows(pick.get("time_windows"))),
         tuple(clean_bus_types(pick.get("bus_types"))),
-        str(pick.get("leave_after") or ""),
-        str(pick.get("reach_by") or ""),
+        # "YYYY-MM-DDTHH:MM", whatever zone came with it (replies sent "+05:30" until 14/12/2026).
+        str(pick.get("leave_after") or "")[:16],
+        str(pick.get("reach_by") or "")[:16],
     )
 
 
@@ -866,36 +945,58 @@ def _apply_travel_edit(req: TravelRequest, after: SimpleNamespace, db: AsyncSess
     req.passport_expiry = after.passport_expiry
     req.leg_picks = [after.picks[s["seq"]] for s in after.segments if s["seq"] in after.picks] or None
 
-    # Multi-city legs: the rows kept in order, changed in place (tickets refer to a leg by its number).
+    # Every trip's legs as rows (one-way and round trips too), changed in place by their number —
+    # tickets, choices and agent messages refer to a leg by it — with who books each.
+    from app.services.travel_request_service import leg_rows_for_shape
+
+    rows = leg_rows_for_shape(
+        trip_type=after.trip_type,
+        mode=after.travel_mode,
+        from_city=after.from_city,
+        to_city=after.to_city,
+        travel_date=after.travel_date,
+        return_date=after.return_date,
+        legs=after.legs,
+    )
     existing = {leg.leg_sequence: leg for leg in req.legs or []}
-    if after.trip_type == TripType.MULTI_CITY.value:
-        for seq, leg in enumerate(after.legs, start=1):
-            row = existing.pop(seq, None)
-            values = {
-                "travel_mode": _mode(leg.travel_mode) or after.travel_mode,
-                "from_city": " ".join((leg.from_city or "").split()),
-                "to_city": " ".join((leg.to_city or "").split()),
-                "travel_date": leg.travel_date,
-                "preferred_time": getattr(leg, "preferred_time", None),
-            }
-            if row is None:
-                req.legs.append(TravelRequestLeg(travel_request_id=req.id, leg_sequence=seq, **values))
-            else:
-                for key, value in values.items():
-                    setattr(row, key, value)
-    # Legs past the new last one go; a trip that's no longer multi-city keeps no leg rows.
-    leftover = list(existing.values()) if after.trip_type == TripType.MULTI_CITY.value else list(req.legs or [])
-    for row in leftover:
-        req.legs.remove(row)
+    seq_map = getattr(after, "seq_map", None) or {}
+    booking = getattr(after, "leg_booking", None) or {}
+    kept = set()
+    for row_values in rows:
+        seq = seq_map.get(row_values["seq"], row_values["seq"])
+        values = {
+            "travel_mode": row_values["travel_mode"] or after.travel_mode,
+            "from_city": row_values["from_city"],
+            "to_city": row_values["to_city"],
+            "travel_date": row_values["travel_date"],
+            "preferred_time": row_values["preferred_time"],
+            "booked_by": booking.get(seq, "COMPANY"),
+        }
+        kept.add(seq)
+        row = existing.get(seq)
+        if row is None:
+            req.legs.append(TravelRequestLeg(travel_request_id=req.id, leg_sequence=seq, **values))
+        else:
+            for key, value in values.items():
+                setattr(row, key, value)
+    # Legs that are no longer part of the trip go (their numbers are never handed out again).
+    for seq, row in existing.items():
+        if seq not in kept:
+            req.legs.remove(row)
+    req.next_leg_seq = max(
+        int(getattr(req, "next_leg_seq", None) or 1),
+        int(getattr(after, "next_leg_seq", None) or 1),
+        *(n + 1 for n in kept),
+    )
 
 
 def agent_modes_to_send(req: TravelRequest) -> list[str]:
-    """After an edit of an approved trip the company books: modes with an unbooked leg whose agent
-    has no link in force (a leg changed to a flight on a train-only trip, a trip switched back to
-    company booking). The Travel Desk sends those — the edit doesn't email the agents."""
-    from app.services.travel_request_service import AGENT_MODES, LEGACY_ALL_LEGS, _segments_for_request
+    """After an edit of an approved trip: modes with an unbooked leg the company books whose agent
+    has no link in force (a leg changed to a flight on a train-only trip, a leg switched to company
+    booking). The Travel Desk sends those — the edit doesn't email the agents."""
+    from app.services.travel_request_service import AGENT_MODES, LEGACY_ALL_LEGS, company_segments_of
 
-    if req.booked_by == "SELF" or req.status not in (
+    if req.status not in (
         TravelRequestStatus.APPROVED.value,
         TravelRequestStatus.PARTIALLY_BOOKED.value,
     ):
@@ -906,10 +1007,23 @@ def agent_modes_to_send(req: TravelRequest) -> list[str]:
     ticketed = {t.leg_sequence for t in req.tickets or []}
     wanted = {
         _mode(s["mode"] or req.travel_mode)
-        for s in _segments_for_request(req)
+        for s in company_segments_of(req)
         if s["seq"] not in ticketed and _mode(s["mode"] or req.travel_mode) in AGENT_MODES
     }
     return sorted(wanted - links)
+
+
+def links_to_cancel(req: TravelRequest, links) -> list:
+    """After legs switched to self booking: the agents' links with nothing left to book — a mode
+    with no leg the company books (a link from before agents were split: no such leg at all)."""
+    from app.services.travel_request_service import LEGACY_ALL_LEGS, company_segments_of
+
+    company_modes = {_mode(s["mode"] or req.travel_mode) for s in company_segments_of(req)}
+    return [
+        link
+        for link in links
+        if (not company_modes if link.mode == LEGACY_ALL_LEGS else _mode(link.mode) not in company_modes)
+    ]
 
 
 async def edit_travel_request(
@@ -921,6 +1035,7 @@ async def edit_travel_request(
 
     reason = clean_reason(reason)
     req = check_travel_editable(await load_travel_request(request_id, db), actor_id)
+    await check_no_open_change(req, db)
     after, changes, switch = await plan_travel_edit(req, data, db)
     if not changes:
         raise HTTPException(status_code=422, detail="Nothing was changed")
@@ -928,10 +1043,12 @@ async def edit_travel_request(
     agents_had_it = sorted({link.mode for link in req.live_agent_links})
 
     proof_path = await _save_proof(TRAVEL, req.id, proof)
+    cancelled_modes: list[str] = []
     try:
         _apply_travel_edit(req, after, db)
-        if switch == TO_SELF:
-            # Every agent's link now says the booking for this traveller is no longer valid.
+        if after.to_self:
+            # An agent left with nothing to book: their link now says the booking for this traveller
+            # is no longer valid (all of them when the whole trip is now self booking).
             links = (
                 (
                     await db.execute(
@@ -943,8 +1060,9 @@ async def edit_travel_request(
                 .scalars()
                 .all()
             )
-            for link in links:
+            for link in links_to_cancel(req, links):
                 link.voided_at = now_ist()
+                cancelled_modes.append(link.mode)
         edit = await _record(
             entity_type=TRAVEL,
             entity_id=req.id,
@@ -958,7 +1076,7 @@ async def edit_travel_request(
             switched_to_company=switch == TO_COMPANY,
             db=db,
         )
-        await _tell_traveller(req, changes, reason, switch, db)
+        await _tell_traveller(req, changes, reason, switch, db, after=after)
         await db.commit()
     except Exception:
         await db.rollback()
@@ -970,11 +1088,16 @@ async def edit_travel_request(
     to_send = agent_modes_to_send(fresh)
     admins_emailed = 0
     if switch:
-        if switch == TO_COMPANY:
-            await _tell_travel_desk(fresh, to_send, db)
+        if after.to_company:
+            await _tell_travel_desk(fresh, to_send, db, seqs=after.to_company)
         # One email to every admin (never raises: the edit is saved either way).
         admins_emailed = await email_admins_booking_switched(
-            fresh, to_self=switch == TO_SELF, changes=changes, agents_had_it=agents_had_it, db=db
+            fresh,
+            to_self=switch == TO_SELF,
+            mixed=switch == TO_MIXED,
+            changes=changes,
+            agents_had_it=sorted(cancelled_modes) if switch != TO_SELF else agents_had_it,
+            db=db,
         )
         fresh = await load_travel_request(req.id, db)
     return {
@@ -982,39 +1105,52 @@ async def edit_travel_request(
         "changes": changes,
         "switched_to_self": switch == TO_SELF,
         "switched_to_company": switch == TO_COMPANY,
+        # Some legs switched, and the trip is now booked some legs each way.
+        "switched_legs": switch == TO_MIXED,
         "admins_emailed": admins_emailed,
         "send_to_agents": to_send,
         "request": fresh,
     }
 
 
-async def _tell_travel_desk(req: TravelRequest, to_send: list[str], db) -> None:
-    """A trip switched to company booking once approved: the Travel Desk (HRBPs) sends it to the
-    travel agent — in Travora only. Never raises: the edit is saved either way."""
+async def _tell_travel_desk(req: TravelRequest, to_send: list[str], db, seqs: list[int] | None = None) -> None:
+    """Legs of an approved trip switched to corporate booking: the Travel Desk (HRBPs) sends them to
+    the travel agent — in Travora only. `seqs`: the legs switched (all of them when left out).
+    Never raises: the edit is saved either way."""
     from app.models.auth import Role
-    from app.services.travel_request_service import AGENT_NAMES, segment_mode
+    from app.services.travel_request_service import AGENT_NAMES, company_segments_of, segment_mode
 
     if req.status not in (TravelRequestStatus.APPROVED.value, TravelRequestStatus.PARTIALLY_BOOKED.value):
         return
     try:
-        from app.services.travel_request_service import _segments_for_request
-
         ref = travel_reference(req.id)
         agents = " and the ".join(AGENT_NAMES.get(m, "travel agent") for m in to_send)
-        buses = any(segment_mode(req, s) == "BUS" for s in _segments_for_request(req))
+        ticketed = {t.leg_sequence for t in req.tickets or []}
+        company = [s for s in company_segments_of(req) if s["seq"] not in ticketed]
+        buses = any(segment_mode(req, s) == "BUS" for s in company)
         steps = [f"send it to the {agents}" if agents else None, "book its bus legs" if buses else None]
         todo = " and ".join(s for s in steps if s) or "book it"
         owner = await db.get(User, req.employee_user_id)
         who = (owner.full_name or owner.email) if owner else "the traveller"
+        whole = (req.booked_by or "COMPANY") == "COMPANY" and (seqs is None or len(seqs) == len(company))
+        if whole:
+            title = f"{ref} is now booked by the company"
+            body = f"IT Admin changed {who}'s approved trip {ref} from self booking to corporate booking. "
+        else:
+            switched = [s["label"] for s in company if seqs is None or s["seq"] in seqs]
+            title = f"{ref}: the company now books {'a leg' if len(switched) == 1 else 'some legs'}"
+            body = (
+                f"IT Admin changed who books {who}'s approved trip {ref}: the company now books "
+                f"{_and_list(switched)}; {who} books the rest themselves. "
+            )
         hrbps = (
             (await db.execute(select(User).where(User.role == Role.HRBP_HR, User.is_active.is_(True)))).scalars().all()
         )
         for hrbp in hrbps:
             await create_notification(
                 user_id=hrbp.id,
-                title=f"{ref} is now booked by the company",
-                body=f"IT Admin changed {who}'s approved trip {ref} from self booking to company booking. "
-                f"From the Travel Desk, {todo}.",
+                title=title,
+                body=f"{body}From the Travel Desk, {todo}.",
                 link="/travel-desk",
                 category="ACTION_REQUIRED",
                 db=db,
@@ -1026,13 +1162,61 @@ async def _tell_travel_desk(req: TravelRequest, to_send: list[str], db) -> None:
         logger.exception("Couldn't tell the Travel Desk that TR-%s is now booked by the company", req.id)
 
 
-async def _tell_traveller(req: TravelRequest, changes: list[dict], reason: str, switch: str | None, db) -> None:
+def _and_list(items: list[str]) -> str:
+    items = [i for i in items if i]
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+async def _tell_traveller(
+    req: TravelRequest, changes: list[dict], reason: str, switch: str | None, db, *, after=None
+) -> None:
     """In Travora only — nobody is emailed about an edit (the admins are, separately, on a switch)."""
     ref = travel_reference(req.id)
     # On a switch, the choices of travel it drops or needs go without saying.
-    others = [c for c in changes if c["field"] != "booked_by" and not (switch and c["field"].startswith("pick_"))]
+    others = [c for c in changes if not _switch_change(c, bool(switch))]
     also = f" Also changed: {changes_text(others)}." if others else ""
-    if switch == TO_SELF and req.status == TravelRequestStatus.APPROVED.value:
+    under_way = req.status in (TravelRequestStatus.APPROVED.value, TravelRequestStatus.PARTIALLY_BOOKED.value)
+    to_self = list(getattr(after, "to_self", None) or [])
+    to_company = list(getattr(after, "to_company", None) or [])
+    if switch == TO_MIXED:
+        # Some legs switched, and it's booked both ways now: name them.
+        labels = {seg["seq"]: _seg_label(seg) for seg in (getattr(after, "segments", None) or [])}
+        yours = _and_list([labels.get(seq, "") for seq in to_self])
+        theirs = _and_list([labels.get(seq, "") for seq in to_company])
+        said = []
+        if yours:
+            said.append(f"you now book {yours} yourself")
+        if theirs:
+            said.append(f"the company now books {theirs}")
+        what = _and_list(said)
+        if under_way and to_self:
+            from app.services.self_booked_travel_service import upload_link
+
+            await create_notification(
+                user_id=req.employee_user_id,
+                title=f"{ref}: some legs are now yours to book",
+                body=f"IT Admin changed who books {ref}: {what}. Book your legs, then upload their tickets "
+                f"here. It stays approved.{also} Reason: {reason}",
+                link=upload_link(req.id),
+                category="ACTION_REQUIRED",
+                db=db,
+                send_email=False,
+            )
+            return
+        when = "" if under_way else " once it's approved"
+        await create_notification(
+            user_id=req.employee_user_id,
+            title=f"IT Admin changed your travel request {ref}",
+            body=f"IT Admin changed who books {ref}{when}: {what}.{also} Reason: {reason}",
+            link="/travel-requests",
+            category="CLAIM_UPDATE",
+            db=db,
+            send_email=False,
+        )
+        return
+    if switch == TO_SELF and under_way:
         from app.services.self_booked_travel_service import upload_link
 
         await create_notification(
@@ -1046,11 +1230,11 @@ async def _tell_traveller(req: TravelRequest, changes: list[dict], reason: str, 
             send_email=False,
         )
         return
-    if switch == TO_COMPANY and req.status == TravelRequestStatus.APPROVED.value:
+    if switch == TO_COMPANY and under_way:
         await create_notification(
             user_id=req.employee_user_id,
             title=f"{ref} is now booked by the company",
-            body=f"IT Admin changed {ref} to company booking: the company books your tickets now, so you "
+            body=f"IT Admin changed {ref} to corporate booking: the company books your tickets now, so you "
             f"don't need to book or upload them. It stays approved.{also} Reason: {reason}",
             link="/travel-requests",
             category="CLAIM_UPDATE",
@@ -1060,7 +1244,7 @@ async def _tell_traveller(req: TravelRequest, changes: list[dict], reason: str, 
         return
     extra = {
         TO_SELF: " It's now self booking: once it's approved, you book and upload your tickets.",
-        TO_COMPANY: " It's now company booking: once it's approved, the company books your tickets.",
+        TO_COMPANY: " It's now corporate booking: once it's approved, the company books your tickets.",
     }.get(switch, "")
     await create_notification(
         user_id=req.employee_user_id,
@@ -1080,8 +1264,19 @@ async def travel_edit_form(request_id: int, actor_id: int, db: AsyncSession) -> 
     from app.services.travel_request_service import AGENT_NAMES, _segments_for_request
 
     req = check_travel_editable(await load_travel_request(request_id, db), actor_id)
+    await check_no_open_change(req, db)
     owner = await db.get(User, req.employee_user_id)
-    ticketed = sorted({t.leg_sequence for t in req.tickets or []})
+    # The form numbers the legs 1..N in travel order (plan_travel_edit maps them back to the trip's
+    # own leg numbers, which can have gaps).
+    segments = _segments_for_request(req)
+    position = {s["seq"]: n for n, s in enumerate(segments, start=1)}
+    ticketed = sorted(position[t.leg_sequence] for t in req.tickets or [] if t.leg_sequence in position)
+    multi = req.trip_type == TripType.MULTI_CITY.value
+    legs = sorted(req.legs or [], key=lambda leg: position.get(leg.leg_sequence, 999))
+    picks = []
+    for pick in req.leg_picks or []:
+        if isinstance(pick, dict) and pick.get("seq") in position:
+            picks.append({**pick, "seq": position[pick["seq"]]})
     return {
         "id": req.id,
         "reference": travel_reference(req.id),
@@ -1095,20 +1290,25 @@ async def travel_edit_form(request_id: int, actor_id: int, db: AsyncSession) -> 
         "return_date": req.return_date,
         "legs": [
             {
-                "leg_sequence": leg.leg_sequence,
+                "leg_sequence": position.get(leg.leg_sequence),
                 "travel_mode": leg.travel_mode,
                 "from_city": leg.from_city,
                 "to_city": leg.to_city,
                 "travel_date": leg.travel_date,
                 "preferred_time": leg.preferred_time,
             }
-            for leg in req.legs or []
-        ],
+            for leg in legs
+        ]
+        if multi
+        else [],
         "segments": [
-            {k: s[k] for k in ("seq", "label", "mode", "from_city", "to_city", "travel_date")}
-            for s in _segments_for_request(req)
+            {
+                **{k: s[k] for k in ("label", "mode", "from_city", "to_city", "travel_date", "booked_by")},
+                "seq": position[s["seq"]],
+            }
+            for s in segments
         ],
-        "leg_picks": req.leg_picks or [],
+        "leg_picks": picks,
         "purpose": req.purpose,
         "travel_type": req.travel_type,
         "project_code": req.project_code,
@@ -1119,8 +1319,11 @@ async def travel_edit_form(request_id: int, actor_id: int, db: AsyncSession) -> 
         "passport_number": req.passport_number,
         "passport_expiry": req.passport_expiry,
         "booked_by": req.booked_by or "COMPANY",
+        # Who books each leg, by its place in the form.
+        "leg_booking": [{"seq": position[s["seq"]], "booked_by": s["booked_by"]} for s in segments],
         "booked_legs": ticketed,
-        # Company <-> self booking, either way, while nothing is booked.
+        # Company <-> self booking, either way, for every leg not booked yet (the whole trip while
+        # nothing is booked).
         "can_switch_booking": not ticketed,
         "with_agents": [AGENT_NAMES.get(link.mode, "travel agent") for link in req.live_agent_links],
         "edits": await admin_history(TRAVEL, req.id, db),
@@ -1130,10 +1333,32 @@ async def travel_edit_form(request_id: int, actor_id: int, db: AsyncSession) -> 
 # ------------------------------------------------------------------ the agents' and admins' links
 
 
-def _switch_change(change: dict, switched: bool) -> bool:
-    """Who books the trip, and the choices of travel a switch dropped or asked for."""
+def _seg_label(segment: dict) -> str:
+    from app.services.travel_request_service import leg_label
+
+    return leg_label(segment.get("from_city"), segment.get("to_city"), segment.get("travel_date"))
+
+
+def _switch_change(change: dict, switched: bool, switched_legs: set[str] | None = None) -> bool:
+    """Who books the trip (or a leg of it), and the choices of travel a switch dropped or asked for
+    — on every leg when the whole trip switched, else on the legs switched (`switched_legs`: their
+    numbers, as text)."""
     field = str(change.get("field") or "")
-    return field == "booked_by" or (switched and field.startswith("pick_"))
+    if field == "booked_by" or field.endswith("_booked_by"):
+        return True
+    if not field.startswith("pick_"):
+        return False
+    return switched or field.removeprefix("pick_") in (switched_legs or set())
+
+
+def _switched_legs(changes: list[dict]) -> set[str]:
+    """The legs an edit switched between company and self booking ("leg_7_booked_by" → "7")."""
+    out = set()
+    for c in changes or []:
+        field = str(c.get("field") or "")
+        if field.startswith("leg_") and field.endswith("_booked_by"):
+            out.add(field[len("leg_") : -len("_booked_by")])
+    return out
 
 
 async def trip_changes(request_id: int, db: AsyncSession, *, agent_mode: str | None = None) -> list[dict]:
@@ -1145,7 +1370,10 @@ async def trip_changes(request_id: int, db: AsyncSession, *, agent_mode: str | N
     for edit in reversed(await edits_for(TRAVEL, request_id, db)):
         if agent_mode:
             switched = bool(edit.switched_to_self or edit.switched_to_company)
-            changes = [c for c in changes_for_agent(edit.changes, agent_mode) if not _switch_change(c, switched)]
+            legs = _switched_legs(edit.changes)
+            changes = [
+                c for c in changes_for_agent(edit.changes, agent_mode) if not _switch_change(c, switched, legs)
+            ]
             if not changes:
                 continue
             out.append(

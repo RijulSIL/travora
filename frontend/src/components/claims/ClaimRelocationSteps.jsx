@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import { formatDate, formatDatetime, formatRole, todayIst } from '../../utils/formatters';
 import DateInput from '../ui/DateInput';
+import MyBankDetails from './BankDetails';
 
 /** The trip purpose every relocation claim carries — seeded by backend migration f4c1a7e2b905, see
  * relocation_service.RELOCATION_TRIP_PURPOSE. Relocation has its own form, so the Travel Claim and
@@ -756,6 +757,8 @@ export function RelocationClaimPanel({ relocation, onPreviewEvidence }) {
 /** Step 4: the undertaking, filled in with this claim's origin, destination and amount; accepting
  * it is what submits the claim (the acceptance and its time are saved with the claim). */
 export function RelocationUndertakingStep({ claim, relocation, accepted, onToggle, onBack, onSubmit, submitting }) {
+  // Every claim is paid into the employee's bank account: given here once, then saved for them.
+  const [bankReady, setBankReady] = useState(false);
   return (
     <div className="space-y-6">
       <div className={`${CARD} space-y-4`}>
@@ -783,11 +786,25 @@ export function RelocationUndertakingStep({ claim, relocation, accepted, onToggl
         </label>
       </div>
 
+      <div className={`${CARD} space-y-3`}>
+        <div>
+          <h2 className="text-sm font-bold text-slate-800">Bank account for the payment</h2>
+          <p className="mt-0.5 text-xs text-slate-500">Your claim is paid into this account. It&apos;s saved for your next claims too.</p>
+        </div>
+        <MyBankDetails onReadyChange={setBankReady} />
+      </div>
+
       <div className={`${CARD} flex justify-between`}>
         <button type="button" className={SECONDARY} onClick={onBack}>
           <ArrowLeft size={15} /> Back
         </button>
-        <button type="button" className={PRIMARY} onClick={onSubmit} disabled={submitting || !accepted}>
+        <button
+          type="button"
+          className={PRIMARY}
+          onClick={onSubmit}
+          disabled={submitting || !accepted || !bankReady}
+          title={!bankReady ? 'Save your bank details first' : undefined}
+        >
           <Send size={14} /> {submitting ? 'Submitting...' : 'Submit Claim'}
         </button>
       </div>

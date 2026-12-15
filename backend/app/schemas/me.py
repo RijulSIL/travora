@@ -58,6 +58,19 @@ class TravellerProfileIn(BaseModel):
     id_proof_filename: str | None = Field(default=None, max_length=255)
 
 
+class BankDetailsIn(BaseModel):
+    """The employee's bank account for their claims' payments (bank_details_service): on the Submit
+    step of a claim and My profile. The cancelled cheque / passbook copy is uploaded first (POST
+    /me/bank-details/proof) and referred to by its `ref`."""
+
+    account_holder_name: str = Field(..., max_length=255)
+    bank_name: str = Field("", max_length=255)
+    account_number: str = Field(..., max_length=40)
+    ifsc: str = Field(..., max_length=20)
+    proof_ref: str = Field(..., max_length=80)
+    proof_filename: str | None = Field(default=None, max_length=255)
+
+
 class MeCountsOut(BaseModel):
     """What's waiting on the signed-in user: the sidebar's counts (me_service.build_me_counts)."""
 

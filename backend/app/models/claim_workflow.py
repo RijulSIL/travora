@@ -125,6 +125,11 @@ class ExceptionRequest(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     claim_id: Mapped[int | None] = mapped_column(ForeignKey("claim_drafts.id"), nullable=True, index=True)
     travel_request_id: Mapped[int | None] = mapped_column(ForeignKey("travel_requests.id"), nullable=True, index=True)
+    # Raised by a change to the trip (travel_change_service), not by the trip itself: deciding it
+    # decides the change and never touches the trip. travel_request_id is the trip's either way.
+    travel_change_id: Mapped[int | None] = mapped_column(
+        ForeignKey("travel_request_changes.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     requested_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     # Primary/first type — kept for backward-compat filtering and display where a single
     # label is enough. `exception_types` is the source of truth for what this request covers.

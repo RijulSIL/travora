@@ -271,6 +271,81 @@ async def _travel_stages(db: AsyncSession, clock: _Clock) -> None:
             row.last_notified_at = clock.now
 
 
+# ---------------------------------------------------------------- changes to trips
+
+
+async def _travel_change_stages(db: AsyncSession, clock: _Clock) -> None:
+    """Changes to approved trips (travel_change_service): the same SLA rules as the trips' own steps."""
+    from app.models.travel_change import TravelChangeApprovalStage, TravelChangeStatus, TravelRequestChange
+    from app.services import travel_change_service as changes
+
+    rows = (
+        await db.execute(
+            select(TravelChangeApprovalStage, TravelRequestChange)
+            .join(TravelRequestChange, TravelRequestChange.id == TravelChangeApprovalStage.change_id)
+            .where(
+                TravelChangeApprovalStage.status == ClaimApprovalStageStatus.PENDING.value,
+                TravelChangeApprovalStage.stage_number == TravelRequestChange.current_approval_stage,
+                TravelRequestChange.status == TravelChangeStatus.PENDING.value,
+            )
+        )
+    ).all()
+    if not rows:
+        return
+    cfg = await ws.get_workflow_config(db)
+    for row, change in rows:
+        stage_defs = await ws.travel_stage_defs(change, cfg, db)
+        ref = change.reference
+        link = changes.APPROVALS_LINK
+        recipients = await ws._user_ids_for_exception_role_for_travel(change, row.required_role or "", db)
+        if row.sla_deadline_at is None:
+            _backfill_deadline(row, ws._stage_hours(stage_defs, row.stage_number), clock)
+        if row.last_notified_at is None:
+            row.last_notified_at = clock.now
+
+        if clock.breached(row.sla_deadline_at, row.sla_breached_at):
+            row.sla_breached_at = clock.now
+            stages = await changes.change_stages(change.id, db)
+            later = sorted({s.stage_number for s in stages if s.stage_number > row.stage_number})
+            if later:
+                next_label = next(s.stage_label for s in stages if s.stage_number == later[0])
+                row.status = ws.STAGE_STATUS_SLA_SKIPPED
+                row.decided_at = clock.now
+                row.comment = SKIP_NOTE
+                await _send(
+                    recipients, f"SLA breached: {ref}",
+                    f"You didn't act on {ref} ({row.stage_label}) within its SLA, so it has been passed on to "
+                    f"the next approver ({next_label}).",
+                    link, NotificationCategory.SLA_BREACH.value, db,
+                )
+                await changes.activate_stage(
+                    change, stages, stage_defs, later[0], clock.now, db, note=_passed_on_note(row.stage_label)
+                )
+                await log_event(
+                    entity_type="travel_request", entity_id=str(change.travel_request_id),
+                    action="change_sla_passed_on", actor_id=None,
+                    old={"change_id": change.id, "current_approval_stage": row.stage_number},
+                    new={"change_id": change.id, "stage_number": row.stage_number, "current_approval_stage": later[0]},
+                    db=db,
+                )
+            else:
+                await _send(
+                    recipients, f"SLA breached: {ref}",
+                    f"{ref} ({row.stage_label}) is past its SLA and is still waiting on you. {REMINDER_NOTE}",
+                    link, NotificationCategory.SLA_BREACH.value, db,
+                )
+                row.last_notified_at = clock.now
+            continue
+
+        if row.sla_deadline_at is not None and clock.reminder_due(row.last_notified_at):  # none for "No SLA"
+            await _send(
+                recipients, f"Reminder: {ref} is waiting for your approval",
+                f"{ref} ({row.stage_label}) is still waiting on you.{_deadline_sentence(row.sla_deadline_at)}",
+                link, NotificationCategory.APPROVAL_REQUIRED.value, db,
+            )
+            row.last_notified_at = clock.now
+
+
 # ---------------------------------------------------------------- relocation request stages
 
 
@@ -438,6 +513,7 @@ async def monitor_slas(db: AsyncSession) -> None:
     clock = _Clock(now_ist(), await load_holidays(db))
     await _claim_stages(db, clock)
     await _travel_stages(db, clock)
+    await _travel_change_stages(db, clock)
     await _relocation_stages(db, clock)
     await _exception_steps(db, clock)
     await db.commit()

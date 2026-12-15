@@ -65,10 +65,14 @@ def _build_request_out(req) -> TravelRequestOut:
             from_city=s["from_city"],
             to_city=s["to_city"],
             travel_date=s["travel_date"],
+            booked_by=s.get("booked_by") or "COMPANY",
             ticket=TravelRequestTicketAttachmentOut.model_validate(s["ticket"]) if s["ticket"] else None,
         )
         for s in svc.build_segments_out(req)
     ]
+    from app.services.travel_ticket_task_service import tasks_out
+
+    tout.tasks = tasks_out(req)
     return tout
 
 
@@ -99,6 +103,7 @@ async def create_request(
             leg_picks=body.leg_picks,
             traveller_id=_traveller_id(body),
             booked_by=body.booked_by,
+            leg_booking=body.leg_booking,
             db=db,
         )
     return _build_request_out(row)
@@ -186,10 +191,23 @@ async def create_request_with_exception(
             leg_picks=body.leg_picks,
             traveller_id=_traveller_id(body),
             booked_by=body.booked_by,
+            leg_booking=body.leg_booking,
             justification=body.justification,
             db=db,
         )
     return _build_request_out(row)
+
+
+async def _with_changes(outs: list[TravelRequestOut], db: AsyncSession) -> None:
+    """Each trip's open change (if any) and how many changes it has had (travel_change_service)."""
+    from app.services import travel_change_service as changes
+
+    ids = [o.id for o in outs]
+    open_by_trip = await changes.open_changes_for(ids, db)
+    counts = await changes.change_counts_for(ids, db)
+    for out in outs:
+        out.open_change = changes.open_change_brief(open_by_trip.get(out.id))
+        out.changes_count = counts.get(out.id, 0)
 
 
 @router.get(
@@ -211,6 +229,7 @@ async def my_requests(
             tout.exception = TravelExceptionSummaryOut(**exc_data)
         t_out = TravelRequestTicketAttachmentOut.model_validate(tix) if tix else None
         out.append(TravelRequestListItemOut(request=tout, ticket=t_out))
+    await _with_changes([o.request for o in out], db)
     return out
 
 
@@ -282,7 +301,7 @@ async def desk_queue(
     db: AsyncSession = Depends(get_db),
 ) -> list[DeskQueueItemOut]:
     enriched = await svc.list_pending_travel_requests_for_desk(db)
-    return [
+    out = [
         DeskQueueItemOut(
             request=_build_request_out(e["request"]),
             employee_display_name=e["employee_display_name"],
@@ -290,6 +309,8 @@ async def desk_queue(
         )
         for e in enriched
     ]
+    await _with_changes([o.request for o in out], db)
+    return out
 
 
 @router.get(
@@ -313,7 +334,7 @@ async def desk_all_requests(
         date_to=date_to,
         impact_level=impact_level,
     )
-    return [
+    out = [
         DeskQueueItemOut(
             request=_build_request_out(row["request"]),
             employee_display_name=row["employee_display_name"],
@@ -321,6 +342,8 @@ async def desk_all_requests(
         )
         for row in rows
     ]
+    await _with_changes([o.request for o in out], db)
+    return out
 
 
 @router.get(
@@ -504,10 +527,12 @@ async def get_request(
 ) -> TravelRequestListItemOut:
     role = _role(claims)
     req, tix = await svc.get_travel_request_for_viewer(request_id, int(claims["sub"]), role, db)
-    return TravelRequestListItemOut(
+    out = TravelRequestListItemOut(
         request=_build_request_out(req),
         ticket=TravelRequestTicketAttachmentOut.model_validate(tix) if tix else None,
     )
+    await _with_changes([out.request], db)
+    return out
 
 
 @router.delete(
@@ -711,6 +736,150 @@ async def submit_self_tickets(
         "request": _build_request_out(row).model_dump(mode="json"),
         "claim": SelfTicketClaimOut(**claim).model_dump() if claim else None,
     }
+
+
+# ---- Tickets an approved trip change left to cancel or reschedule (travel_ticket_task_service):
+# company tickets by the Travel Desk (bus tickets, or for an agent), the traveller's own by them.
+
+
+@router.post(
+    "/{request_id}/tasks/{task_id}/cancel",
+    dependencies=[Depends(require_permission("view_travel_desk"))],
+)
+async def desk_cancel_ticket(
+    request_id: int,
+    task_id: int,
+    charges: Annotated[str | None, Form()] = None,
+    note: Annotated[str | None, Form()] = None,
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    from app.services.travel_ticket_task_service import desk_cancel
+
+    task = await desk_cancel(
+        request_id=request_id, task_id=task_id, user_id=int(claims["sub"]), charges=charges, note=note, db=db
+    )
+    req = await svc._reload_travel_request_with_legs(request_id, db)
+    return {"task": task, "request": _build_request_out(req).model_dump(mode="json")}
+
+
+@router.post(
+    "/{request_id}/tasks/{task_id}/reschedule",
+    dependencies=[Depends(require_permission("view_travel_desk"))],
+)
+async def desk_reschedule_ticket(
+    request_id: int,
+    task_id: int,
+    file: Annotated[UploadFile, File(...)],
+    outcome: Annotated[str | None, Form()] = None,
+    charges: Annotated[str | None, Form()] = None,
+    pnr_or_booking_ref: Annotated[str | None, Form()] = None,
+    provider: Annotated[str | None, Form()] = None,
+    notes_for_employee: Annotated[str | None, Form()] = None,
+    ticket_amount: Annotated[str | None, Form()] = None,
+    note: Annotated[str | None, Form()] = None,
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """The new ticket for a rescheduled company leg, with the charges (read it first with
+    /read-ticket and the task's leg_sequence)."""
+    from app.services.travel_ticket_task_service import desk_reschedule
+
+    payload = {
+        "pnr_or_booking_ref": pnr_or_booking_ref,
+        "provider": provider,
+        "notes_for_employee": notes_for_employee,
+        "ticket_amount": ticket_amount,
+    }
+    req, ticket, trip = await desk_reschedule(
+        request_id=request_id, task_id=task_id, user_id=int(claims["sub"]), outcome=outcome, charges=charges,
+        file=file, payload=payload, note=note, db=db,
+    )
+    return {
+        "request": _build_request_out(req).model_dump(mode="json"),
+        "ticket": TravelRequestTicketAttachmentOut.model_validate(ticket).model_dump(mode="json"),
+        "trip_id": trip.id,
+    }
+
+
+@router.post(
+    "/{request_id}/self-tasks/{task_id}/read-ticket",
+    dependencies=[Depends(require_permission("submit_claim"))],
+)
+async def read_own_new_ticket(
+    request_id: int,
+    task_id: int,
+    file: Annotated[UploadFile, File(...)],
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Your new ticket for a leg you're rescheduling: saved and read for you to check, then sent
+    with /self-tasks/{task_id}/reschedule."""
+    from app.services.travel_ticket_task_service import read_own_new_ticket as read
+
+    return await read(request_id=request_id, user_id=int(claims["sub"]), task_id=task_id, file=file, db=db)
+
+
+@router.post(
+    "/{request_id}/self-tasks/{task_id}/cancel",
+    dependencies=[Depends(require_permission("submit_claim"))],
+)
+async def cancel_own_ticket(
+    request_id: int,
+    task_id: int,
+    charges: Annotated[str | None, Form()] = None,
+    receipt: Annotated[UploadFile | None, File()] = None,
+    claim: Annotated[bool, Form()] = False,
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """You cancelled a ticket you booked yourself: the charges (and their receipt when above ₹0).
+    With `claim` the receipt goes in Upload Invoice for your travel claim."""
+    from app.services.travel_ticket_task_service import cancel_own_ticket as cancel
+
+    out = await cancel(
+        request_id=request_id, user_id=int(claims["sub"]), task_id=task_id, charges=charges, receipt=receipt,
+        claim=claim, db=db,
+    )
+    out["request"] = _build_request_out(await svc._reload_travel_request_with_legs(request_id, db)).model_dump(
+        mode="json"
+    )
+    return out
+
+
+@router.post(
+    "/{request_id}/self-tasks/{task_id}/reschedule",
+    dependencies=[Depends(require_permission("submit_claim"))],
+)
+async def reschedule_own_ticket(
+    request_id: int,
+    task_id: int,
+    outcome: Annotated[str | None, Form()] = None,
+    charges: Annotated[str | None, Form()] = None,
+    # The new ticket as /read-ticket saved it, with the details you checked.
+    ticket_ref: Annotated[str | None, Form()] = None,
+    ticket_filename: Annotated[str | None, Form()] = None,
+    pnr: Annotated[str | None, Form()] = None,
+    provider: Annotated[str | None, Form()] = None,
+    amount: Annotated[str | None, Form()] = None,
+    receipt: Annotated[UploadFile | None, File()] = None,
+    claim: Annotated[bool, Form()] = False,
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Your new ticket for a leg you booked yourself, in place of the old one, with the charges (and
+    their receipt when above ₹0). With `claim` the new ticket and the receipt go in Upload Invoice."""
+    from app.services.travel_ticket_task_service import reschedule_own_ticket as reschedule
+
+    out = await reschedule(
+        request_id=request_id, user_id=int(claims["sub"]), task_id=task_id, outcome=outcome, charges=charges,
+        ticket={"ref": ticket_ref, "filename": ticket_filename, "pnr": pnr, "provider": provider, "amount": amount},
+        receipt=receipt, claim=claim, db=db,
+    )
+    out["request"] = _build_request_out(await svc._reload_travel_request_with_legs(request_id, db)).model_dump(
+        mode="json"
+    )
+    return out
 
 
 @router.post(

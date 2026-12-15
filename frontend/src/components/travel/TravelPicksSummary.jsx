@@ -1,5 +1,6 @@
 import { formatWeekdayDate } from '../../utils/formatters';
 import { EYEBROW } from '../approvals/ApprovalDetail';
+import { segmentBooker } from './legBooking';
 import { busTypesText, journeyLines, leaveWindowsText, pickedOptions, RANK } from './travelRequestView';
 
 /*
@@ -11,9 +12,16 @@ import { busTypesText, journeyLines, leaveWindowsText, pickedOptions, RANK } fro
 const MODE_PLURAL = { FLIGHT: 'flights', TRAIN: 'trains', BUS: 'buses' };
 const day = (iso) => (iso ? formatWeekdayDate(String(iso).slice(0, 10)) : '');
 
-/** The ticketable legs, numbered like leg_picks (there and back on a round trip, or each
- * multi-city leg) — each named by its route and date. */
+/** The ticketable legs the company books, by their number (leg_picks use it) — each named by its
+ * route and date. From the request's segments (a leg's number is its own for good, so numbers
+ * can have gaps); worked out from the trip's shape for an older reply without them. A leg the
+ * employee books themselves has no choice to show. */
 function legsOf(request) {
+  if (request.segments?.length) {
+    return request.segments
+      .filter((s) => segmentBooker(s, request) !== 'SELF')
+      .map((s) => ({ seq: s.seq, from: s.from_city, to: s.to_city, date: s.travel_date }));
+  }
   if (request.trip_type === 'MULTI_CITY' && request.legs?.length) {
     return request.legs.map((l, i) => ({ seq: i + 1, from: l.from_city, to: l.to_city, date: l.travel_date }));
   }

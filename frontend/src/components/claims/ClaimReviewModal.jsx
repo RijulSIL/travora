@@ -13,6 +13,7 @@ import {
 
 import ClaimStatusBadge from '../ui/ClaimStatusBadge';
 import ReimbursementCategoryBadge from '../ui/ReimbursementCategoryBadge';
+import { ClaimBankAccount } from './BankDetails';
 import ClaimInvoiceList from './ClaimInvoiceList';
 import ClaimSummaryDetails from './ClaimSummaryDetails';
 import { EditedByAdminNote } from '../admin/AdminEditParts';
@@ -280,7 +281,7 @@ export default function ClaimReviewModal({ claimId, onClose }) {
             <div className="h-9 w-40 animate-pulse rounded-lg bg-slate-100" />
           )}
           <div className="flex shrink-0 items-center gap-2">
-            {/* The claim summary PDF (totals, taxes, a row per invoice, then the bills), from any tab. */}
+            {/* The claim summary PDF (the expense statement with any policy exceptions, then the bills), from any tab. */}
             {claim ? (
               <ClaimSummaryButton
                 claimId={claim.id}
@@ -336,12 +337,15 @@ export default function ClaimReviewModal({ claimId, onClose }) {
                 />
               ) : null}
 
+              {/* Which account it's paid into: in full for Finance and the employee, bank + last 4 digits otherwise. */}
+              {activeTab === 'summary' && claim.status !== 'DRAFT' ? <ClaimBankAccount claimId={claim.id} /> : null}
+
               {activeTab === 'invoices' ? (
                 <div className="space-y-2.5">
                   {linkedInvoices.length || claim.vehicle_trips?.length ? (
                     <div className="flex items-center justify-between gap-3 rounded-xl border border-brand/20 bg-brand/5 px-3.5 py-2.5">
                       <p className="text-xs text-slate-600">
-                        The expense statement &amp; payment voucher, every invoice&apos;s taxes, then the bills, in one PDF.
+                        The expense statement &amp; payment voucher, with any policy exceptions marked, then the bills, in one PDF.
                       </p>
                       <ClaimSummaryButton
                         claimId={claim.id}

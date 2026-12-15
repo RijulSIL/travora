@@ -20,8 +20,9 @@ import {
   today,
 } from '../../components/home/HomeParts';
 import { AdminSection, CompanyReports, FinanceSection, TeamSection } from '../../components/home/RoleSections';
+import OwnTicketTasksDialog from '../../components/travel/OwnTicketTasksDialog';
 import SelfTicketUploadDialog from '../../components/travel/SelfTicketUploadDialog';
-import { awaitingSelfTickets } from '../../components/travel/selfTickets';
+import { awaitingSelfTickets, ownTicketTasks } from '../../components/travel/selfTickets';
 import { useApprovalQueues } from '../../components/home/useApprovalQueues';
 import { requestRoute, useOwnHome } from '../../components/home/useOwnHome';
 import { useSetPageTitle } from '../../context/PageTitleContext';
@@ -116,6 +117,8 @@ export default function HomeDashboard() {
   const closeLimits = useCallback(() => setLimitsOpen(false), []);
   // An approved self-booked trip whose tickets are being uploaded from Home, or null.
   const [uploadFor, setUploadFor] = useState(null);
+  // A trip whose change left them their own tickets to cancel or rebook.
+  const [ticketTasksFor, setTicketTasksFor] = useState(null);
 
   const own = useOwnHome(profile);
   const queues = useApprovalQueues(profile, role);
@@ -143,6 +146,19 @@ export default function HomeDashboard() {
         action: { label: 'Upload tickets', onClick: () => setUploadFor(t.request) },
       }),
     );
+    (own.ticketChanges || []).forEach((request) => {
+      const count = ownTicketTasks(request).length;
+      mine.push({
+        key: `tc-${request.id}`,
+        icon: Ticket,
+        iconTone: 'amber',
+        title: `Update your tickets: TR-${String(request.id).padStart(4, '0')}`,
+        sub: `Your change was approved: ${count} ${count === 1 ? 'ticket' : 'tickets'} you booked yourself to cancel or rebook`,
+        when: 'Now',
+        whenTone: 'amber',
+        action: { label: 'Update tickets', onClick: () => setTicketTasksFor(request) },
+      });
+    });
     own.sentBack.forEach(({ claim, note }) =>
       mine.push({
         key: `sb-${claim.id}`,
@@ -280,6 +296,15 @@ export default function HomeDashboard() {
     <div className="flex flex-col gap-4">
       <HomeHeader firstName={firstName} summary={summary} profile={profile} onOpenLimits={() => setLimitsOpen(true)} />
       <MyLimitsModal open={limitsOpen} onClose={closeLimits} />
+      {ticketTasksFor ? (
+        <OwnTicketTasksDialog
+          request={ticketTasksFor}
+          onClose={() => {
+            setTicketTasksFor(null);
+            own.reload();
+          }}
+        />
+      ) : null}
       {uploadFor ? (
         <SelfTicketUploadDialog
           request={uploadFor}

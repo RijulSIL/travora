@@ -1,16 +1,20 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeftRight, ChevronDown, Clock, Plus, Send, ShieldAlert, Ticket, UploadCloud, X } from 'lucide-react';
+import { ArrowLeftRight, ChevronDown, Clock, PencilLine, Plus, Send, ShieldAlert, Ticket, UploadCloud, X } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 
 import { RELOCATION_PURPOSE } from '../../components/claims/ClaimRelocationSteps';
 import TicketPreviewDrawer from '../../components/ui/TicketPreviewDrawer';
 import { EntitlementChips, TravelRequestDetail, TravelRequestRow, TripDetail, TripRow } from '../../components/travel/TravelRequestList';
 import { claimWindow, claimWindowDays, describeRequest } from '../../components/travel/travelRequestView';
-import { awaitingSelfTickets } from '../../components/travel/selfTickets';
+import { awaitingSelfTickets, ownTicketTasks } from '../../components/travel/selfTickets';
+import OwnTicketTasksDialog from '../../components/travel/OwnTicketTasksDialog';
 import LegPicker, { pickDone, segmentComplete } from '../../components/travel/LegPicker';
+import { bookedByOptions, COMPANY, legBookingPayload, MIXED, SELF, whoBooksLeg } from '../../components/travel/legBooking';
 import SelfTicketUploadDialog from '../../components/travel/SelfTicketUploadDialog';
+import ChangeTripDialog from '../../components/travel/ChangeTripDialog';
+import { canAskForChange } from '../../components/travel/tripChange';
 import { EMPTY_TRAVELLER_ID, MealChoice, TravellerIdFields, travellerIdErrors } from '../../components/travel/TravellerId';
 import {
   CapsPanel,
@@ -18,6 +22,7 @@ import {
   FIELD,
   FlightNote,
   LABEL,
+  LegBookerSwitch,
   MODES,
   PolicyChips,
   RouteLine,
@@ -76,10 +81,6 @@ const TRIP_TYPES = [
   { value: 'ONE_WAY', label: 'One way' },
   { value: 'ROUND_TRIP', label: 'Round trip' },
   { value: 'MULTI_CITY', label: 'Multi-city' },
-];
-const BOOKED_BY = [
-  { value: 'COMPANY', label: 'Company booking' },
-  { value: 'SELF', label: 'Self booking' },
 ];
 const TRAVEL_TYPES = [
   { value: 'NON_PROJECT', label: 'Non-project' },
@@ -165,6 +166,12 @@ export default function TravelRequestsPage() {
   const [confirmCancelId, setConfirmCancelId] = useState(null);
   // An approved self-booked request whose tickets are being uploaded, or null.
   const [uploadFor, setUploadFor] = useState(null);
+  // A trip whose approved change left the traveller their own tickets to cancel or rebook.
+  const [ticketTasksFor, setTicketTasksFor] = useState(null);
+  // An approved or booked trip the traveller is asking to change, or null; and a counter that
+  // reloads the opened trips' changes after one is sent or withdrawn.
+  const [changeFor, setChangeFor] = useState(null);
+  const [changesKey, setChangesKey] = useState(0);
   const [searchParams, setSearchParams] = useSearchParams();
   const [expandedIds, setExpandedIds] = useState(() => new Set());
   // Only one row's ticket picker is ever open at a time — id of that request, or null.
@@ -364,8 +371,10 @@ export default function TravelRequestsPage() {
   }, [modalOpen]);
 
   // Who books the tickets: the company (the travel agent, once approved) or the employee, who
-  // follows the self-booked approval route and uploads their tickets once it's approved.
-  const [bookedBy, setBookedBy] = useState('COMPANY');
+  // uploads their tickets once it's approved — for the whole trip, or chosen per leg (MIXED, with
+  // each leg's choice in legBooking: { [leg index]: COMPANY | SELF }).
+  const [bookedBy, setBookedBy] = useState(COMPANY);
+  const [legBooking, setLegBooking] = useState({});
 
   const resetTraveller = () => {
     setTravellerId(EMPTY_TRAVELLER_ID);
@@ -373,7 +382,8 @@ export default function TravelRequestsPage() {
     setMeal('');
     setPassport({ number: '', expiry: '' });
     setShowIdErrors(false);
-    setBookedBy('COMPANY');
+    setBookedBy(COMPANY);
+    setLegBooking({});
   };
   const pickSegments = useMemo(() => {
     const v = form.values;
@@ -386,6 +396,22 @@ export default function TravelRequestsPage() {
           ];
     return raw.map((seg, i) => ({ ...seg, key: `${i}|${seg.mode}|${(seg.from || '').trim().toLowerCase()}|${(seg.to || '').trim().toLowerCase()}|${seg.date}` }));
   }, [form.values]);
+  // "Choose per leg" is for a round trip or a multi-city trip (even while only its first leg is
+  // in); a one-way trip is simply corporate booking again.
+  const oneWay = form.values.trip_type === 'ONE_WAY';
+  useEffect(() => {
+    if (bookedBy === MIXED && oneWay) setBookedBy(COMPANY);
+  }, [bookedBy, oneWay]);
+  const legBooker = (i) => whoBooksLeg(bookedBy, legBooking, i);
+  const setLegBooker = (i, who) => setLegBooking((prev) => ({ ...prev, [i]: who }));
+  // Who books is chosen beside each leg (its dates on a round trip, its row on a multi-city trip).
+  const perLeg = bookedBy === MIXED;
+  // Chosen per leg, a multi-city leg's Corporate booking / Self booked switch sits on a line under it.
+  const legGrid = 'sm:grid-cols-[26px_118px_minmax(0,1fr)_minmax(0,1fr)_138px_28px]';
+  // The legs the company books each need a flight / train / bus choice (numbered as on the trip).
+  const companyPickSegments = pickSegments
+    .map((seg, i) => ({ ...seg, index: i, count: pickSegments.length }))
+    .filter((seg) => legBooker(seg.index) === COMPANY);
   const showExpenseLimits = modalOpen;
 
   useEffect(() => {
@@ -467,6 +493,7 @@ export default function TravelRequestsPage() {
     if (!uploadParam || loading) return;
     const match = rows.find(({ request }) => String(request.id) === uploadParam);
     if (match && awaitingSelfTickets(match.request)) setUploadFor(match.request);
+    else if (match && ownTicketTasks(match.request).length) setTicketTasksFor(match.request);
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
@@ -484,6 +511,28 @@ export default function TravelRequestsPage() {
     } catch {
       // The list refreshes on the next visit; the tickets are already saved.
     }
+  }
+
+  // A change was sent (or withdrawn): the trip's row and its changes load again.
+  async function onChangesChanged() {
+    setChangesKey((k) => k + 1);
+    try {
+      await loadAll();
+    } catch {
+      // The list refreshes on the next visit; the change is already saved.
+    }
+  }
+
+  function onChangeSubmitted(change) {
+    setChangeFor(null);
+    setExpandedIds((prev) => new Set(prev).add(change.travel_request_id));
+    showToast(
+      change.status === 'PENDING_EXCEPTION'
+        ? `Change ${change.change_number} sent. Your level needs flights approved first, so it went to the exception route.`
+        : `Change ${change.change_number} sent for approval. Your trip stays as it is until it’s approved.`,
+      'success',
+    );
+    onChangesChanged();
   }
 
   useEffect(() => {
@@ -578,6 +627,8 @@ export default function TravelRequestsPage() {
     const legs = form.values.trip_type === 'MULTI_CITY'
       ? form.values.legs.filter(l => l.from_city && l.to_city && l.travel_date)
       : [];
+    // The legs sent, in order, with their place on the form (legs are numbered 1..N as sent).
+    const sentLegs = pickSegments.map((seg, index) => ({ seg, index })).filter((x) => segmentComplete(x.seg));
     return {
       trip_type: form.values.trip_type,
       travel_mode: form.values.trip_type === 'MULTI_CITY' ? (legs[0]?.travel_mode || 'FLIGHT') : form.values.travel_mode,
@@ -590,17 +641,17 @@ export default function TravelRequestsPage() {
       purpose: form.values.purpose || null,
       notes: form.values.notes || null,
       legs,
-      // Already booked by the employee: there's no flight, train or bus to choose.
-      leg_picks:
-        bookedBy === 'SELF'
-          ? []
-          : pickSegments.filter(segmentComplete).map((seg, i) => ({ seq: i + 1, ...(legPicks[seg.key] || {}) })),
+      // A leg the employee books has no flight, train or bus to choose.
+      leg_picks: sentLegs
+        .map((x, n) => ({ ...x, seq: n + 1 }))
+        .filter((x) => legBooker(x.index) === COMPANY)
+        .map((x) => ({ seq: x.seq, ...(legPicks[x.seg.key] || {}) })),
       id_name: travellerId.id_name.trim(),
       id_type: travellerId.id_type,
       id_proof_ref: travellerId.id_proof_ref,
       id_proof_filename: travellerId.id_proof_filename,
       save_id_to_profile: idDiffersFromSaved && saveIdToProfile,
-      booked_by: bookedBy,
+      ...legBookingPayload(bookedBy, legBooking, sentLegs.map((x) => x.index)),
       meal_preference: meal,
       passport_number: tidyPassport(passport.number) || null,
       passport_expiry: tidyPassport(passport.number) && passport.expiry ? passport.expiry : null,
@@ -622,7 +673,7 @@ export default function TravelRequestsPage() {
     try {
       if (!form.validateAll()) return;
       if (form.values.trip_type === 'MULTI_CITY' && form.values.legs.some((_, i) => legDateError(form.values.legs, i))) return;
-      if (bookedBy !== 'SELF' && pickSegments.some((seg) => !segmentComplete(seg) || !pickDone(legPicks[seg.key], seg))) {
+      if (companyPickSegments.some((seg) => !segmentComplete(seg) || !pickDone(legPicks[seg.key], seg))) {
         setShowPickErrors(true);
         pickerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return;
@@ -944,6 +995,18 @@ export default function TravelRequestsPage() {
                             <UploadCloud size={13} /> Upload tickets
                           </button>
                         ) : null}
+                        {ownTicketTasks(request).length ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setTicketTasksFor(request);
+                            }}
+                            className="relative z-[1] inline-flex h-7 items-center gap-1 rounded-lg bg-amber-500 px-2.5 text-[11.5px] font-bold text-white hover:bg-amber-600"
+                          >
+                            <Ticket size={13} /> Update tickets
+                          </button>
+                        ) : null}
                         {canClaim ? (
                           <button
                             type="button"
@@ -1021,8 +1084,19 @@ export default function TravelRequestsPage() {
                       chain={request.id in chains ? chains[request.id] : undefined}
                       onViewTicket={viewTicket}
                       onViewDocument={viewSupportingDocument}
+                      onChangesChanged={onChangesChanged}
+                      changesKey={changesKey}
                       footer={
                         <>
+                          {canAskForChange(request, rv) ? (
+                            <button
+                              type="button"
+                              onClick={() => setChangeFor(request)}
+                              className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11.5px] font-bold text-slate-700 hover:bg-slate-50"
+                            >
+                              <PencilLine size={13} /> Request a change
+                            </button>
+                          ) : null}
                           {rv.needsTickets ? (
                             <button
                               type="button"
@@ -1030,6 +1104,15 @@ export default function TravelRequestsPage() {
                               className="inline-flex h-7 items-center gap-1 rounded-lg bg-brand px-2.5 text-[11.5px] font-bold text-white hover:bg-brand/90"
                             >
                               <UploadCloud size={13} /> Upload tickets
+                            </button>
+                          ) : null}
+                          {ownTicketTasks(request).length ? (
+                            <button
+                              type="button"
+                              onClick={() => setTicketTasksFor(request)}
+                              className="inline-flex h-7 items-center gap-1 rounded-lg bg-amber-500 px-2.5 text-[11.5px] font-bold text-white hover:bg-amber-600"
+                            >
+                              <Ticket size={13} /> Update tickets
                             </button>
                           ) : null}
                           {rv.cancellable ? (
@@ -1154,9 +1237,20 @@ export default function TravelRequestsPage() {
         />
       ) : null}
 
+      {ticketTasksFor ? (
+        <OwnTicketTasksDialog
+          request={ticketTasksFor}
+          onClose={() => {
+            setTicketTasksFor(null);
+            onTicketsSubmitted();
+          }}
+        />
+      ) : null}
       {uploadFor ? (
         <SelfTicketUploadDialog request={uploadFor} onClose={() => setUploadFor(null)} onSubmitted={onTicketsSubmitted} />
       ) : null}
+
+      {changeFor ? <ChangeTripDialog request={changeFor} onClose={() => setChangeFor(null)} onSubmitted={onChangeSubmitted} /> : null}
 
       {/* Modal: New Request Dialog */}
       {modalOpen ? createPortal(
@@ -1171,9 +1265,11 @@ export default function TravelRequestsPage() {
               <div className="min-w-0">
                 <h2 id="new-travel-request-title" className="text-[17px] font-extrabold text-ink">New travel request</h2>
                 <p className="mt-0.5 text-[12.5px] text-slate-500">
-                  {bookedBy === 'SELF'
+                  {bookedBy === SELF
                     ? 'Tickets are to be uploaded by you upon approval of this request.'
-                    : 'Tickets will be arranged by the Travel Desk upon approval of this request.'}
+                    : bookedBy === MIXED
+                      ? 'Upon approval, you upload the tickets for the legs you book; the Travel Desk arranges the rest.'
+                      : 'Tickets will be arranged by the Travel Desk upon approval of this request.'}
                 </p>
                 <PolicyChips limits={policyLimits} />
               </div>
@@ -1196,14 +1292,16 @@ export default function TravelRequestsPage() {
                     <span className={LABEL}>Mode of ticket booking</span>
                     <SegButtons
                       label="Mode of ticket booking"
-                      options={BOOKED_BY}
+                      options={bookedByOptions(oneWay ? 1 : 2)}
                       value={bookedBy}
                       onChange={setBookedBy}
                     />
                     <p className="mt-1 text-[11px] text-slate-500">
-                      {bookedBy === 'SELF'
+                      {bookedBy === SELF
                         ? 'Kindly upload your tickets upon approval of this request. The booking will be confirmed thereafter.'
-                        : 'Tickets will be booked by the travel agent upon approval of this request.'}
+                        : bookedBy === MIXED
+                          ? 'Choose Corporate booking or Self booked for each leg below. Upload the tickets for your self-booked legs upon approval; the travel agent books the rest.'
+                          : 'Tickets will be booked by the travel agent upon approval of this request.'}
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2.5">
@@ -1279,7 +1377,14 @@ export default function TravelRequestsPage() {
                       ) : null}
                       <div className="grid gap-3 sm:grid-cols-2">
                         <div>
-                          <label htmlFor="tr-date" className={LABEL}>{form.values.trip_type === 'ROUND_TRIP' ? 'Going on' : 'Travel date'}</label>
+                          {perLeg ? (
+                            <div className="mb-[5px] flex items-center justify-between gap-2">
+                              <label htmlFor="tr-date" className="text-xs font-bold text-slate-700">Going on</label>
+                              <LegBookerSwitch label="Who books the onward leg" value={legBooker(0)} onChange={(v) => setLegBooker(0, v)} />
+                            </div>
+                          ) : (
+                            <label htmlFor="tr-date" className={LABEL}>{form.values.trip_type === 'ROUND_TRIP' ? 'Going on' : 'Travel date'}</label>
+                          )}
                           <DateInput
                             id="tr-date"
                             required
@@ -1293,7 +1398,14 @@ export default function TravelRequestsPage() {
                         </div>
                         {form.values.trip_type === 'ROUND_TRIP' ? (
                           <div>
-                            <label htmlFor="tr-return" className={LABEL}>Coming back on</label>
+                            {perLeg ? (
+                              <div className="mb-[5px] flex items-center justify-between gap-2">
+                                <label htmlFor="tr-return" className="text-xs font-bold text-slate-700">Coming back on</label>
+                                <LegBookerSwitch label="Who books the return leg" value={legBooker(1)} onChange={(v) => setLegBooker(1, v)} />
+                              </div>
+                            ) : (
+                              <label htmlFor="tr-return" className={LABEL}>Coming back on</label>
+                            )}
                             <DateInput
                               id="tr-return"
                               required
@@ -1312,7 +1424,7 @@ export default function TravelRequestsPage() {
                   ) : (
                     <div>
                       <RouteLine legs={form.values.legs} />
-                      <div className="hidden grid-cols-[26px_118px_minmax(0,1fr)_minmax(0,1fr)_138px_28px] gap-2 pt-1.5 text-[11px] font-bold text-slate-400 sm:grid" aria-hidden="true">
+                      <div className={`hidden ${legGrid} gap-2 pt-1.5 text-[11px] font-bold text-slate-400 sm:grid`} aria-hidden="true">
                         <span />
                         <span>Mode</span>
                         <span>From</span>
@@ -1325,7 +1437,7 @@ export default function TravelRequestsPage() {
                         return (
                           <div
                             key={i}
-                            className="relative mb-2 grid grid-cols-[26px_minmax(0,1fr)_minmax(0,1fr)_28px] items-center gap-2 rounded-xl border border-slate-200 p-2 sm:mb-0 sm:grid-cols-[26px_118px_minmax(0,1fr)_minmax(0,1fr)_138px_28px] sm:rounded-none sm:border-0 sm:px-0 sm:py-1.5"
+                            className={`relative mb-2 grid grid-cols-[26px_minmax(0,1fr)_minmax(0,1fr)_28px] items-center gap-2 rounded-xl border border-slate-200 p-2 sm:mb-0 ${legGrid} sm:rounded-none sm:border-0 sm:px-0 sm:py-1.5`}
                           >
                             {i > 0 ? <span className="absolute -top-3.5 left-[11px] hidden h-[30px] w-0.5 bg-brand/25 sm:block" aria-hidden="true" /> : null}
                             <span className="relative row-span-3 grid h-6 w-6 place-items-center self-start rounded-full bg-brand/10 text-[11px] font-extrabold text-brand sm:row-span-1 sm:self-center">
@@ -1346,8 +1458,17 @@ export default function TravelRequestsPage() {
                               type="button"
                               aria-label={`Remove leg ${i + 1}`}
                               disabled={form.values.legs.length < 2}
-                              onClick={() => form.handleChange('legs', form.values.legs.filter((_, idx) => idx !== i))}
-                              className="col-start-4 row-start-1 grid h-7 w-7 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-rose-600 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-slate-400 sm:col-start-6"
+                              onClick={() => {
+                                form.handleChange('legs', form.values.legs.filter((_, idx) => idx !== i));
+                                setLegBooking((prev) =>
+                                  Object.fromEntries(
+                                    Object.entries(prev)
+                                      .filter(([k]) => Number(k) !== i)
+                                      .map(([k, v]) => [Number(k) > i ? Number(k) - 1 : Number(k), v]),
+                                  ),
+                                );
+                              }}
+                              className={`col-start-4 row-start-1 grid h-7 w-7 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-rose-600 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-slate-400 sm:col-start-6`}
                             >
                               <X size={14} />
                             </button>
@@ -1387,6 +1508,14 @@ export default function TravelRequestsPage() {
                               value={leg.travel_date}
                               onChange={(e) => updateLeg(i, { travel_date: e.target.value })}
                             />
+                            {perLeg ? (
+                              <LegBookerSwitch
+                                label={`Who books leg ${i + 1}`}
+                                value={legBooker(i)}
+                                onChange={(v) => setLegBooker(i, v)}
+                                className="col-span-3 col-start-2 justify-self-start sm:col-span-4 sm:col-start-2 sm:row-start-2"
+                              />
+                            ) : null}
                             {legDateError(form.values.legs, i) ? (
                               <div className="col-span-4 sm:col-span-6 sm:pl-[34px]">
                                 <FieldError>{legDateError(form.values.legs, i)}</FieldError>
@@ -1426,9 +1555,9 @@ export default function TravelRequestsPage() {
                   {showExpenseLimits ? <CapsPanel limits={cityLimits} loading={limitsLoading} /> : null}
                 </section>
 
-                {bookedBy !== 'SELF' ? (
+                {companyPickSegments.length ? (
                   <div ref={pickerRef}>
-                    <LegPicker segments={pickSegments} picks={legPicks} onChange={setLegPicks} showErrors={showPickErrors} paused={editingCity} />
+                    <LegPicker segments={companyPickSegments} picks={legPicks} onChange={setLegPicks} showErrors={showPickErrors} paused={editingCity} />
                   </div>
                 ) : null}
 

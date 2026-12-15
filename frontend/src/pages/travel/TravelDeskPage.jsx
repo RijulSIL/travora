@@ -8,8 +8,12 @@ import {
 
 import SegmentUploadForm, { EMPTY_UPLOAD_FIELDS, ModeIcon } from '../../components/travel/SegmentUploadForm';
 import RequestTickets, { CARD_EYEBROW } from '../../components/travel/RequestTickets';
+import { companySegments, isMixed, segmentBooker } from '../../components/travel/legBooking';
 import { awaitingSelfTickets } from '../../components/travel/selfTickets';
 import TravellerId from '../../components/travel/TravellerId';
+import TripChangeHistory from '../../components/travel/TripChangeHistory';
+import { TicketTasksSection } from '../../components/travel/TicketTaskForm';
+import { CANCEL, openTasks, taskFormData, whoDoes } from '../../components/travel/ticketTask';
 import { EditedByAdminNote } from '../../components/admin/AdminEditParts';
 import { deskCanCancel, isCancelledBooking } from '../../components/travel/travelRequestView';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
@@ -224,7 +228,10 @@ function sortRows(rows, sortBy) {
 }
 
 function getStatusDetails(status, request = null) {
-  if (awaitingSelfTickets(request)) return { label: 'Approved - Awaiting Employee’s Tickets', bg: 'bg-sky-100 text-sky-800' };
+  // Only the employee's tickets are outstanding: all-self trips, or mixed ones whose company legs are booked.
+  if (awaitingSelfTickets(request) && companySegments(request).every((s) => s.ticket)) {
+    return { label: 'Approved - Awaiting Employee’s Tickets', bg: 'bg-sky-100 text-sky-800' };
+  }
   switch (status) {
     case 'BOOKED':
       return { label: 'Booked', bg: 'bg-emerald-100 text-emerald-800' };
@@ -259,15 +266,16 @@ const AGENTS = {
   TRAIN: { key: 'train', name: 'train agent' },
 };
 
-/** The agents a request's legs go to, in order (a mode appears once however many legs it has). */
+/** The agents a request's company-booked legs go to, in order (a mode appears once however many
+ * legs it has). A leg the employee books themselves goes to nobody. */
 function agentModesOf(request) {
-  const modes = (request.segments || []).map((s) => String(s.mode || request.travel_mode || '').toUpperCase());
+  const modes = companySegments(request).map((s) => String(s.mode || request.travel_mode || '').toUpperCase());
   return Object.keys(AGENTS).filter((mode) => modes.includes(mode));
 }
 
-/** How many of a request's legs no agent books (buses): the Travel Desk books them. */
+/** How many of a request's company-booked legs no agent books (buses): the Travel Desk books them. */
 function deskLegCount(request) {
-  return (request.segments || []).filter((s) => !AGENTS[String(s.mode || request.travel_mode || '').toUpperCase()]).length;
+  return companySegments(request).filter((s) => !AGENTS[String(s.mode || request.travel_mode || '').toUpperCase()]).length;
 }
 
 export default function TravelDeskPage() {
@@ -314,6 +322,8 @@ export default function TravelDeskPage() {
   const [cancelTarget, setCancelTarget] = useState(null);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelling, setCancelling] = useState(false);
+  // The ticket change (cancel / reschedule an old ticket) being saved.
+  const [busyTask, setBusyTask] = useState(null);
 
   const selectedRow = useMemo(() => queue.find((e) => e.request.id === selectedKey) || null, [queue, selectedKey]);
 
@@ -329,8 +339,8 @@ export default function TravelDeskPage() {
       setActiveSegSeq(null);
       return;
     }
-    const segments = selectedRow.request.segments || [];
-    const nextUnticketed = segments.find((s) => !s.ticket);
+    // The next leg the desk books (not one the employee books themselves).
+    const nextUnticketed = companySegments(selectedRow.request).find((s) => !s.ticket);
     setActiveSegSeq(nextUnticketed ? nextUnticketed.seq : null);
   }, [selectedRow]);
 
@@ -631,6 +641,32 @@ export default function TravelDeskPage() {
     }
   }
 
+  /** A rescheduled leg's new ticket, read to fill in its details (the desk's own read-ticket). */
+  async function readTaskTicket(task, file) {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('leg_sequence', String(task.leg_sequence));
+    const { data } = await reimbursementApi.travelReadTicket(selectedRow.request.id, fd);
+    return { pnr: data.pnr, provider: data.provider, amount: data.amount, mismatch: data.mismatch };
+  }
+
+  async function submitTask(task, fields) {
+    if (!selectedRow) return;
+    setBusyTask(task.id);
+    try {
+      const fd = taskFormData(task, fields);
+      if (task.kind === CANCEL) await reimbursementApi.travelDeskCancelTicket(selectedRow.request.id, task.id, fd);
+      else await reimbursementApi.travelDeskRescheduleTicket(selectedRow.request.id, task.id, fd);
+      showToast(task.kind === CANCEL ? 'Marked cancelled — the traveller has been told' : 'New ticket saved — the traveller has been emailed it', 'success');
+      await loadQueue();
+    } catch (err) {
+      const d = err.response?.data?.detail;
+      showToast(typeof d === 'string' ? d : 'Couldn’t save this — try again', 'error');
+    } finally {
+      setBusyTask(null);
+    }
+  }
+
   async function onSendToAgent(mode) {
     const agent = AGENTS[mode];
     if (!selectedRow || !agentEmails[agent.key] || sendingToAgent) return;
@@ -827,6 +863,16 @@ export default function TravelDeskPage() {
                             With agent
                           </span>
                         ) : null}
+                        {row.request.open_change ? (
+                          <span className="inline-flex items-center whitespace-nowrap rounded-full bg-amber-50 px-2 py-0.5 text-[9px] font-bold uppercase tracking-tight text-amber-800">
+                            Change waiting
+                          </span>
+                        ) : null}
+                        {openTasks(row.request.tasks, 'COMPANY').length ? (
+                          <span className="inline-flex items-center whitespace-nowrap rounded-full bg-rose-50 px-2 py-0.5 text-[9px] font-bold uppercase tracking-tight text-rose-700">
+                            Tickets to change
+                          </span>
+                        ) : null}
                       </div>
                     </div>
                   </button>
@@ -977,6 +1023,42 @@ export default function TravelDeskPage() {
 
                 <EditedByAdminNote edits={selectedRow.request.admin_edits} />
 
+                {selectedRow.request.open_change ? (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900">
+                    <b>{selectedRow.request.open_change.reference}</b> is waiting for approval. Until it&apos;s approved, book the trip as it stands below.
+                  </p>
+                ) : null}
+                {selectedRow.request.changes_count || selectedRow.request.open_change ? (
+                  <TripChangeHistory
+                    key={selectedRow.request.id}
+                    requestId={selectedRow.request.id}
+                    viewer="desk"
+                    quiet
+                    refreshKey={(selectedRow.request.tasks || []).filter((t) => t.status === 'OPEN').length}
+                  />
+                ) : null}
+                {(() => {
+                  const tasks = openTasks(selectedRow.request.tasks, 'COMPANY');
+                  const agentModes = selectedRow.request.agent_modes || [];
+                  const withAgents = tasks.filter((t) => whoDoes(t, { agentModes }) !== 'the Travel Desk');
+                  return (
+                    <TicketTasksSection
+                      key={selectedRow.request.id}
+                      tasks={tasks}
+                      title="Tickets to cancel or reschedule"
+                      intro={
+                        withAgents.length
+                          ? `An approved change left these. ${withAgents.length === tasks.length ? 'They’re' : 'Some are'} on the agent’s link — do one here only if the agent can’t. Enter the charges (0 if none).`
+                          : 'An approved change left these. Enter the charges (0 if none).'
+                      }
+                      onRead={readTaskTicket}
+                      onSubmit={submitTask}
+                      busyId={busyTask}
+                      className="rounded-xl border border-amber-200 bg-amber-50/40 p-3"
+                    />
+                  );
+                })()}
+
                 {selectedRow.request.purpose && (
                   <div className="space-y-0.5">
                     <span className="block text-[10px] font-bold text-slate-400 uppercase tracking-wide">Travel Purpose</span>
@@ -1037,7 +1119,31 @@ export default function TravelDeskPage() {
                       </p>
                     ) : null}
 
+                    {isMixed(selectedRow.request) ? (
+                      <p className="text-[11px] text-slate-500">
+                        The employee books{' '}
+                        {selectedRow.request.segments.filter((s) => segmentBooker(s, selectedRow.request) === 'SELF').length === 1
+                          ? 'one leg'
+                          : 'some legs'}{' '}
+                        themselves and uploads those tickets.
+                      </p>
+                    ) : null}
                     {(selectedRow.request.segments || []).map((seg) => {
+                      if (!seg.ticket && segmentBooker(seg, selectedRow.request) === 'SELF') {
+                        // The employee's own leg: nothing for the desk to upload.
+                        return (
+                          <div key={seg.seq} className="rounded-lg border border-sky-100 bg-sky-50/60 p-3 text-[11px] font-bold text-sky-800">
+                            {seg.label} — booked by the employee, waiting for their ticket
+                          </div>
+                        );
+                      }
+                      if (seg.ticket && openTasks(selectedRow.request.tasks).some((t) => t.kind === 'RESCHEDULE' && t.leg_sequence === seg.seq)) {
+                        return (
+                          <div key={seg.seq} className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-[11px] font-bold text-amber-900">
+                            {seg.label} — being rescheduled (PNR {seg.ticket.pnr_or_booking_ref || '—'}); its new ticket goes in with the change above
+                          </div>
+                        );
+                      }
                       if (seg.ticket) {
                         return (
                           <div key={seg.seq} className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 flex items-start gap-2">
@@ -1087,7 +1193,7 @@ export default function TravelDeskPage() {
                     })}
                   </div>
                 ) : (
-                  selectedRow.request.status !== 'PENDING' && selectedRow.request.status !== 'APPROVED' ? (
+                  selectedRow.request.status !== 'PENDING' && selectedRow.request.status !== 'APPROVED' && !openTasks(selectedRow.request.tasks, 'COMPANY').length ? (
                     <div className="mt-5 border-t border-slate-100 pt-4 flex items-start gap-2 rounded-lg bg-slate-50 border border-slate-200/50 p-3 text-xs font-bold text-slate-600">
                       <AlertCircle className="text-slate-400 mt-0.5 shrink-0" size={14} />
                       <span>This request is in status {selectedRow.request.status} and cannot be processed further.</span>
@@ -1231,7 +1337,7 @@ export default function TravelDeskPage() {
                     const isExpanded = expandedAllId === r.id && !cancelledBooking;
                     const struck = cancelledBooking ? 'line-through decoration-slate-500 opacity-50' : '';
                     const ticketCount = (r.segments || []).filter((s) => s.ticket).length;
-                    const opensTickets = ticketCount > 0 || r.booked_by === 'SELF';
+                    const opensTickets = ticketCount > 0 || r.booked_by === 'SELF' || r.booked_by === 'MIXED';
 
                     return (
                       <Fragment key={r.id}>
@@ -1305,9 +1411,14 @@ export default function TravelDeskPage() {
                               </span>
                             ) : null}
                             {cancelledBooking ? <span className="text-[10px] font-semibold text-slate-400">after booking</span> : null}
-                            {r.booked_by === 'SELF' ? (
+                            {r.booked_by === 'SELF' || isMixed(r) ? (
                               <span className="inline-flex items-center whitespace-nowrap rounded-full bg-sky-50 px-2 py-0.5 text-[9px] font-bold uppercase tracking-tight text-sky-700">
-                                Self-booked
+                                {r.booked_by === 'SELF' ? 'Self-booked' : 'Partly self-booked'}
+                              </span>
+                            ) : null}
+                            {r.open_change ? (
+                              <span className="inline-flex items-center whitespace-nowrap rounded-full bg-amber-50 px-2 py-0.5 text-[9px] font-bold uppercase tracking-tight text-amber-800">
+                                Change waiting
                               </span>
                             ) : null}
                             {ticketCount && !cancelledBooking ? (
@@ -1365,6 +1476,12 @@ export default function TravelDeskPage() {
                                 onViewDocument={viewSupportingDocument}
                               />
                             </div>
+                            {/* A booked trip has left the queue: its changes (and what each ticket cost) stay visible here. */}
+                            {r.changes_count || r.open_change ? (
+                              <div className="mt-4 max-lg:sticky max-lg:left-4 max-lg:w-[calc(100vw-4.5rem)]">
+                                <TripChangeHistory key={r.id} requestId={r.id} viewer="desk" quiet />
+                              </div>
+                            ) : null}
                           </td>
                         </tr>
                       ) : null}

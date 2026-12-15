@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import storage as file_storage
 from app.core.database import get_db
 from app.core.rbac import get_current_claims, require_any_permission, require_mfa, require_permission
-from app.schemas.travel_request import LegPickIn, TravelOptionSearchIn, TravelRequestLegIn
+from app.schemas.travel_request import LegBookingIn, LegPickIn, TravelOptionSearchIn, TravelRequestLegIn
 from app.services import admin_edit_service as svc
 
 router = APIRouter(prefix="/admin/request-edits", tags=["admin-request-edits"])
@@ -49,7 +49,10 @@ class TravelRequestEditIn(BaseModel):
     meal_preference: str | None = Field(default=None, max_length=16)
     passport_number: str | None = Field(default=None, max_length=32)
     passport_expiry: date | None = None
+    # COMPANY / SELF for the whole trip, or MIXED with each leg's choice in `leg_booking` (legs
+    # numbered 1..N in travel order, as on the form).
     booked_by: str = Field(default="COMPANY", max_length=16)
+    leg_booking: list[LegBookingIn] = Field(default_factory=list, max_length=50)
 
 
 class BillEditIn(BaseModel):

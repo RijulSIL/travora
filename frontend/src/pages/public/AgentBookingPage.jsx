@@ -5,6 +5,8 @@ import { useParams, useSearchParams } from 'react-router-dom';
 
 import { MessageComposer, MessageThread, OptionsComposer, legHeading, optionParts } from '../../components/agentChat/Conversation';
 import SegmentUploadForm, { EMPTY_UPLOAD_FIELDS, ModeIcon, TravelerPick } from '../../components/travel/SegmentUploadForm';
+import { TicketTasksSection } from '../../components/travel/TicketTaskForm';
+import { CANCEL, taskFormData } from '../../components/travel/ticketTask';
 import { BookingInvalidNotice, TripChanges } from '../../components/travel/TripChanges';
 import useToast from '../../hooks/useToast';
 import { formatDate, formatDatetime, formatWeekdayDate } from '../../utils/formatters';
@@ -136,14 +138,46 @@ export default function AgentBookingPage() {
   const [ticketReads, setTicketReads] = useState({});
   const [busySeq, setBusySeq] = useState(null);
   const [doneBanner, setDoneBanner] = useState(false);
+  // The ticket change (cancel / reschedule) being saved.
+  const [busyTask, setBusyTask] = useState(null);
 
-  async function loadTrip() {
+  // `afterLastTask`: the link closes once a booked trip's last ticket change is done, so a 404 then
+  // means "all done", not "no longer valid".
+  async function loadTrip({ afterLastTask = false } = {}) {
     try {
       const { data } = await axios.get(`${PUBLIC_API_BASE}/${token}`);
       setTrip(data);
       setState('ready');
     } catch {
-      setState('invalid');
+      if (afterLastTask) setDoneBanner(true);
+      else setState('invalid');
+    }
+  }
+
+  /** The new ticket of a rescheduled leg, read to fill in its details (the leg's read-ticket). */
+  async function readTaskTicket(task, file) {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('leg_sequence', String(task.leg_sequence));
+    const { data } = await axios.post(`${PUBLIC_API_BASE}/${token}/read-ticket`, fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return { pnr: data.pnr, provider: data.provider, amount: data.amount, mismatch: data.mismatch };
+  }
+
+  async function submitTask(task, fields) {
+    setBusyTask(task.id);
+    try {
+      const action = task.kind === CANCEL ? 'cancel' : 'reschedule';
+      await axios.post(`${PUBLIC_API_BASE}/${token}/tasks/${task.id}/${action}`, taskFormData(task, fields), {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      showToast(task.kind === CANCEL ? 'Marked cancelled — the company has been told' : 'New ticket saved — the traveller has it', 'success');
+      await loadTrip({ afterLastTask: (trip?.tasks || []).length <= 1 });
+    } catch (err) {
+      showToast(errorText(err, 'Couldn’t save this — try again'), 'error');
+    } finally {
+      setBusyTask(null);
     }
   }
 
@@ -327,7 +361,7 @@ export default function AgentBookingPage() {
       showToast('Ticket uploaded', 'success');
       // The last ticket books the whole trip, and a fully booked trip's link stops working — so
       // reloading through it now would show "no longer valid". Go straight to the thank-you screen.
-      if (data?.status === 'BOOKED') {
+      if (data?.status === 'BOOKED' && !(trip?.tasks || []).length) {
         setDoneBanner(true);
         return;
       }
@@ -340,7 +374,7 @@ export default function AgentBookingPage() {
   }
 
   useEffect(() => {
-    if (trip && !trip.booking_invalid && !trip.switched_to_self && trip.segments?.every((s) => s.ticketed)) {
+    if (trip && !trip.booking_invalid && !trip.switched_to_self && !(trip.tasks || []).length && trip.segments?.every((s) => s.ticketed)) {
       setDoneBanner(true);
     }
   }, [trip]);
@@ -412,7 +446,9 @@ export default function AgentBookingPage() {
 
   const total = trip.segments.length;
   const booked = trip.segments.filter((s) => s.ticketed);
-  const toBook = trip.segments.filter((s) => !s.ticketed);
+  // A leg being rescheduled by a trip change gets its new ticket from "Changes to make".
+  const rescheduling = trip.segments.filter((s) => s.rescheduling);
+  const toBook = trip.segments.filter((s) => !s.ticketed && !s.rescheduling);
 
   return (
     <Shell wide>
@@ -497,7 +533,9 @@ export default function AgentBookingPage() {
                           <CalendarDays size={13} className="text-slate-400" /> {formatDay(seg.travel_date)}
                         </p>
                       </div>
-                      {seg.ticketed ? (
+                      {seg.rescheduling ? (
+                        <span className="flex-none rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">Rescheduling</span>
+                      ) : seg.ticketed ? (
                         <span className="inline-flex flex-none items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
                           <CheckCircle2 size={12} /> Booked
                         </span>
@@ -543,7 +581,7 @@ export default function AgentBookingPage() {
           {/* Right: uploading tickets, or talking to the company about which to book. */}
           <div role="tablist" aria-label="Booking" className="flex gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
             {[
-              ['upload', Upload, 'Upload tickets', toBook.length],
+              ['upload', Upload, 'Upload tickets', toBook.length + (trip.tasks || []).length],
               ['messages', MessageSquare, 'Messages', thread?.messages?.length || 0],
             ].map(([key, Icon, label, count]) => (
               <button
@@ -616,6 +654,16 @@ export default function AgentBookingPage() {
           </section>
         ) : (
         <section aria-label="Upload tickets" className="space-y-3">
+          <TicketTasksSection
+            tasks={trip.tasks || []}
+            title="Changes to make"
+            intro="The trip was changed and approved. Cancel or reschedule these tickets, and enter the charges (0 if there were none)."
+            solid
+            onRead={readTaskTicket}
+            onSubmit={submitTask}
+            busyId={busyTask}
+            className="mb-2"
+          />
           <div className="flex flex-wrap items-end justify-between gap-2">
             <div>
               <h2 className="text-lg font-extrabold text-ink">Upload tickets</h2>
@@ -629,6 +677,13 @@ export default function AgentBookingPage() {
             </span>
           </div>
 
+          {rescheduling.map((seg) => (
+            <div key={seg.seq} className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 text-sm">
+              <Clock size={16} className="flex-none text-amber-600" />
+              <span className="min-w-0 truncate font-semibold text-slate-700">{seg.label}</span>
+              <span className="ml-auto flex-none text-xs font-bold text-amber-800">Being rescheduled — see Changes to make</span>
+            </div>
+          ))}
           {booked.map((seg) => (
             <div key={seg.seq} className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/50 px-4 py-3 text-sm">
               <CheckCircle2 size={16} className="flex-none text-emerald-600" />

@@ -1,15 +1,17 @@
-"""Travel requests the employee books themselves (booked_by = SELF).
+"""Legs the employee books themselves (booked_by = SELF on the leg).
 
-They book first and raise the request without tickets. It's approved on the same Travel requests
-route as a trip the company books (Manager → HRBP → CEO by default, since 08/12/2026; before, it
-had a route of its own, which trips already on it still finish). Once it's fully approved the employee is
-told to upload their tickets: one for every leg of the journey (there and back on a round trip,
-or each multi-city leg). Each ticket is read with Gemini as it's attached, so its booking
-reference, airline/railway/operator and fare fill in; the employee checks every field and then
-submits them all together. That books the trip: each ticket becomes a booked trip (claimable
-after travel, on the normal travel claim) and HRBPs are told the tickets are in. Nothing goes to
-the travel agent, and the Travel Desk doesn't upload or replace these tickets (it can still add
-additional documents).
+Who books is chosen per leg since 14/12/2026 (leg_booking): a trip can be booked wholly by the
+employee (the trip's booked_by is SELF), wholly by the company (COMPANY), or some legs each way
+(MIXED). The employee books their legs first and raises the request without tickets. It's approved
+on the same Travel requests route as any trip (Manager → HRBP → CEO by default, since 08/12/2026;
+before, a wholly self-booked trip had a route of its own, which trips already on it still finish).
+Once it's fully approved the employee is told to upload a ticket for each leg they're booking.
+Each ticket is read with Gemini as it's attached, so its booking reference, airline/railway/
+operator and fare fill in; the employee checks every field and then submits them all together.
+Each ticket becomes a booked trip (claimable after travel, on the normal travel claim), the trip is
+BOOKED once every leg — theirs and the company's — has a ticket, and HRBPs are told the tickets are
+in. Their legs never go to the travel agent, and the Travel Desk doesn't upload or replace these
+tickets (it can still add additional documents).
 
 Requests raised before 23/11/2026 attached their tickets with the request; those are still booked
 straight away on approval.
@@ -32,6 +34,7 @@ from app.core.config import settings
 
 BOOKED_BY_COMPANY = "COMPANY"
 BOOKED_BY_SELF = "SELF"
+BOOKED_BY_MIXED = "MIXED"
 _REF = re.compile(r"^[0-9a-f]{64}\.(pdf|jpg|jpeg|png|heic)$")
 _CONTENT_TYPES = {
     ".pdf": "application/pdf",
@@ -102,25 +105,33 @@ async def clean_self_tickets(
     to_city: str | None = None,
     travel_date=None,
     return_date=None,
+    segments: list[dict] | None = None,
 ) -> list[dict]:
     """Every leg's ticket, checked: the file, its booking reference, who it's with and its fare.
-    Problems name the leg by its route and date ("Delhi → Goa · 04/12/2026")."""
+    `segments`: the legs that need one (each {seq, label}) — the employee's own legs still without a
+    ticket; left out, every leg of the trip shape given. Problems name the leg by its route and date
+    ("Delhi → Goa · 04/12/2026")."""
     from app.services.travel_request_service import leg_label, parse_ticket_amount
 
     by_seq: dict[int, object] = {}
     for t in tickets or []:
         by_seq[int(_field(t, "seq"))] = t
     cleaned = []
-    seqs = expected_ticket_seqs(trip_type, legs)
-    if trip_type == "MULTI_CITY" and legs:
-        names = [leg_label(_field(lg, "from_city"), _field(lg, "to_city"), _field(lg, "travel_date")) for lg in legs]
-    elif trip_type == "ROUND_TRIP":
-        names = [leg_label(from_city, to_city, travel_date), leg_label(to_city, from_city, return_date)]
+    if segments is not None:
+        wanted = [(seg["seq"], seg.get("label") or f"leg {seg['seq']}") for seg in segments]
     else:
-        names = [leg_label(from_city, to_city, travel_date)]
-    for seq in seqs:
+        seqs = expected_ticket_seqs(trip_type, legs)
+        if trip_type == "MULTI_CITY" and legs:
+            names = [
+                leg_label(_field(lg, "from_city"), _field(lg, "to_city"), _field(lg, "travel_date")) for lg in legs
+            ]
+        elif trip_type == "ROUND_TRIP":
+            names = [leg_label(from_city, to_city, travel_date), leg_label(to_city, from_city, return_date)]
+        else:
+            names = [leg_label(from_city, to_city, travel_date)]
+        wanted = [(seq, names[seq - 1] if seq - 1 < len(names) else f"leg {seq}") for seq in seqs]
+    for seq, leg in wanted:
         t = by_seq.get(seq)
-        leg = names[seq - 1] if seq - 1 < len(names) else f"leg {seq}"
         if t is None or not await has_pending_ticket(user_id, _field(t, "ref")):
             raise HTTPException(status_code=422, detail=f"Attach the ticket for {leg}")
         pnr = " ".join(str(_field(t, "pnr_or_booking_ref") or "").split())
@@ -185,15 +196,16 @@ async def attach_self_tickets(req, user_id: int, tickets: list[dict], db: AsyncS
 
 
 async def book_self_booked_trip(req, db: AsyncSession, now: datetime) -> int:
-    """The approved self-booked request is booked: each leg's ticket becomes a booked trip (so it
-    can be claimed after travel) and the request is BOOKED. Returns how many trips were made."""
+    """The employee's uploaded tickets are booked: each leg's ticket without a trip yet becomes a
+    booked trip (so it can be claimed after travel), and the request is BOOKED once every leg has its
+    ticket (PARTIALLY_BOOKED while the company still books some). Returns how many trips were made."""
     from sqlalchemy import select
     from sqlalchemy.orm import selectinload
 
     from app.models.auth import User
     from app.models.travel_booking import TravelMode, TravelTrip, TripStatus
-    from app.models.travel_request import TravelRequest, TravelRequestStatus
-    from app.services.travel_request_service import _segments_for_request, _ticket_for_leg
+    from app.models.travel_request import TravelRequest
+    from app.services.travel_request_service import _compute_booking_status, _segments_for_request, _ticket_for_leg
 
     fresh = (
         await db.execute(
@@ -236,8 +248,14 @@ async def book_self_booked_trip(req, db: AsyncSession, now: datetime) -> int:
         await db.flush()
         ticket.travel_trip_id = trip.id
         made += 1
-    fresh.status = TravelRequestStatus.BOOKED.value
-    req.status = TravelRequestStatus.BOOKED.value
+        # A leg a trip change added goes on the trip's claims not submitted yet.
+        from app.services.travel_change_apply import link_new_leg_to_open_claims
+
+        await link_new_leg_to_open_claims(trip, db)
+    # BOOKED once every leg has its ticket — the company's legs too, on a trip booked both ways.
+    status, _pending = _compute_booking_status(fresh)
+    fresh.status = status
+    req.status = status
     await db.flush()
     return made
 
@@ -255,8 +273,33 @@ async def has_tickets(request_id: int, db: AsyncSession) -> bool:
     return bool(count)
 
 
+def own_segments(req) -> list[dict]:
+    """The legs of `req` the employee books themselves."""
+    from app.services.leg_booking import self_segments
+    from app.services.travel_request_service import _segments_for_request
+
+    return self_segments(_segments_for_request(req))
+
+
+def self_legs_awaiting(req) -> list[dict]:
+    """The employee's own legs that don't have their ticket yet."""
+    ticketed = {getattr(t, "leg_sequence", None) for t in (req.tickets or [])}
+    return [s for s in own_segments(req) if s["seq"] not in ticketed]
+
+
+# Approved trips whose own legs can still be waiting for the employee's tickets (the company may
+# already have booked its legs).
+AWAITING_STATUSES = ("APPROVED", "PARTIALLY_BOOKED")
+
+
+def awaits_own_tickets(req) -> bool:
+    """Whether the approved trip is waiting on tickets for legs the employee books themselves."""
+    return req.status in AWAITING_STATUSES and bool(self_legs_awaiting(req))
+
+
 async def _request_awaiting_tickets(request_id: int, user_id: int, db: AsyncSession):
-    """The employee's own self-booked request, approved and waiting on their tickets."""
+    """The employee's own approved request with legs they book themselves that are waiting on their
+    tickets."""
     from sqlalchemy import select
     from sqlalchemy.orm import selectinload
 
@@ -271,13 +314,13 @@ async def _request_awaiting_tickets(request_id: int, user_id: int, db: AsyncSess
     ).scalar_one_or_none()
     if req is None or req.employee_user_id != user_id:
         raise HTTPException(status_code=404, detail="Travel request not found")
-    if req.booked_by != BOOKED_BY_SELF:
+    if not own_segments(req):
         raise HTTPException(status_code=409, detail="The travel desk books this trip, so it uploads the tickets")
-    if req.tickets or req.status == TravelRequestStatus.BOOKED.value:
-        raise HTTPException(status_code=409, detail="This trip's tickets are already uploaded")
     if req.status in (TravelRequestStatus.PENDING.value, TravelRequestStatus.PENDING_EXCEPTION.value):
         raise HTTPException(status_code=409, detail="You can upload your tickets once the request is fully approved")
-    if req.status != TravelRequestStatus.APPROVED.value:
+    if req.status == TravelRequestStatus.BOOKED.value or not self_legs_awaiting(req):
+        raise HTTPException(status_code=409, detail="This trip's tickets are already uploaded")
+    if req.status not in AWAITING_STATUSES:
         raise HTTPException(status_code=409, detail="This request isn't waiting for tickets")
     return req
 
@@ -318,12 +361,10 @@ async def upload_and_read_ticket(
 ) -> dict:
     """Saves one leg's ticket for the employee to submit with the others, and reads it so its
     details fill in for them to check. A ticket that can't be read is still saved."""
-    from app.services.travel_request_service import _segments_for_request
-
     req = await _request_awaiting_tickets(request_id, user_id, db)
-    segment = next((s for s in _segments_for_request(req) if s["seq"] == leg_sequence), None)
+    segment = next((s for s in self_legs_awaiting(req) if s["seq"] == leg_sequence), None)
     if segment is None:
-        raise HTTPException(status_code=422, detail="That leg isn't part of this request")
+        raise HTTPException(status_code=422, detail="That leg isn't one of yours waiting for a ticket")
     content = await file.read()
     stored = await _save_pending(user_id, file.filename, file.content_type, content)
     read, problem = await _read_ticket(content, stored["content_type"], segment)
@@ -333,14 +374,15 @@ async def upload_and_read_ticket(
 async def submit_self_tickets(
     *, request_id: int, user_id: int, tickets: list, db: AsyncSession, claim_fares: bool = False
 ):
-    """The employee's checked tickets, one for every leg: they go on the request, the trip is
-    booked (each ticket becomes a booked trip), and HRBPs are told the tickets are in. With
-    `claim_fares` the fares are then claimed straight away (claim_ticket_fares) — after the
-    booking is saved, so a claim that can't be made never undoes it.
-    Returns (request, what happened to the claim or None)."""
+    """The employee's checked tickets, one for every leg they book themselves that's still waiting:
+    they go on the request, each becomes a booked trip, the trip is BOOKED once every leg has its
+    ticket (the company's legs too), and HRBPs are told the tickets are in. With `claim_fares` the
+    fares are then claimed straight away (claim_ticket_fares) — after the booking is saved, so a
+    claim that can't be made never undoes it. Returns (request, what happened to the claim or None)."""
     import logging
 
     from app.core.timezone import now_ist
+    from app.models.travel_request import TravelRequestStatus
     from app.services.travel_request_service import (
         _notify_stakeholders_once_booked,
         _reload_travel_request_with_legs,
@@ -348,18 +390,25 @@ async def submit_self_tickets(
 
     req = await _request_awaiting_tickets(request_id, user_id, db)
     cleaned = await clean_self_tickets(
-        user_id, req.trip_type, list(req.legs or []), tickets,
-        from_city=req.from_city, to_city=req.to_city, travel_date=req.travel_date, return_date=req.return_date,
+        user_id, req.trip_type, list(req.legs or []), tickets, segments=self_legs_awaiting(req),
     )
     await attach_self_tickets(req, user_id, cleaned, db)
     await book_self_booked_trip(req, db, now_ist())
-    await _tell_hrbps_tickets_uploaded(req, db)
+    fully_booked = req.status == TravelRequestStatus.BOOKED.value
+    await _tell_hrbps_tickets_uploaded(req, db, fully_booked=fully_booked)
     await db.commit()
-    await _notify_stakeholders_once_booked(req, db)
+    if fully_booked:
+        await _notify_stakeholders_once_booked(req, db)
+        if req.booked_by != BOOKED_BY_SELF:
+            # The company booked some legs too: the admins get the booked email, as when the agent
+            # or the Travel Desk books the last leg (a wholly self-booked trip never emails them).
+            from app.services.admin_travel_email import email_admins_trip_booked
+
+            await email_admins_trip_booked(req.id, db)
     claim = None
     if claim_fares:
         try:
-            claim = await claim_ticket_fares(req.id, user_id, db)
+            claim = await claim_ticket_fares(req.id, user_id, db, seqs=[t["seq"] for t in cleaned])
         except Exception:  # noqa: BLE001 — the trip is booked either way; say the claim wasn't made
             logging.getLogger(__name__).exception("Claiming the fares of travel request %s failed", req.id)
             await db.rollback()
@@ -380,14 +429,15 @@ def _claim_outcome(status: str, message: str, claim=None, claim_id=None) -> dict
     }
 
 
-async def claim_ticket_fares(request_id: int, user_id: int, db: AsyncSession) -> dict:
-    """The fares of a just-booked self-booked trip, claimed straight away (the employee ticked
-    "claim the fares"): each ticket becomes a reviewed Travel invoice at the fare they confirmed,
-    and a travel claim with those invoices and the trip's legs is created and submitted like any
-    other, so it follows the normal claim route (and its policy checks). A claim that can't be
-    submitted as it is (it needs an exception reason, say) is kept as a draft and the employee
-    is told why. Returns {status: submitted | draft | not_created, claim_id, claim_reference,
-    message}."""
+async def claim_ticket_fares(request_id: int, user_id: int, db: AsyncSession, seqs: list[int] | None = None) -> dict:
+    """The fares of the tickets the employee just uploaded for the legs they booked themselves
+    (`seqs`; every one of their legs when left out), claimed straight away (they ticked "claim the
+    fares" — the company pays for the legs it books): each ticket becomes a reviewed Travel invoice
+    at the fare they confirmed, and a travel claim with those invoices and the trip's legs is
+    created and submitted like any other, so it follows the normal claim route (and its policy
+    checks). A claim that can't be submitted as it is (it needs an exception reason, say) is kept
+    as a draft and the employee is told why. Returns {status: submitted | draft | not_created,
+    claim_id, claim_reference, message}."""
     import hashlib
 
     from sqlalchemy import select
@@ -417,8 +467,16 @@ async def claim_ticket_fares(request_id: int, user_id: int, db: AsyncSession) ->
             .execution_options(populate_existing=True)
         )
     ).scalar_one()
-    legs = [(seg, _ticket_for_leg(req, seg["seq"])) for seg in _segments_for_request(req)]
-    if any(t is None or t.travel_trip_id is None for _, t in legs):
+    segments = _segments_for_request(req)
+    if seqs is None:
+        from app.services.leg_booking import self_segments
+
+        chosen = self_segments(segments)
+    else:
+        wanted = set(seqs)
+        chosen = [seg for seg in segments if seg["seq"] in wanted]
+    legs = [(seg, _ticket_for_leg(req, seg["seq"])) for seg in chosen]
+    if not legs or any(t is None or t.travel_trip_id is None for _, t in legs):
         return _claim_outcome("not_created", "The trip isn't fully booked yet, so no claim was created.")
 
     # A ticket already uploaded as an invoice may already be on a claim: never claim it twice.
@@ -539,7 +597,7 @@ async def claim_ticket_fares(request_id: int, user_id: int, db: AsyncSession) ->
     return _claim_outcome("submitted", f"Claim {claim.claim_reference or ''} for {inr} sent for approval.", claim)
 
 
-async def _tell_hrbps_tickets_uploaded(req, db: AsyncSession) -> None:
+async def _tell_hrbps_tickets_uploaded(req, db: AsyncSession, *, fully_booked: bool = True) -> None:
     from sqlalchemy import select
 
     from app.core.timezone import format_date
@@ -558,8 +616,13 @@ async def _tell_hrbps_tickets_uploaded(req, db: AsyncSession) -> None:
         await create_notification(
             user_id=hrbp.id,
             title="Tickets uploaded",
-            body=f"{name} uploaded the tickets for their self-booked trip {trip}. "
-            "The trip is booked; you can see the tickets on the Travel Desk.",
+            body=(
+                f"{name} uploaded the tickets for their self-booked trip {trip}. "
+                "The trip is booked; you can see the tickets on the Travel Desk."
+                if fully_booked
+                else f"{name} uploaded the tickets for the legs they booked themselves on {trip}. "
+                "The legs the company books aren't all booked yet; see them on the Travel Desk."
+            ),
             link=f"/travel-desk?view=all&open={req.id}",
             category="CLAIM_UPDATE",
             db=db,
@@ -593,8 +656,9 @@ def ticket_reminder_text(from_city: str, to_city: str, start, today) -> str:
 
 
 async def remind_pending_ticket_uploads(db: AsyncSession, now: datetime | None = None) -> int:
-    """Reminds each employee whose approved self-booked trip is still waiting for their tickets:
-    once a working day, from 10 am. Stops once the trip is archived. Returns how many were sent."""
+    """Reminds each employee whose approved trip is still waiting for the tickets of legs they book
+    themselves: once a working day, from 10 am. Stops once the trip is archived. Returns how many
+    were sent."""
     from sqlalchemy import func, select
     from sqlalchemy.orm import selectinload
 
@@ -610,13 +674,31 @@ async def remind_pending_ticket_uploads(db: AsyncSession, now: datetime | None =
     now = now or now_ist()
     if now.hour < TICKET_REMINDER_FROM_HOUR or not is_office_hours(now, await load_holidays(db)):
         return 0
+    from sqlalchemy import or_
+
+    from app.models.travel_change import TravelTicketTask
+    from app.services.travel_ticket_task_service import open_tasks
+
+    # And trips whose approved change left the employee their own tickets to cancel or rebook.
+    own_tasks = select(TravelTicketTask.travel_request_id).where(
+        TravelTicketTask.status == "OPEN", TravelTicketTask.booker == BOOKED_BY_SELF
+    )
     waiting = (
         await db.execute(
             select(TravelRequest)
             .options(selectinload(TravelRequest.legs), selectinload(TravelRequest.tickets))
             .where(
-                TravelRequest.booked_by == BOOKED_BY_SELF,
-                TravelRequest.status == TravelRequestStatus.APPROVED.value,
+                or_(
+                    TravelRequest.booked_by.in_([BOOKED_BY_SELF, BOOKED_BY_MIXED]),
+                    TravelRequest.id.in_(own_tasks),
+                ),
+                TravelRequest.status.in_(
+                    [
+                        TravelRequestStatus.APPROVED.value,
+                        TravelRequestStatus.PARTIALLY_BOOKED.value,
+                        TravelRequestStatus.BOOKED.value,
+                    ]
+                ),
             )
         )
     ).scalars().all()
@@ -625,7 +707,8 @@ async def remind_pending_ticket_uploads(db: AsyncSession, now: datetime | None =
     _late, archive_after = claim_windows(await get_workflow_config(db))
     sent = 0
     for req in waiting:
-        if req.tickets:
+        tasks = open_tasks(req, booker=BOOKED_BY_SELF)
+        if not awaits_own_tickets(req) and not tasks:
             continue
         from_city, to_city, start, end = _trip_route_and_dates(req)
         if end is not None and (now.date() - end).days > archive_after:
@@ -640,8 +723,13 @@ async def remind_pending_ticket_uploads(db: AsyncSession, now: datetime | None =
             continue  # approved, or already reminded, today
         await create_notification(
             user_id=req.employee_user_id,
-            title="Reminder: upload your tickets",
-            body=ticket_reminder_text(from_city, to_city, start, now.date()),
+            title="Reminder: update your tickets" if tasks else "Reminder: upload your tickets",
+            body=(
+                f"Your trip TR-{req.id:04d} changed: cancel or rebook the tickets you booked yourself "
+                f"({len(tasks)} to do) and enter any charges."
+                if tasks
+                else ticket_reminder_text(from_city, to_city, start, now.date())
+            ),
             link=link,
             category="ACTION_REQUIRED",
             db=db,

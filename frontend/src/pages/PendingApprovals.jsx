@@ -33,6 +33,7 @@ import {
 } from '../components/approvals/ApprovalQueueParts';
 import { dayOf, daysBetween, today } from '../components/home/HomeParts';
 import TravelApprovalPanel from '../components/travel/TravelApprovalPanel';
+import TravelChangeApprovalPanel, { changeFirstDay, changeShape } from '../components/travel/TravelChangeApprovalPanel';
 import { travelRef } from '../components/travel/travelRequestView';
 import { useSetPageTitle } from '../context/PageTitleContext';
 import { useAsyncAction } from '../hooks/useAsyncAction';
@@ -110,6 +111,12 @@ export default function PendingApprovals() {
   const [travelActing, setTravelActing] = useState(null);
   const [travelRejecting, setTravelRejecting] = useState({});
   const [travelDecided, setTravelDecided] = useState({});
+  // Changes to approved or booked trips, decided in the Travel requests queue (keyed by change id).
+  const [changeRows, setChangeRows] = useState([]);
+  const [changeComments, setChangeComments] = useState({});
+  const [changeActing, setChangeActing] = useState(null);
+  const [changeRejecting, setChangeRejecting] = useState({});
+  const [changeDecided, setChangeDecided] = useState({});
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [now, setNow] = useState(Date.now());
@@ -146,7 +153,10 @@ export default function PendingApprovals() {
       // route's own require_role(...) gate stays a coarser allowlist of roles that *could* ever
       // be configured — this is the finer, live check of whether this role actually is right now.
       if (profile?.approver_scope?.travel_request || profile?.is_acting_delegate) {
-        const resp = await reimbursementApi.travelRequestsManagerPending();
+        const [resp, changes] = await Promise.all([
+          reimbursementApi.travelRequestsManagerPending(),
+          reimbursementApi.travelChangesPending().catch(() => ({ data: [] })),
+        ]);
         setTravelRows((resp.data || []).map(r => ({
           request: r.request,
           employee_display_name: r.employee_display_name,
@@ -155,6 +165,8 @@ export default function PendingApprovals() {
           ticket: null
         })));
         setTravelDecided({});
+        setChangeRows(changes.data || []);
+        setChangeDecided({});
       }
     } catch (e) {
       setError(e?.response?.data?.detail || e.message || 'Failed to load queue');
@@ -236,6 +248,57 @@ export default function PendingApprovals() {
     setTravelRejecting((prev) => ({ ...prev, [request.id]: rejecting }));
   };
 
+  // A change to a trip: decided like a travel request, and stays in place with the outcome.
+  const onApproveChange = async (change) => {
+    setChangeActing(change.id);
+    try {
+      const comment = (changeComments[change.id] || '').trim();
+      const res = await reimbursementApi.travelApproveChange(change.id, { comment: comment || null });
+      const updated = res.data || change;
+      const done = updated.status === 'APPROVED';
+      setChangeRows((prev) => prev.map((c) => (c.id === change.id ? { ...c, ...updated } : c)));
+      setChangeDecided((prev) => ({
+        ...prev,
+        [change.id]: {
+          ok: true,
+          pill: done ? 'Approved → trip changed' : 'Approved → next stage',
+          text: `Approved${comment ? ' with your comment' : ''}. ${
+            done ? `${updated.trip_reference} has been changed, and whoever books each leg is told what to do.` : 'It has moved on to the next approver.'
+          }`,
+        },
+      }));
+      showToast('Change approved', 'success');
+    } catch (e) {
+      showToast(normalizeApiError(e).message, 'error');
+      if (e.response?.status === 409 || e.response?.status === 403) await load();
+    } finally {
+      setChangeActing(null);
+    }
+  };
+
+  const onRejectChange = async (change, reason) => {
+    setChangeActing(change.id);
+    try {
+      const res = await reimbursementApi.travelRejectChange(change.id, { reason });
+      setChangeRows((prev) => prev.map((c) => (c.id === change.id ? { ...c, ...(res.data || {}) } : c)));
+      setChangeDecided((prev) => ({
+        ...prev,
+        [change.id]: { ok: false, pill: 'Rejected', text: `Rejected. ${change.employee_name || 'The employee'} has been told why; the trip stays as it was.` },
+      }));
+      showToast('Change rejected', 'success');
+    } catch (e) {
+      showToast(normalizeApiError(e).message, 'error');
+      if (e.response?.status === 409 || e.response?.status === 403) await load();
+    } finally {
+      setChangeActing(null);
+    }
+  };
+
+  const openChange = (change, rejecting) => {
+    setExpanded((prev) => ({ ...prev, [`change_${change.id}`]: true }));
+    setChangeRejecting((prev) => ({ ...prev, [change.id]: rejecting }));
+  };
+
   // A decided relocation stays in place (with its updated route and the outcome) until the queue
   // is next loaded, so the approver sees what happened instead of the row just vanishing.
   const markRelocationDecided = (row, summary, decision) => {
@@ -315,9 +378,14 @@ export default function PendingApprovals() {
       categoryFilter === 'ALL' ? true : (row.reimbursement_category || 'TRAVEL') === categoryFilter;
     return matchSla && matchCategory && amount >= min && amount <= max;
   });
+  // Trips and changes to trips together, by the day they travel (a change: the first day it touches).
   const sortedTravel = useMemo(
-    () => [...travelRows].sort((a, b) => (dayOf(travelShape(a.request).first) || 0) - (dayOf(travelShape(b.request).first) || 0)),
-    [travelRows],
+    () =>
+      [
+        ...travelRows.map((item) => ({ type: 'trip', item, day: dayOf(travelShape(item.request).first) })),
+        ...changeRows.map((change) => ({ type: 'change', change, day: dayOf(changeFirstDay(change)) })),
+      ].sort((a, b) => (a.day || 0) - (b.day || 0)),
+    [travelRows, changeRows],
   );
   const sortedRelocations = useMemo(
     () => [...relocationRows].sort((a, b) => new Date(relocationDeadline(a) || a.created_at) - new Date(relocationDeadline(b) || b.created_at)),
@@ -326,7 +394,7 @@ export default function PendingApprovals() {
 
   const counts = {
     claims: rows.length,
-    travel: travelRows.filter((r) => !travelDecided[r.request.id]).length,
+    travel: travelRows.filter((r) => !travelDecided[r.request.id]).length + changeRows.filter((c) => !changeDecided[c.id]).length,
     relocation: relocationRows.filter((r) => !relocationDecided[r.id]).length,
   };
   counts.all = visibleQueues.reduce((sum, key) => sum + counts[key], 0);
@@ -494,6 +562,84 @@ export default function PendingApprovals() {
     );
   };
 
+  const changeRow = (change, labelled = false) => {
+    const key = `change_${change.id}`;
+    const busy = changeActing === change.id;
+    const decision = changeDecided[change.id];
+    const first = changeFirstDay(change);
+    const startDay = dayOf(first);
+    const inDays = startDay ? daysBetween(today(), startDay) : null;
+    const shape = changeShape(change);
+    return (
+      <QueueRow
+        key={key}
+        wideLead={labelled}
+        lead={<DateBox value={first} />}
+        main={
+          <>
+            <RowTitle>
+              {kindPill('travel', labelled)}
+              <Pill tone="violet">Change {change.change_number}</Pill>
+              {shape.stops.length ? <RouteLine stops={shape.stops} modes={shape.modes} /> : null}
+              <DecidedPill decision={decision} />
+            </RowTitle>
+            <RowSub>
+              {change.reference} · {change.employee_name || '—'}
+              {change.impact_level_code ? ` (${change.impact_level_code})` : ''}
+              {change.trip?.purpose ? ` · ${change.trip.purpose}` : ''}
+            </RowSub>
+            <RowChips>
+              {(change.summary || []).slice(0, 2).map((line) => (
+                <Pill key={line} tone="slate" wrap>
+                  {line}
+                </Pill>
+              ))}
+              {(change.summary || []).length > 2 ? <Pill tone="slate">+{change.summary.length - 2} more</Pill> : null}
+              {inDays != null && inDays <= 3 && inDays >= 0 ? <Pill tone="sky">{inDays === 0 ? 'Travels today' : `Travels in ${inDays} day${inDays > 1 ? 's' : ''}`}</Pill> : null}
+              <PassedOverNote stages={change.sla_passed_over} />
+            </RowChips>
+          </>
+        }
+        side={change.created_at ? <span className="text-[11.5px] text-slate-500">Asked {ago(change.created_at)}</span> : null}
+        actions={
+          <>
+            <DetailsButton open={Boolean(expanded[key])} onClick={() => toggle(key)} />
+            <button
+              type="button"
+              disabled={busy || Boolean(decision)}
+              className={BTN_OK}
+              onClick={() => {
+                openChange(change, false);
+                onApproveChange(change);
+              }}
+            >
+              <Check size={13} /> Approve
+            </button>
+            <button type="button" disabled={busy || Boolean(decision)} className={BTN_NO} onClick={() => openChange(change, true)}>
+              <X size={13} /> Reject
+            </button>
+          </>
+        }
+        panel={
+          expanded[key] ? (
+            <TravelChangeApprovalPanel
+              change={change}
+              comment={changeComments[change.id] || ''}
+              onCommentChange={(value) => setChangeComments((prev) => ({ ...prev, [change.id]: value }))}
+              rejecting={Boolean(changeRejecting[change.id])}
+              onRejectingChange={(value) => setChangeRejecting((prev) => ({ ...prev, [change.id]: value }))}
+              busy={busy}
+              decided={decision}
+              onApprove={() => onApproveChange(change)}
+              onReject={(reason) => onRejectChange(change, reason)}
+              now={now}
+            />
+          ) : null
+        }
+      />
+    );
+  };
+
   const relocationRow = (row, labelled = false) => {
     const key = `relocation_${row.id}`;
     const deadline = relocationDeadline(row);
@@ -589,7 +735,11 @@ export default function PendingApprovals() {
   const allItems = [
     ...(visibleQueues.includes('claims') ? sortedClaims.map((r) => ({ kind: 'claims', at: new Date(r.sla_deadline_at || 8.64e15).getTime(), node: () => claimRow(r, true) })) : []),
     ...(visibleQueues.includes('travel')
-      ? sortedTravel.map((item) => ({ kind: 'travel', at: (dayOf(travelShape(item.request).first) || new Date(8.64e15)).getTime(), node: () => travelRow(item, true) }))
+      ? sortedTravel.map((t) => ({
+          kind: 'travel',
+          at: (t.day || new Date(8.64e15)).getTime(),
+          node: () => (t.type === 'change' ? changeRow(t.change, true) : travelRow(t.item, true)),
+        }))
       : []),
     ...(visibleQueues.includes('relocation')
       ? sortedRelocations.map((row) => ({ kind: 'relocation', at: new Date(relocationDeadline(row) || row.created_at).getTime(), node: () => relocationRow(row, true) }))
@@ -721,9 +871,9 @@ export default function PendingApprovals() {
 
       {tab === 'travel' ? (
         <section aria-label="Travel requests waiting" className="overflow-hidden rounded-[14px] border border-slate-200 bg-white">
-          {loading && !travelRows.length ? loadingNote : null}
-          {!loading && !travelRows.length ? <Empty title="No travel requests waiting" text="You're all caught up." /> : null}
-          {sortedTravel.map((item) => travelRow(item))}
+          {loading && !sortedTravel.length ? loadingNote : null}
+          {!loading && !sortedTravel.length ? <Empty title="No travel requests waiting" text="You're all caught up." /> : null}
+          {sortedTravel.map((t) => (t.type === 'change' ? changeRow(t.change) : travelRow(t.item)))}
         </section>
       ) : null}
 

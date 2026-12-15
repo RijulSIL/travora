@@ -40,6 +40,33 @@ export function SegButtons({ label, options, value, onChange, stretch = false })
   );
 }
 
+/** Who books one leg (when that's chosen per leg): a small Corporate booking / Self booked switch
+ * with the leg (wording: user, 14/12/2026). */
+export function LegBookerSwitch({ label, value, onChange, className = '' }) {
+  const bookers = [
+    { value: 'COMPANY', label: 'Corporate booking' },
+    { value: 'SELF', label: 'Self booked' },
+  ];
+  return (
+    <div role="group" aria-label={label} className={`inline-flex w-fit flex-none gap-0.5 rounded-[9px] bg-slate-100 p-0.5 ${className}`}>
+      {bookers.map((b) => {
+        const on = value === b.value;
+        return (
+          <button
+            key={b.value}
+            type="button"
+            aria-pressed={on}
+            onClick={() => onChange(b.value)}
+            className={`rounded-[7px] px-2.5 py-[5px] text-[11.5px] font-bold transition-colors ${on ? 'bg-white text-ink shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+          >
+            {b.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** Level, flights and train classes from the travel policy in force (/me/policy-limits). */
 export function PolicyChips({ limits }) {
   if (!limits) return null;

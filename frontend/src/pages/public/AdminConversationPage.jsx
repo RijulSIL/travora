@@ -365,7 +365,9 @@ export default function AdminConversationPage() {
                           <CalendarDays size={13} className="text-slate-400" /> {formatWeekdayDate(seg.travel_date) || 'Date to be confirmed'}
                         </p>
                         <p className="mt-1 text-[11px] font-semibold text-slate-400">
-                          Booked by the {seg.booked_by === 'DESK' ? 'Travel Desk' : (BOOKER[seg.mode] || 'travel agent').toLowerCase()}
+                          {seg.booked_by === 'SELF'
+                            ? 'Booked by the traveller'
+                            : `Booked by the ${seg.booked_by === 'DESK' ? 'Travel Desk' : (BOOKER[seg.mode] || 'travel agent').toLowerCase()}`}
                         </p>
                       </div>
                       {seg.ticketed ? (

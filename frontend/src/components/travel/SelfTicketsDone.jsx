@@ -64,7 +64,7 @@ function ClaimOutcome({ claim, onLeave }) {
   );
 }
 
-export default function SelfTicketsDone({ request, segments, tickets, claim, onDone }) {
+export default function SelfTicketsDone({ request, segments, tickets, claim, onDone, fullyBooked = true }) {
   const doneRef = useRef(null);
   useEffect(() => {
     doneRef.current?.focus();
@@ -86,10 +86,11 @@ export default function SelfTicketsDone({ request, segments, tickets, claim, onD
         <div className="flex flex-col items-center text-center" role="status">
           <AnimatedCheck size={68} className="text-brand" />
           <h2 id="self-ticket-done-title" className="st-rise mt-4 text-[19px] font-extrabold leading-tight text-ink" style={rise(650)}>
-            Your trip is booked
+            {fullyBooked ? 'Your trip is booked' : 'Your tickets are in'}
           </h2>
           <p className="st-rise mt-1.5 max-w-[420px] text-[12.5px] leading-relaxed text-slate-500" style={rise(720)}>
             Your tickets are saved and HR has been told they&apos;re in.
+            {fullyBooked ? null : ' The company is still booking the rest of your trip.'}
             {claim ? null : ' Claim the fares on a travel claim after you travel.'}
           </p>
         </div>

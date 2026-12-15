@@ -7,9 +7,11 @@ import { reimbursementApi } from '../../services/reimbursementApi';
 import { useAuthStore } from '../../store/authStore';
 import { formatWeekdayDate } from '../../utils/formatters';
 import LegPicker, { pickDone, segmentComplete, shiftJourney } from '../travel/LegPicker';
+import { bookedByOptions, COMPANY, legBookingPayload, MIXED, SELF, whoBooksLeg } from '../travel/legBooking';
 import { ID_TYPES, MealChoice } from '../travel/TravellerId';
-import { EYEBROW, FIELD, LABEL, MODES, SegButtons } from '../travel/TravelRequestFormParts';
-import { busTypesText, journeyLines, MODE_NAME, pickedOptions } from '../travel/travelRequestView';
+import { EYEBROW, FIELD, LABEL, LegBookerSwitch, MODES, SegButtons } from '../travel/TravelRequestFormParts';
+import { MODE_NAME, pickSummary } from '../travel/travelRequestView';
+import useCitySuggestions from '../travel/useCitySuggestions';
 import DateInput from '../ui/DateInput';
 import { ChangeList, EditHistory, REASON_MIN, ReasonAndProof, apiError } from './AdminEditParts';
 
@@ -19,11 +21,14 @@ import { ChangeList, EditHistory, REASON_MIN, ReasonAndProof, apiError } from '.
  * server). The request keeps its status and approval route, and nobody is emailed: the traveller
  * gets a notification in Travora, and the travel agent's and the admins' links list the change.
  *
- * While nothing is booked, who books it can be switched either way, and the admins then get one
- * email about it. To self booking: the agent's link says the booking for that traveller is no
- * longer valid, and the traveller books and uploads their own tickets. To company booking: every
- * leg needs its choice of travel, and an approved trip is then sent to the agent from the Travel
- * Desk (told in Travora). Booked legs are locked, and so is the trip's shape once a leg is booked.
+ * Who books each leg (the company or the traveller) can be switched either way while that leg isn't
+ * booked — for the whole trip, or leg by leg — and the admins then get one email about it. To self
+ * booking: an agent left with nothing to book has their link say the booking for that traveller is
+ * no longer valid, and the traveller books and uploads those tickets. To corporate booking: the leg
+ * needs its choice of travel, and an approved trip is then sent to the agent from the Travel Desk
+ * (told in Travora). Booked legs are locked, and so is the trip's shape once a leg is booked.
+ *
+ * The form numbers legs 1..N in travel order; the server maps them to the trip's own leg numbers.
  *
  * A reason is required; a proof (an image or PDF) is optional. Both go on Audit Logs; everyone
  * else sees "Edited by IT Admin with permission" and which fields changed.
@@ -34,10 +39,6 @@ const TRIP_TYPES = [
   { value: 'ONE_WAY', label: 'One way' },
   { value: 'ROUND_TRIP', label: 'Round trip' },
   { value: 'MULTI_CITY', label: 'Multi-city' },
-];
-const BOOKED_BY = [
-  { value: 'COMPANY', label: 'Company booking' },
-  { value: 'SELF', label: 'Self booking' },
 ];
 const TRAVEL_TYPES = [
   { value: 'NON_PROJECT', label: 'Non-project' },
@@ -53,7 +54,9 @@ const optionText = (o) => (o.label && o.label !== o.value ? `${o.value} — ${o.
 
 function valuesFrom(form) {
   return {
-    booked_by: form.booked_by || 'COMPANY',
+    booked_by: form.booked_by || COMPANY,
+    // Who books each leg: { [leg index]: COMPANY | SELF }.
+    leg_booking: Object.fromEntries((form.leg_booking || []).map((b) => [b.seq - 1, b.booked_by])),
     trip_type: form.trip_type || 'ONE_WAY',
     travel_mode: form.travel_mode || 'FLIGHT',
     from_city: str(form.from_city),
@@ -99,46 +102,6 @@ function segmentsOf(v, id) {
 }
 
 const onlyPick = (pick) => Object.fromEntries(PICK_KEYS.filter((k) => pick?.[k] !== undefined).map((k) => [k, pick[k]]));
-
-/** "IndiGo 6E 6207, 09:30 (and 2 more)", "Leave after Wed, 23/12/2026, 7:00 pm · Reach by …", "Own choice: …" */
-function pickSummary(pick) {
-  if (!pick) return 'No choice made';
-  const options = pickedOptions(pick);
-  if (pick.choice === 'option' && options.length) {
-    const first = options[0];
-    const name = [first.name || first.operator, first.number].filter(Boolean).join(' ');
-    const more = options.length > 1 ? ` (and ${options.length - 1} more)` : '';
-    return `${name}${first.depart_time ? `, ${first.depart_time}` : ''}${more}`;
-  }
-  if (pick.choice === 'own') return `Own choice: ${pick.note || ''}`;
-  const times = journeyLines(pick).join(' · ');
-  if (pick.choice === 'bus') return [times, busTypesText(pick.bus_types)].filter(Boolean).join(' · ');
-  return times || 'No choice made';
-}
-
-function useCitySuggestions(query) {
-  const [options, setOptions] = useState([]);
-  useEffect(() => {
-    let cancelled = false;
-    const t = setTimeout(async () => {
-      if (!query.trim()) {
-        setOptions([]);
-        return;
-      }
-      try {
-        const r = await reimbursementApi.travelCitySuggestions(query, 40);
-        if (!cancelled) setOptions(r.data || []);
-      } catch {
-        if (!cancelled) setOptions([]);
-      }
-    }, 200);
-    return () => {
-      cancelled = true;
-      clearTimeout(t);
-    };
-  }, [query]);
-  return options;
-}
 
 function Locked({ children }) {
   return (
@@ -271,9 +234,35 @@ function EditForm({ row, onEdited }) {
   }
 
   const multi = values.trip_type === 'MULTI_CITY';
-  const self = values.booked_by === 'SELF';
-  const toSelf = form.booked_by !== 'SELF' && self;
-  const toCompany = form.booked_by === 'SELF' && !self;
+  // Who books each leg now, and before this edit.
+  const legBooker = (i) => whoBooksLeg(values.booked_by, values.leg_booking, i);
+  const wasBooker = (i) => whoBooksLeg(form.booked_by === MIXED ? MIXED : form.booked_by, valuesFrom(form).leg_booking, i);
+  const companySegs = segments.filter((_, i) => legBooker(i) === COMPANY);
+  const self = companySegs.length === 0;
+  const after = legBookingPayload(values.booked_by, values.leg_booking, segments.map((_, i) => i)).booked_by;
+  const toSelf = form.booked_by !== SELF && after === SELF;
+  const toCompany = form.booked_by !== COMPANY && after === COMPANY;
+  // Some legs switched, and it's booked both ways (or was, and still is).
+  const legsSwitched = segments.some((_, i) => i < original.length && legBooker(i) !== wasBooker(i));
+  const toMixed = !toSelf && !toCompany && legsSwitched;
+  // Booked legs keep their booker: with any booked, who books is chosen leg by leg.
+  const perLeg = values.booked_by === MIXED || (anyBooked && segments.length > 1);
+  // Chosen per leg, a multi-city leg's Corporate booking / Self booked switch sits on a line under it.
+  const legGrid = 'sm:grid-cols-[26px_118px_minmax(0,1fr)_minmax(0,1fr)_150px_28px]';
+  const bookerBeside = (i, label, className = '') =>
+    booked.has(i + 1) ? (
+      <span className={`text-[11.5px] font-semibold text-slate-600 ${className}`}>
+        {legBooker(i) === SELF ? 'Self booked' : 'Corporate booking'} <Locked>Booked</Locked>
+      </span>
+    ) : (
+      <LegBookerSwitch label={label} value={legBooker(i)} onChange={(v) => setLegBooker(i, v)} className={className} />
+    );
+  const setLegBooker = (i, who) =>
+    setValues((v) => ({
+      ...v,
+      booked_by: MIXED,
+      leg_booking: { ...Object.fromEntries(segments.map((_, idx) => [idx, whoBooksLeg(v.booked_by, v.leg_booking, idx)])), [i]: who },
+    }));
   const approved = form.status === 'APPROVED' || form.status === 'PARTIALLY_BOOKED';
   const who = form.employee_name || row.employee || 'The traveller';
   const set = (patch) => setValues((v) => ({ ...v, ...patch }));
@@ -304,8 +293,8 @@ function EditForm({ row, onEdited }) {
 
   // Legs whose choice is shown to change: a changed leg, one being re-chosen, or one without a choice.
   const isChanged = (seg, i) => seg.key !== original[i]?.key;
-  const pickable = self ? [] : segments.filter((seg, i) => !booked.has(seg.seq) && (isChanged(seg, i) || changingPick.has(i) || !effective[seg.key]));
-  const unchangedPicks = self ? [] : segments.filter((seg) => !pickable.includes(seg));
+  const pickable = companySegs.filter((seg) => !booked.has(seg.seq) && (isChanged(seg, seg.index) || changingPick.has(seg.index) || !effective[seg.key]));
+  const unchangedPicks = companySegs.filter((seg) => !pickable.includes(seg));
 
   const purposes = options.trip_purposes;
   const projects = options.project_codes;
@@ -313,7 +302,7 @@ function EditForm({ row, onEdited }) {
   const missingProject = values.project_code && !projects.some((o) => o.value === values.project_code);
 
   const payload = () => ({
-    booked_by: values.booked_by,
+    ...legBookingPayload(values.booked_by, values.leg_booking, segments.map((_, i) => i)),
     trip_type: values.trip_type,
     travel_mode: multi ? values.legs[0]?.travel_mode || 'FLIGHT' : values.travel_mode,
     from_city: multi ? null : values.from_city.trim() || null,
@@ -321,7 +310,7 @@ function EditForm({ row, onEdited }) {
     travel_date: multi ? null : values.travel_date || null,
     return_date: values.trip_type === 'ROUND_TRIP' ? values.return_date || null : null,
     legs: multi ? values.legs.map((l) => ({ ...l, from_city: l.from_city.trim(), to_city: l.to_city.trim(), preferred_time: l.preferred_time || null })) : [],
-    leg_picks: self ? [] : segments.filter((seg) => effective[seg.key]).map((seg) => ({ ...effective[seg.key], seq: seg.seq })),
+    leg_picks: companySegs.filter((seg) => effective[seg.key]).map((seg) => ({ ...effective[seg.key], seq: seg.seq })),
     purpose: values.purpose || null,
     travel_type: values.travel_type,
     project_code: values.travel_type === 'PROJECT' ? values.project_code || null : null,
@@ -375,12 +364,24 @@ function EditForm({ row, onEdited }) {
       <section className="space-y-2">
         <p className={EYEBROW}>Who books the tickets</p>
         {form.can_switch_booking ? (
-          <SegButtons label="Who books the tickets" options={BOOKED_BY} value={values.booked_by} onChange={(v) => set({ booked_by: v })} />
+          <SegButtons label="Who books the tickets" options={bookedByOptions(segments.length)} value={values.booked_by} onChange={(v) => set({ booked_by: v })} />
+        ) : segments.length === 1 ? (
+          <p className="text-xs text-slate-700">
+            <b>{form.booked_by === SELF ? 'Self booked' : 'Corporate booking'}</b> · <Locked>The ticket is booked, so who books it can&apos;t change</Locked>
+          </p>
         ) : (
           <p className="text-xs text-slate-700">
-            <b>{form.booked_by === 'SELF' ? 'Self booking' : 'Company booking'}</b> · <Locked>Some tickets are booked, so who books it can&apos;t change</Locked>
+            Some tickets are booked: who books a leg can change only while it isn&apos;t booked (beside each leg below).
           </p>
         )}
+        {toMixed ? (
+          <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-900">
+            {approved
+              ? `It stays approved. ${who} is told in Travora which legs they now book and upload, and which the company books; choose how they travel on any leg the company now books.`
+              : `Once it's approved, ${who} books and uploads the legs marked Traveller, and the rest goes to the travel agent.`}{' '}
+            An agent left with no legs to book has their link say the booking is no longer valid. The admins get one email about the switch.
+          </p>
+        ) : null}
         {toSelf ? (
           <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-900">
             {approved
@@ -445,16 +446,22 @@ function EditForm({ row, onEdited }) {
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label htmlFor={`edit-date-${row.id}`} className={LABEL}>
-                  {values.trip_type === 'ROUND_TRIP' ? 'Going on' : 'Travel date'} {booked.has(1) ? <Locked>Booked</Locked> : null}
-                </label>
+                <div className="mb-[5px] flex min-h-[26px] flex-wrap items-center justify-between gap-2">
+                  <label htmlFor={`edit-date-${row.id}`} className="text-xs font-bold text-slate-700">
+                    {values.trip_type === 'ROUND_TRIP' ? 'Going on' : 'Travel date'} {booked.has(1) && !perLeg ? <Locked>Booked</Locked> : null}
+                  </label>
+                  {perLeg && segments.length > 1 ? bookerBeside(0, 'Who books the onward leg') : null}
+                </div>
                 <DateInput id={`edit-date-${row.id}`} className={FIELD} disabled={booked.has(1)} value={values.travel_date} onChange={(e) => set({ travel_date: e.target.value })} />
               </div>
               {values.trip_type === 'ROUND_TRIP' ? (
                 <div>
-                  <label htmlFor={`edit-return-${row.id}`} className={LABEL}>
-                    Coming back on {booked.has(2) ? <Locked>Booked</Locked> : null}
-                  </label>
+                  <div className="mb-[5px] flex min-h-[26px] flex-wrap items-center justify-between gap-2">
+                    <label htmlFor={`edit-return-${row.id}`} className="text-xs font-bold text-slate-700">
+                      Coming back on {booked.has(2) && !perLeg ? <Locked>Booked</Locked> : null}
+                    </label>
+                    {perLeg && segments.length > 1 ? bookerBeside(1, 'Who books the return leg') : null}
+                  </div>
                   <DateInput
                     id={`edit-return-${row.id}`}
                     className={FIELD}
@@ -472,7 +479,7 @@ function EditForm({ row, onEdited }) {
             {values.legs.map((leg, i) => {
               const locked = booked.has(i + 1);
               return (
-                <div key={i} className="grid grid-cols-[26px_minmax(0,1fr)_minmax(0,1fr)_28px] items-center gap-2 sm:grid-cols-[26px_118px_minmax(0,1fr)_minmax(0,1fr)_150px_28px]">
+                <div key={i} className={`grid grid-cols-[26px_minmax(0,1fr)_minmax(0,1fr)_28px] items-center gap-2 ${legGrid}`}>
                   <span className="grid h-6 w-6 place-items-center rounded-full bg-brand/10 text-[11px] font-extrabold text-brand" title={locked ? 'Booked' : undefined}>
                     {locked ? <Lock size={11} /> : i + 1}
                   </span>
@@ -493,8 +500,19 @@ function EditForm({ row, onEdited }) {
                     type="button"
                     aria-label={`Remove leg ${i + 1}`}
                     disabled={anyBooked || values.legs.length < 3}
-                    onClick={() => setValues((v) => ({ ...v, legs: v.legs.filter((_, idx) => idx !== i) }))}
-                    className="col-start-4 row-start-1 grid h-7 w-7 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-rose-600 disabled:opacity-30 sm:col-start-6"
+                    onClick={() =>
+                      setValues((v) => ({
+                        ...v,
+                        legs: v.legs.filter((_, idx) => idx !== i),
+                        // Later legs' bookers move up with them.
+                        leg_booking: Object.fromEntries(
+                          Object.entries(v.leg_booking || {})
+                            .filter(([k]) => Number(k) !== i)
+                            .map(([k, who]) => [Number(k) > i ? Number(k) - 1 : Number(k), who]),
+                        ),
+                      }))
+                    }
+                    className={`col-start-4 row-start-1 grid h-7 w-7 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-rose-600 disabled:opacity-30 sm:col-start-6`}
                   >
                     <X size={14} />
                   </button>
@@ -523,6 +541,7 @@ function EditForm({ row, onEdited }) {
                     value={leg.travel_date}
                     onChange={(e) => updateLeg(i, { travel_date: e.target.value })}
                   />
+                  {perLeg ? bookerBeside(i, `Who books leg ${i + 1}`, 'col-span-3 col-start-2 justify-self-start sm:col-span-4 sm:col-start-2 sm:row-start-2') : null}
                 </div>
               );
             })}
@@ -546,7 +565,7 @@ function EditForm({ row, onEdited }) {
       </section>
 
       {/* Choice of travel */}
-      {!self && segments.length ? (
+      {!self && companySegs.length ? (
         <section className="space-y-2">
           {unchangedPicks.length ? (
             <div className="space-y-1.5">
@@ -701,6 +720,11 @@ function EditForm({ row, onEdited }) {
 
 function savedText(result) {
   const approved = result.status === 'APPROVED' || result.status === 'PARTIALLY_BOOKED';
+  if (result.switched_legs) {
+    return approved
+      ? ' Who books some legs changed: they have been told which legs they book and upload themselves, and which the company books.'
+      : ' Who books some legs changed: once it is approved, they book their legs and the rest goes to the travel agent.';
+  }
   if (result.switched_to_self) {
     return approved
       ? ' It is now self booking: they have been asked to book and upload their tickets, and the agent’s link says the booking for them is no longer valid.'
@@ -708,15 +732,15 @@ function savedText(result) {
   }
   if (result.switched_to_company) {
     return approved
-      ? ' It is now company booking: they no longer book their own tickets, and the Travel Desk has been asked in Travora to send it for booking.'
-      : ' It is now company booking: once it is approved, it goes to the travel agent.';
+      ? ' It is now corporate booking: they no longer book their own tickets, and the Travel Desk has been asked in Travora to send it for booking.'
+      : ' It is now corporate booking: once it is approved, it goes to the travel agent.';
   }
   return '';
 }
 
 function SavedNote({ result, who, onClose }) {
   const toSend = (result.send_to_agents || []).map((m) => AGENT_NAME[m] || 'travel agent');
-  const switched = result.switched_to_self || result.switched_to_company;
+  const switched = result.switched_to_self || result.switched_to_company || result.switched_legs;
   let emailed = ' Nobody was emailed.';
   if (switched) emailed = result.admins_emailed ? ' The admins were emailed about the switch; nobody else was.' : ' The email to the admins couldn’t be sent (check that admins have email addresses); nobody else was emailed.';
   return (

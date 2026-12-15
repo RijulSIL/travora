@@ -6,6 +6,7 @@ import { ApprovalDetailGrid, DetailColumn, EYEBROW, FactGrid, NoticeBox, Outcome
 import ClaimSummaryDetails from '../claims/ClaimSummaryDetails';
 import { RelocationMoveDetails } from '../claims/RelocationApprovalPanel';
 import { TravelTripDetails } from '../travel/TravelApprovalPanel';
+import { changeRouteItems, TravelChangeDetails } from '../travel/TravelChangeApprovalPanel';
 import { adminApi } from '../../services/adminApi';
 import { reimbursementApi } from '../../services/reimbursementApi';
 import { formatDate, formatDatetime, formatRole } from '../../utils/formatters';
@@ -18,7 +19,7 @@ import { formatDate, formatDatetime, formatRole } from '../../utils/formatters';
  * the page already does (`showDetails={false}`, the claim page).
  */
 
-const DETAIL_TITLE = { claim: 'The claim', travel: 'The trip', relocation: 'The move' };
+const DETAIL_TITLE = { claim: 'The claim', travel: 'The trip', relocation: 'The move', travel_change: 'The change' };
 
 /** The item in full, as its approvers see it. */
 export function ItemDetails({ item, details }) {
@@ -30,6 +31,7 @@ export function ItemDetails({ item, details }) {
     return <TravelTripDetails request={details.request} employeeName={details.employee_name} entitlementText={details.entitlement_text} />;
   }
   if (details.kind === 'relocation') return <RelocationMoveDetails row={details.row} />;
+  if (details.kind === 'travel_change') return <TravelChangeDetails change={details.change} />;
   const previewEvidence = async () => {
     try {
       const res = await reimbursementApi.claimRelocationEvidenceBlob(item.item_id);
@@ -77,11 +79,17 @@ export function RequestDetails({ kind, id, summary }) {
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4">
       <ItemDetails item={{ kind, item_id: id, summary }} details={details} />
+      {details?.kind === 'travel_change' ? (
+        <div>
+          <p className={`${EYEBROW} mb-2`}>Approval route</p>
+          <RouteTimeline items={changeRouteItems(details.change, { decided: true })} />
+        </div>
+      ) : null}
     </div>
   );
 }
 
-export const KIND_LABEL = { claim: 'Claim', travel: 'Travel request', relocation: 'Relocation' };
+export const KIND_LABEL = { claim: 'Claim', travel: 'Travel request', relocation: 'Relocation', travel_change: 'Trip change' };
 const MIN_REASON = 10;
 
 const ACTIONS = {
@@ -96,6 +104,7 @@ const APPROVE_ALL_AFTER = {
   claim: 'It stops at Finance, which still records the payment.',
   travel: "It then goes to the travel agent for booking, or, if the employee is booking it themselves, they're asked to upload their tickets.",
   relocation: 'The employee can then raise their relocation claim.',
+  travel_change: 'The trip is then changed, and whoever books each leg is told what to cancel, reschedule or book.',
 };
 
 function actionHint(key, kind) {

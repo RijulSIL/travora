@@ -100,6 +100,12 @@ async def item_details(
                 "entitlement_text": trs.entitlement_note_text(entitlement),
             }
         )
+    if kind == "travel_change":
+        # A change to a trip, as its approvers see it: each leg before → after, the reason and the route.
+        from app.services import travel_change_service as changes
+
+        change = await changes.load_change(item_id, db)
+        return jsonable_encoder({"kind": kind, "change": await changes.change_out(change, db)})
     if kind == "claim":
         from app.api.v1.claim_workflow import claim_detail_payload
         from app.services.workflow_service import get_approval_chain

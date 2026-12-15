@@ -94,6 +94,39 @@ async def _travel(db: AsyncSession, ceo_ids: set[int]) -> int:
     return moved
 
 
+async def _travel_changes(db: AsyncSession, ceo_ids: set[int]) -> int:
+    """Changes to approved trips (travel_change_service): the CEO is asked once per change."""
+    from app.models.travel_change import TravelChangeApprovalStage, TravelChangeStatus, TravelRequestChange
+    from app.services import travel_change_service as changes
+
+    ids = (
+        await db.execute(
+            select(TravelChangeApprovalStage.change_id)
+            .join(TravelRequestChange, TravelRequestChange.id == TravelChangeApprovalStage.change_id)
+            .where(
+                TravelChangeApprovalStage.required_role == CEO,
+                TravelChangeApprovalStage.status == PENDING,
+                TravelRequestChange.status == TravelChangeStatus.PENDING.value,
+            )
+        )
+    ).scalars().all()
+    moved = 0
+    cfg = await ws.get_workflow_config(db)
+    for change_id in sorted(set(ids)):
+        change = await db.get(TravelRequestChange, change_id)
+        number = change.current_approval_stage
+        stages = await changes.change_stages(change.id, db)
+        if not any(s.stage_number == number and s.status == PENDING for s in stages):
+            continue
+        if not ws.ceo_approved_earlier_stage(stages, number, ceo_ids):
+            continue
+        stage_defs = await ws.travel_stage_defs(change, cfg, db)
+        # Skipped, then the next step opens — or, after the last, the change is approved and made.
+        await changes.activate_stage(change, stages, stage_defs, number, ws._now(), db)
+        moved += 1
+    return moved
+
+
 async def _relocation(db: AsyncSession, ceo_ids: set[int]) -> int:
     from app.services import relocation_service
 
@@ -201,6 +234,7 @@ async def skip_repeat_ceo_steps(db: AsyncSession) -> int:
         return 0
     moved = await _claims(db, ceo_ids)
     moved += await _travel(db, ceo_ids)
+    moved += await _travel_changes(db, ceo_ids)
     moved += await _relocation(db, ceo_ids)
     moved += await _exceptions(db, ceo_ids)
     await db.commit()

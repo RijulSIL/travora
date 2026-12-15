@@ -891,6 +891,57 @@ def _expected_leg_count(trip_type: str, return_date: date | None, legs: list | N
     return 1
 
 
+def leg_rows_for_shape(
+    *, trip_type: str, mode: str, from_city, to_city, travel_date, return_date, legs: list | None
+) -> list[dict]:
+    """A trip shape from the form as leg rows, numbered 1..N: one-way → 1 leg, round trip → onward
+    + return (when there's a return date), multi-city → one per leg given. Each: seq, travel_mode,
+    from_city, to_city, travel_date, preferred_time."""
+
+    def value(leg, key):
+        return leg.get(key) if isinstance(leg, dict) else getattr(leg, key, None)
+
+    def clean(text) -> str:
+        return " ".join(str(text or "").split())
+
+    mode_text = str(getattr(mode, "value", mode) or "").upper()
+    if trip_type == TripType.MULTI_CITY.value:
+        return [
+            {
+                "seq": i,
+                "travel_mode": str(getattr(value(leg, "travel_mode"), "value", value(leg, "travel_mode")) or mode_text)
+                .upper(),
+                "from_city": clean(value(leg, "from_city")),
+                "to_city": clean(value(leg, "to_city")),
+                "travel_date": value(leg, "travel_date"),
+                "preferred_time": value(leg, "preferred_time"),
+            }
+            for i, leg in enumerate(legs or [], start=1)
+        ]
+    rows = [
+        {
+            "seq": 1,
+            "travel_mode": mode_text,
+            "from_city": clean(from_city),
+            "to_city": clean(to_city),
+            "travel_date": travel_date,
+            "preferred_time": None,
+        }
+    ]
+    if trip_type == TripType.ROUND_TRIP.value and return_date:
+        rows.append(
+            {
+                "seq": 2,
+                "travel_mode": mode_text,
+                "from_city": clean(to_city),
+                "to_city": clean(from_city),
+                "travel_date": return_date,
+                "preferred_time": None,
+            }
+        )
+    return rows
+
+
 # Bus types a traveler can ask for on a bus leg (buses aren't searched: the desk books them).
 BUS_TYPES = ("AC_SLEEPER", "AC_SEATER", "NON_AC_SLEEPER", "NON_AC_SEATER", "VOLVO")
 
@@ -945,12 +996,16 @@ def validate_leg_picks(
     legs: list | None,
     mode: str | None = None,
     travel_date: date | None = None,
+    only_seqs: set[int] | None = None,
 ) -> list[dict]:
     """One choice per ticketable leg is required: for a flight leg a picked option, or a short note
     saying what they'd like instead; for a train leg (not searched since 2026-11-23) when they can
     leave and/or when they must arrive — at least one — each a date and time (since 2026-12-08;
     before, 6-hour windows);
-    for a bus leg (never searched) the same, and what kind of bus. Returns the cleaned list to store."""
+    for a bus leg (never searched) the same, and what kind of bus. Returns the cleaned list to store.
+
+    Legs are numbered 1..N in the order given (a new trip's). `only_seqs`: just those legs need (and
+    keep) a choice — the ones the company books; a leg the employee books themselves has none."""
     from app.services.travel_option_finder import _clean
 
     count = _expected_leg_count(trip_type, return_date, legs)
@@ -966,6 +1021,8 @@ def validate_leg_picks(
             by_seq[seq] = pick
     cleaned = []
     for seq in range(1, count + 1):
+        if only_seqs is not None and seq not in only_seqs:
+            continue
         pick = by_seq.get(seq)
         leg_name = "the trip" if count == 1 else f"leg {seq}"
         if pick is None:
@@ -1524,14 +1581,14 @@ async def create_travel_request(
     leg_picks: list | None = None,
     traveller_id: dict | None = None,
     booked_by: str | None = None,
+    leg_booking: list | None = None,
     db: AsyncSession,
 ) -> TravelRequest:
     """`traveller_id`: {id_name, id_type, id_proof_ref, id_proof_filename} — all required — plus
     meal_preference, the optional passport_number / passport_expiry, and save_id_to_profile.
-    `booked_by` SELF: the employee booked it themselves and uploads the tickets once it's
-    approved (self_booked_travel_service)."""
-    from app.services.self_booked_travel_service import BOOKED_BY_SELF, clean_booked_by
-
+    Who books the tickets (`booked_by`): COMPANY or SELF for every leg, or MIXED with each leg's own
+    choice in `leg_booking` ([{seq, booked_by}]). The employee books a SELF leg themselves and
+    uploads its ticket once the trip is approved (self_booked_travel_service)."""
     user, mode_val = await _validate_common_travel_request_fields(
         user_id=user_id, travel_mode=travel_mode, travel_date=travel_date, legs=legs, db=db
     )
@@ -1545,10 +1602,9 @@ async def create_travel_request(
         purpose=purpose,
         db=db,
     )
-    booked_by = clean_booked_by(booked_by)
-    # A trip the employee already booked has no flight, train or bus to choose.
-    picks = [] if booked_by == BOOKED_BY_SELF else validate_leg_picks(
-        leg_picks, trip_type=trip_type, return_date=return_date, legs=legs, mode=mode_val, travel_date=travel_date
+    booking, picks = _clean_booking_and_picks(
+        booked_by, leg_booking, leg_picks, trip_type=trip_type, return_date=return_date, legs=legs,
+        mode=mode_val, travel_date=travel_date,
     )
     ident, save_id = await _traveller_details(user_id, traveller_id, db)
 
@@ -1582,7 +1638,7 @@ async def create_travel_request(
         status_value=TravelRequestStatus.PENDING.value,
         leg_picks=picks,
         ident=ident,
-        booked_by=booked_by,
+        leg_booking=booking,
         db=db,
         **details,
     )
@@ -1619,15 +1675,25 @@ async def _insert_travel_request_row(
     legs: list | None,
     leg_picks: list | None = None,
     ident: dict | None = None,
-    booked_by: str = "COMPANY",
+    leg_booking: dict[int, str] | None = None,
     status_value: str,
     db: AsyncSession,
 ) -> TravelRequest:
     """Adds the request and its legs without committing: the caller commits them together with
-    what goes with them (its approval chain, or its exception request)."""
+    what goes with them (its approval chain, or its exception request). Every trip gets its legs
+    as rows (one-way and round trips too), numbered 1..N, each with who books it (`leg_booking`,
+    {seq: COMPANY | SELF}; COMPANY when left out)."""
+    from app.services.leg_booking import BOOKED_BY_COMPANY, summary
+
+    rows = leg_rows_for_shape(
+        trip_type=trip_type, mode=mode_val, from_city=from_city, to_city=to_city,
+        travel_date=travel_date, return_date=return_date, legs=legs,
+    )
+    booking = {r["seq"]: (leg_booking or {}).get(r["seq"], BOOKED_BY_COMPANY) for r in rows}
     row = TravelRequest(
         **(ident or {}),
-        booked_by=booked_by,
+        booked_by=summary(booking.values()),
+        next_leg_seq=len(rows) + 1,
         employee_user_id=user_id,
         trip_type=trip_type,
         travel_mode=mode_val,
@@ -1646,20 +1712,44 @@ async def _insert_travel_request_row(
     await db.flush()  # gives it its id
     await db.refresh(row)  # and loads what the database fills in (created_at, ...) for what follows
 
-    if legs and trip_type == TripType.MULTI_CITY.value:
-        for i, leg in enumerate(legs):
-            db.add(TravelRequestLeg(
-                travel_request_id=row.id,
-                leg_sequence=i+1,
-                travel_mode=leg.travel_mode.upper() if leg.travel_mode else mode_val,
-                from_city=leg.from_city,
-                to_city=leg.to_city,
-                travel_date=leg.travel_date,
-                preferred_time=leg.preferred_time
-            ))
-        await db.flush()
-
+    for leg in rows:
+        if not leg["from_city"] or not leg["to_city"] or leg["travel_date"] is None:
+            continue  # validate_trip_shape already refused this; only defensive
+        db.add(TravelRequestLeg(
+            travel_request_id=row.id,
+            leg_sequence=leg["seq"],
+            travel_mode=leg["travel_mode"] or mode_val,
+            from_city=leg["from_city"],
+            to_city=leg["to_city"],
+            travel_date=leg["travel_date"],
+            preferred_time=leg["preferred_time"],
+            booked_by=booking[leg["seq"]],
+        ))
+    await db.flush()
+    # So what follows in this session (the approval chain, its notifications) sees the legs.
+    await db.refresh(row, ["legs"])
     return row
+
+
+def _clean_booking_and_picks(
+    booked_by, leg_booking, leg_picks, *, trip_type: str, return_date, legs, mode: str, travel_date
+) -> tuple[dict[int, str], list[dict]]:
+    """Who books each leg of a new trip ({seq: COMPANY | SELF}, legs numbered 1..N) and the choices
+    of travel for the legs the company books (a leg the employee books themselves has none)."""
+    from app.services.leg_booking import BOOKED_BY_COMPANY, clean_leg_booking
+
+    count = _expected_leg_count(trip_type, return_date, legs)
+    booking = clean_leg_booking(booked_by, leg_booking, list(range(1, count + 1)))
+    company = {seq for seq, who in booking.items() if who == BOOKED_BY_COMPANY}
+    picks = (
+        validate_leg_picks(
+            leg_picks, trip_type=trip_type, return_date=return_date, legs=legs, mode=mode,
+            travel_date=travel_date, only_seqs=company,
+        )
+        if company
+        else []
+    )
+    return booking, picks
 
 
 async def _reload_travel_request_with_legs(request_id: int, db: AsyncSession) -> TravelRequest:
@@ -1691,14 +1781,13 @@ async def create_travel_request_with_exception(
     leg_picks: list | None = None,
     traveller_id: dict | None = None,
     booked_by: str | None = None,
+    leg_booking: list | None = None,
     justification: str,
     db: AsyncSession,
 ) -> TravelRequest:
     """Same validation as create_travel_request, but when the request is only blocked by a
     policy exception, creates it anyway in PENDING_EXCEPTION status and raises the exception
     request instead of rejecting the submission outright."""
-    from app.services.self_booked_travel_service import BOOKED_BY_SELF, clean_booked_by
-
     await _validate_common_travel_request_fields(
         user_id=user_id, travel_mode=travel_mode, travel_date=travel_date, legs=legs, db=db
     )
@@ -1713,9 +1802,9 @@ async def create_travel_request_with_exception(
         purpose=purpose,
         db=db,
     )
-    clean_by = clean_booked_by(booked_by)
-    picks = [] if clean_by == BOOKED_BY_SELF else validate_leg_picks(
-        leg_picks, trip_type=trip_type, return_date=return_date, legs=legs, mode=mode_val, travel_date=travel_date
+    booking, picks = _clean_booking_and_picks(
+        booked_by, leg_booking, leg_picks, trip_type=trip_type, return_date=return_date, legs=legs,
+        mode=mode_val, travel_date=travel_date,
     )
     ident, save_id = await _traveller_details(user_id, traveller_id, db)
 
@@ -1742,6 +1831,7 @@ async def create_travel_request_with_exception(
             leg_picks=leg_picks,
             traveller_id=traveller_id,
             booked_by=booked_by,
+            leg_booking=leg_booking,
             db=db,
         )
 
@@ -1760,7 +1850,7 @@ async def create_travel_request_with_exception(
         status_value=TravelRequestStatus.PENDING_EXCEPTION.value,
         leg_picks=picks,
         ident=ident,
-        booked_by=clean_by,
+        leg_booking=booking,
         db=db,
         **details,
     )
@@ -1781,14 +1871,26 @@ async def create_travel_request_with_exception(
 _TICKETED_STATUSES = (TravelRequestStatus.BOOKED.value, TravelRequestStatus.PARTIALLY_BOOKED.value)
 
 
-def _compute_booking_status(req: TravelRequest, *, newly_ticketed_seq: int | None = None) -> tuple[str, int]:
-    """BOOKED once every segment has a ticket; PARTIALLY_BOOKED once any has. Additional
-    documents don't count. Returns (status, legs_pending).
+def rescheduling_seqs(req: TravelRequest) -> set[int]:
+    """Legs whose ticket an approved trip change is having rescheduled (an OPEN RESCHEDULE
+    travel_ticket_task): not booked again until the new ticket is in."""
+    from app.services.travel_ticket_task_service import loaded_tasks
 
-    newly_ticketed_seq covers the ticket just added in this session, which req's viewonly
-    relationships don't see until commit."""
+    return {task.leg_sequence for task in loaded_tasks(req) if task.kind == "RESCHEDULE" and task.status == "OPEN"}
+
+
+def _compute_booking_status(
+    req: TravelRequest, *, newly_ticketed_seq: int | None = None, rescheduling: set[int] | None = None
+) -> tuple[str, int]:
+    """BOOKED once every segment has a ticket; PARTIALLY_BOOKED once any has. Additional
+    documents don't count, and nor does a ticket a trip change is having rescheduled (its leg is
+    booked again once the new ticket is in). Returns (status, legs_pending).
+
+    newly_ticketed_seq covers the ticket just added in this session, and `rescheduling` the
+    reschedules just asked for, which req's viewonly relationships don't see until commit."""
     segment_seqs = {s["seq"] for s in _segments_for_request(req)}
     ticketed = {t.leg_sequence for t in (req.tickets or [])}
+    ticketed -= rescheduling_seqs(req) | set(rescheduling or ())
     if newly_ticketed_seq is not None:
         ticketed.add(newly_ticketed_seq)
 
@@ -1808,7 +1910,9 @@ def _latest_ticket(req: TravelRequest) -> TravelRequestTicket | None:
     ticket status)."""
     if req.status not in _TICKETED_STATUSES:
         return None
-    tickets = req.tickets or []
+    # Not a ticket of a leg a trip change removed (kept for the record, cancelled).
+    live = {s["seq"] for s in _segments_for_request(req)}
+    tickets = [t for t in (req.tickets or []) if t.leg_sequence in live]
     return max(tickets, key=lambda t: t.uploaded_at) if tickets else None
 
 
@@ -1969,17 +2073,63 @@ async def viewer_can_download_ticket(
 
 
 
-async def count_pending_travel_requests_for_desk(db: AsyncSession) -> int:
-    """Cheap count (no employee/impact-level enrichment) for the Travel Desk nav badge."""
-    result = await db.execute(
-        select(func.count(TravelRequest.id)).where(
-            TravelRequest.status.in_(
-                [TravelRequestStatus.APPROVED.value, TravelRequestStatus.PARTIALLY_BOOKED.value]
-            ),
-            TravelRequest.booked_by != "SELF",
+def company_legs_to_book(req: TravelRequest) -> list[dict]:
+    """The company-booked legs that have no ticket yet — what the agents / Travel Desk still book.
+    A leg the employee books themselves never counts (they upload its ticket)."""
+    ticketed = {t.leg_sequence for t in (req.tickets or [])}
+    return [s for s in company_segments_of(req) if s["seq"] not in ticketed]
+
+
+def company_tasks_open(req: TravelRequest) -> list:
+    """The company tickets an approved trip change left to cancel or reschedule (by the agents, or
+    the Travel Desk for them)."""
+    from app.services.travel_ticket_task_service import open_tasks
+
+    return open_tasks(req, booker="COMPANY")
+
+
+async def _desk_queue_requests(db: AsyncSession, *, order=None) -> list[TravelRequest]:
+    """APPROVED / PARTIALLY_BOOKED trips with a company-booked leg still to book, and trips (booked
+    ones too) with a company ticket a change left to cancel or reschedule."""
+    from app.models.travel_change import TravelTicketTask
+
+    with_tasks = select(TravelTicketTask.travel_request_id).where(
+        TravelTicketTask.status == "OPEN", TravelTicketTask.booker == "COMPANY"
+    )
+    stmt = (
+        select(TravelRequest)
+        .options(selectinload(TravelRequest.legs), selectinload(TravelRequest.tickets))
+        .where(
+            or_(
+                and_(
+                    TravelRequest.status.in_(
+                        [TravelRequestStatus.APPROVED.value, TravelRequestStatus.PARTIALLY_BOOKED.value]
+                    ),
+                    TravelRequest.booked_by != "SELF",
+                ),
+                and_(
+                    TravelRequest.status.in_(
+                        [
+                            TravelRequestStatus.APPROVED.value,
+                            TravelRequestStatus.PARTIALLY_BOOKED.value,
+                            TravelRequestStatus.BOOKED.value,
+                        ]
+                    ),
+                    TravelRequest.id.in_(with_tasks),
+                ),
+            )
         )
     )
-    return int(result.scalar_one())
+    if order is not None:
+        stmt = stmt.order_by(*order)
+    rows = (await db.execute(stmt)).scalars().all()
+    return [r for r in rows if company_legs_to_book(r) or company_tasks_open(r)]
+
+
+async def count_pending_travel_requests_for_desk(db: AsyncSession) -> int:
+    """The Travel Desk nav badge: approved trips with a company-booked leg still to book (no
+    employee/impact-level enrichment)."""
+    return len(await _desk_queue_requests(db))
 
 
 async def list_pending_travel_requests_for_desk(db: AsyncSession) -> list[dict]:
@@ -1987,25 +2137,14 @@ async def list_pending_travel_requests_for_desk(db: AsyncSession) -> list[dict]:
     until every segment has a ticket. Manager approval happens before Travel Desk ever sees it.
 
     Default order surfaces PARTIALLY_BOOKED requests first (they're mid-booking and easiest to
-    finish), then APPROVED ones — each group oldest-first. A trip the employee booked themselves
-    isn't here: they upload its tickets (self_booked_travel_service)."""
+    finish), then APPROVED ones — each group oldest-first. Only trips with a company-booked leg still
+    to book: a leg the employee books themselves isn't the desk's (they upload its ticket —
+    self_booked_travel_service), so a trip whose company legs are all booked leaves the queue."""
     status_priority = case(
         (TravelRequest.status == TravelRequestStatus.PARTIALLY_BOOKED.value, 0),
         else_=1,
     )
-    rows = (
-        await db.execute(
-            select(TravelRequest)
-            .options(selectinload(TravelRequest.legs), selectinload(TravelRequest.tickets))
-            .where(
-                TravelRequest.status.in_(
-                    [TravelRequestStatus.APPROVED.value, TravelRequestStatus.PARTIALLY_BOOKED.value]
-                ),
-                TravelRequest.booked_by != "SELF",
-            )
-            .order_by(status_priority, TravelRequest.requested_at.asc())
-        )
-    ).scalars().all()
+    rows = await _desk_queue_requests(db, order=(status_priority, TravelRequest.requested_at.asc()))
 
     user_ids = {r.employee_user_id for r in rows}
     users_map = {}
@@ -2129,10 +2268,21 @@ def leg_label(from_city: str | None, to_city: str | None, travel_date: date | No
 
 
 def _segments_for_request(req: TravelRequest) -> list[dict]:
-    """Independently-ticketable legs of a request: 1 for ONE_WAY, 2 for ROUND_TRIP (onward +
-    return — there are no persisted leg rows for round trips, so these are derived from the
-    request's own from/to/travel_date/return_date), or one per TravelRequestLeg for MULTI_CITY."""
-    if req.trip_type == TripType.MULTI_CITY.value and req.legs:
+    """Independently-ticketable legs of a request, in travel order: one per TravelRequestLeg row.
+
+    Since 14/12/2026 every trip keeps its legs as rows (one-way and round trips too). A leg's
+    `seq` is its number for good — tickets, choices of travel and agent messages refer to it — and
+    numbers are never reused, so they can have gaps once a leg is removed; legs are listed by date,
+    then number. Each carries `booked_by`: COMPANY or SELF for that leg (leg_booking).
+
+    A trip with no leg rows (only ever an odd old one) is worked out from its own columns, as
+    before: one-way → leg 1, round trip → onward (1) + return (2)."""
+    from app.services.leg_booking import leg_choice, trip_default
+
+    trip_booking = trip_default(getattr(req, "booked_by", None))
+    legs = list(req.legs or [])
+    if legs:
+        ordered = sorted(legs, key=lambda leg: (leg.travel_date or date.min, leg.leg_sequence))
         return [
             {
                 "seq": leg.leg_sequence,
@@ -2141,8 +2291,9 @@ def _segments_for_request(req: TravelRequest) -> list[dict]:
                 "from_city": leg.from_city,
                 "to_city": leg.to_city,
                 "travel_date": leg.travel_date,
+                "booked_by": leg_choice(getattr(leg, "booked_by", None) or trip_booking),
             }
-            for leg in req.legs
+            for leg in ordered
         ]
     if req.trip_type == TripType.ROUND_TRIP.value and req.return_date:
         return [
@@ -2153,6 +2304,7 @@ def _segments_for_request(req: TravelRequest) -> list[dict]:
                 "from_city": req.from_city,
                 "to_city": req.to_city,
                 "travel_date": req.travel_date,
+                "booked_by": trip_booking,
             },
             {
                 "seq": 2,
@@ -2161,6 +2313,7 @@ def _segments_for_request(req: TravelRequest) -> list[dict]:
                 "from_city": req.to_city,
                 "to_city": req.from_city,
                 "travel_date": req.return_date,
+                "booked_by": trip_booking,
             },
         ]
     return [
@@ -2171,6 +2324,7 @@ def _segments_for_request(req: TravelRequest) -> list[dict]:
             "from_city": req.from_city,
             "to_city": req.to_city,
             "travel_date": req.travel_date,
+            "booked_by": trip_booking,
         }
     ]
 
@@ -2558,6 +2712,14 @@ async def cancel_booked_trip(request_id: int, actor_user_id: int, reason: str | 
     req.status = TravelRequestStatus.CANCELLED.value
     req.current_approval_stage = None
     req.desk_cancelled_at = now
+    # A change the traveller asked for that was still waiting goes with it.
+    from app.services.travel_change_service import cancel_open_changes
+
+    await cancel_open_changes(req, "The travel desk cancelled the trip.", db)
+    # And the ticket changes an approved change left (the desk cancels the tickets as a whole).
+    from app.services.travel_ticket_task_service import void_open_tasks
+
+    void_open_tasks(req, "The travel desk cancelled the trip.")
     await log_event(
         entity_type="travel_request",
         entity_id=str(req.id),
@@ -2609,12 +2771,17 @@ async def upload_ticket_for_request(
     booking_source: str | None = None,
     agent_mode: str | None = None,
     agent_email: str | None = None,
+    rescheduled: bool = False,
 ) -> tuple[TravelRequest, TravelRequestTicket, TravelTrip]:
     """HRBP uploads a ticket PDF/image for one segment of the request (the whole trip for
     ONE_WAY, or one of the onward/return/multi-city legs). The request becomes PARTIALLY_BOOKED
     once at least one segment is ticketed, and BOOKED once every segment has one — then the
     admins are emailed the tickets (admin_travel_email). `booking_source`: "agent" for the travel
     agent's upload (upload_ticket_via_agent), with `agent_mode` / `agent_email` (their link's).
+
+    A leg whose ticket an approved trip change is having rescheduled takes its new ticket only from
+    the reschedule (travel_ticket_task_service.reschedule_company_ticket — `rescheduled`), which
+    records the charges with it.
 
     Emails (ticket_upload_email): the traveller gets the ticket attached; when the agent uploaded
     it, every HRBP and the agent are told it's booked and uploaded. Nobody else."""
@@ -2625,13 +2792,21 @@ async def upload_ticket_for_request(
     ).scalar_one_or_none()
     if req is None:
         raise HTTPException(status_code=404, detail="Travel request not found")
-    if getattr(req, "booked_by", None) == "SELF":
-        raise HTTPException(
-            status_code=409, detail="The employee booked this trip themselves, so they upload its tickets"
-        )
 
     segments = _segments_for_request(req)
     segment = next((s for s in segments if s["seq"] == leg_sequence), None)
+    if segment is not None and segment.get("booked_by") == "SELF":
+        raise HTTPException(
+            status_code=409,
+            detail="The employee books this leg themselves, so they upload its ticket"
+            if len(segments) > 1 else "The employee booked this trip themselves, so they upload its tickets",
+        )
+    if leg_sequence in rescheduling_seqs(req) and not rescheduled:
+        raise HTTPException(
+            status_code=409,
+            detail="This leg's ticket is being rescheduled. Upload the new ticket with its charges under "
+            "Changes to make.",
+        )
     # A leg that already has a ticket gets this one instead (a corrected or re-issued ticket):
     # the same ticket row and trip are updated, so each leg keeps one ticket and one trip.
     replacing = _ticket_for_leg(req, leg_sequence)
@@ -2706,7 +2881,14 @@ async def upload_ticket_for_request(
     trip.boarding_pass_path = boarding
     # The fare the desk confirmed: travel spend reports add up trip amounts.
     trip.amount = ticket_amount
+    new_trip = trip.id is None
     await db.flush()
+    if new_trip:
+        # A leg a trip change added goes on the trip's claims not submitted yet (a claim covers
+        # every leg of one trip).
+        from app.services.travel_change_apply import link_new_leg_to_open_claims
+
+        await link_new_leg_to_open_claims(trip, db)
 
     ticket_row = replacing or TravelRequestTicket(travel_request_id=request_id, leg_sequence=leg_sequence)
     ticket_row.travel_trip_id = trip.id
@@ -2760,6 +2942,9 @@ async def upload_ticket_for_request(
         else:
             title = "Travel Partially Booked"
             body = f"{segment['label']} has been ticketed. {legs_pending} leg(s) still pending."
+        if rescheduled:
+            title = "Ticket rescheduled"
+            body = f"Your ticket for {segment['label']} was rescheduled. The new ticket is in Travora and your email."
         # In Travora only: the traveller's email is the one with the ticket attached (below).
         await create_notification(
             user_id=req.employee_user_id,
@@ -3081,10 +3266,18 @@ def segment_mode(req: TravelRequest, segment: dict) -> str:
     return str(segment.get("mode") or req.travel_mode or "").upper()
 
 
+def company_segments_of(req: TravelRequest) -> list[dict]:
+    """The legs the company books (agents / Travel Desk) — not the ones the employee books."""
+    from app.services.leg_booking import company_segments
+
+    return company_segments(_segments_for_request(req))
+
+
 def agent_segments(req: TravelRequest, mode: str) -> list[dict]:
-    """The legs `mode`'s agent books: the legs of that mode, or every leg for a link sent before
-    agents were split (ALL). Bus legs are no agent's — the Travel Desk books them."""
-    segments = _segments_for_request(req)
+    """The legs `mode`'s agent books: the company-booked legs of that mode, or every company-booked
+    leg for a link sent before agents were split (ALL). Bus legs are no agent's — the Travel Desk
+    books them — and a leg the employee books themselves is nobody's but theirs."""
+    segments = company_segments_of(req)
     if mode == LEGACY_ALL_LEGS:
         return segments
     return [s for s in segments if segment_mode(req, s) == mode]
@@ -3192,6 +3385,29 @@ async def send_travel_request_to_agent(
     ).scalar_one()
 
 
+async def refresh_agent_link(
+    req: TravelRequest, mode: str, address: str, sent_by_user_id: int, links: dict, db: AsyncSession
+):
+    """`mode`'s agent link for `req` with a fresh token (made if there's none; `links`: the trip's
+    links by mode, updated), sent now to `address` by `sent_by_user_id`. Their older emailed link
+    stops working. Doesn't commit."""
+    from app.models.travel_request import TravelAgentLink
+
+    link = links.get(mode)
+    if link is None:
+        link = TravelAgentLink(travel_request_id=req.id, mode=mode)
+        db.add(link)
+        links[mode] = link
+    link.token = secrets.token_urlsafe(32)
+    link.agent_email = address
+    link.sent_at = now_ist()
+    link.sent_by_user_id = sent_by_user_id
+    # A link cancelled when the trip went to self booking is in force again once it's re-sent.
+    link.voided_at = None
+    await db.flush()
+    return link
+
+
 async def issue_agent_booking_links(
     req: TravelRequest, *, sent_by_user_id: int, db: AsyncSession, modes: list[str] | None = None
 ) -> dict:
@@ -3234,19 +3450,9 @@ async def issue_agent_booking_links(
         if not address:
             result["no_email"].append(mode)
             continue
-        link = links.get(mode)
-        resend = link is not None
-        token = secrets.token_urlsafe(32)
-        if link is None:
-            link = TravelAgentLink(travel_request_id=req.id, mode=mode)
-            db.add(link)
-        link.token = token
-        link.agent_email = address
-        link.sent_at = now_ist()
-        link.sent_by_user_id = sent_by_user_id
-        # A link cancelled when the trip went to self booking is in force again once it's re-sent.
-        link.voided_at = None
-        await db.flush()
+        resend = links.get(mode) is not None
+        link = await refresh_agent_link(req, mode, address, sent_by_user_id, links, db)
+        token = link.token
 
         legs = _agent_email_legs(req, segments)
         subject, body, html = build_agent_booking_email(
@@ -3288,11 +3494,11 @@ async def issue_agent_booking_links(
 
 
 def desk_booking_legs(req: TravelRequest, *, no_email: list[str]) -> list[dict]:
-    """The legs the Travel Desk books after approval: bus legs (no agent), and the legs of an agent
-    whose email isn't set — as the admins' email lists them."""
+    """The legs the Travel Desk books after approval: company-booked bus legs (no agent), and the
+    legs of an agent whose email isn't set — as the admins' email lists them."""
     segments = [
         s
-        for s in _segments_for_request(req)
+        for s in company_segments_of(req)
         if segment_mode(req, s) not in AGENT_MODES or segment_mode(req, s) in no_email
     ]
     return _agent_email_legs(req, segments)
@@ -3376,7 +3582,11 @@ async def resolve_agent_link(token: str, db: AsyncSession, *, switched_ok: bool 
     switched = req is not None and link_cancelled(req, link)
     if switched and switched_ok and req.status in (*_AGENT_BOOKABLE_STATUSES, "BOOKED"):
         return req, link
-    if link is None or req is None or req.status not in _AGENT_BOOKABLE_STATUSES:
+    if link is None or req is None or not (
+        req.status in _AGENT_BOOKABLE_STATUSES
+        # A booked trip whose change left this agent tickets to cancel or reschedule.
+        or (req.status == TravelRequestStatus.BOOKED.value and _link_has_tasks(req, link))
+    ):
         raise HTTPException(status_code=404, detail="This link is no longer valid")
     if switched:
         from app.services.admin_edit_service import booking_invalid_notice
@@ -3384,6 +3594,12 @@ async def resolve_agent_link(token: str, db: AsyncSession, *, switched_ok: bool 
         owner = await db.get(User, req.employee_user_id)
         raise HTTPException(status_code=409, detail=booking_invalid_notice(owner, req))
     return req, link
+
+
+def _link_has_tasks(req: TravelRequest, link) -> bool:
+    from app.services.travel_ticket_task_service import agent_tasks
+
+    return bool(agent_tasks(req, link.mode))
 
 
 def link_cancelled(req: TravelRequest, link) -> bool:
@@ -3430,6 +3646,7 @@ async def agent_booking_summary(token: str, db: AsyncSession) -> dict:
     helpers the Travel Desk's own detail panel is built from."""
     from app.services.admin_edit_service import booking_invalid_notice, trip_changes
     from app.services.agent_conversation_service import agreed_choices
+    from app.services.travel_ticket_task_service import agent_tasks, task_out
 
     req, link = await resolve_agent_link(token, db, switched_ok=True)
     owner = await db.get(User, req.employee_user_id)
@@ -3456,6 +3673,7 @@ async def agent_booking_summary(token: str, db: AsyncSession) -> dict:
     agreed = await agreed_choices(req.id, link.mode, db)
     entitlement = await travel_entitlement(req.employee_user_id, db)
     segments = [s for s in build_segments_out(req) if s["seq"] in mine]
+    moving = rescheduling_seqs(req)
     from app.services.travel_id_proof_service import id_type_label, meal_label
 
     return {
@@ -3484,7 +3702,8 @@ async def agent_booking_summary(token: str, db: AsyncSession) -> dict:
                 "from_city": s["from_city"],
                 "to_city": s["to_city"],
                 "travel_date": s["travel_date"],
-                "ticketed": s["ticket"] is not None,
+                "ticketed": s["ticket"] is not None and s["seq"] not in moving,
+                "rescheduling": s["seq"] in moving,
                 "pick": agent_leg_pick(req, s["seq"]),
                 # The option an admin chose for this leg; until then the agent can't book it.
                 "agreed": agreed.get(s["seq"]),
@@ -3492,6 +3711,8 @@ async def agent_booking_summary(token: str, db: AsyncSession) -> dict:
             for s in segments
         ],
         "changes": changes,
+        # The tickets an approved trip change left this agent to cancel or reschedule.
+        "tasks": [task_out(t) for t in agent_tasks(req, link.mode)],
     }
 
 

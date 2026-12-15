@@ -55,6 +55,7 @@ from app.models.travel_booking import (
     TripStatus,
 )
 from app.models.relocation import RelocationApprovalStage, RelocationRequest
+from app.models.travel_change import TravelChangeApprovalStage, TravelRequestChange, TravelTicketTask
 from app.models.travel_request import (
     NearbyStations,
     ProjectNotificationRecipient,
@@ -68,6 +69,9 @@ from app.models.travel_request import (
 
 __all__ = [
     "RequestAdminEdit",
+    "TravelChangeApprovalStage",
+    "TravelRequestChange",
+    "TravelTicketTask",
     "RelocationApprovalStage",
     "RelocationRequest",
     "AdvanceRequest",

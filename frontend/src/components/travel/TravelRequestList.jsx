@@ -5,7 +5,9 @@ import { EditedByAdminNote } from '../admin/AdminEditParts';
 import { RouteTimeline } from '../approvals/ApprovalDetail';
 import { DateBox, dayOf, shortDate, today, weekdayDate } from '../home/HomeParts';
 import { travelRouteItems } from './TravelApprovalPanel';
+import { segmentBooker } from './legBooking';
 import TravellerId from './TravellerId';
+import TripChangeHistory from './TripChangeHistory';
 import { busTypesText, journeyLines, leaveWindowsText, MODE_NAME, pickedOptions, RANK, requestBanner, travelRef } from './travelRequestView';
 
 /*
@@ -133,6 +135,9 @@ export function TravelRequestRow({ request, view, open, onToggle, actions }) {
           <span className="truncate">{bits.join(' · ')}</span>
           {view.onNow && end > start ? <span className="whitespace-nowrap rounded-md bg-brand/10 px-1.5 text-[10.5px] font-bold text-brand">On now</span> : null}
           <span className="whitespace-nowrap rounded-md bg-slate-100 px-1.5 font-mono text-[10.5px] font-semibold text-slate-500">{travelRef(request.id)}</span>
+          {request.open_change ? (
+            <span className="whitespace-nowrap rounded-md bg-amber-50 px-1.5 text-[10.5px] font-bold text-amber-800">Change {request.open_change.change_number} waiting</span>
+          ) : null}
         </div>
       </div>
       <ChevronDown
@@ -214,8 +219,12 @@ function PickLine({ pick }) {
   );
 }
 
-/** The opened request: banner, then the trip (left) and the approval route (right). */
-export function TravelRequestDetail({ request, view, chain, onViewTicket, onViewDocument, footer }) {
+/**
+ * The opened request: banner, then the trip (left) and the approval route (right), then its
+ * changes (if it has any). `onChangesChanged`: after the traveller withdraws a change;
+ * `changesKey`: load its changes again when it changes.
+ */
+export function TravelRequestDetail({ request, view, chain, onViewTicket, onViewDocument, footer, onChangesChanged, changesKey }) {
   const banner = requestBanner(request, view);
   const BannerIcon = banner.tone === 'ok' ? Check : banner.tone === 'rose' ? X : AlertTriangle;
   const segs = request.segments || [];
@@ -237,6 +246,11 @@ export function TravelRequestDetail({ request, view, chain, onViewTicket, onView
         </div>
       </div>
       <EditedByAdminNote edits={request.admin_edits} className="mb-3" />
+      {request.open_change ? (
+        <div className="mb-3 rounded-[11px] border border-amber-200 bg-amber-50 px-3 py-2 text-[12.5px] text-amber-900">
+          <b>Change {request.open_change.change_number} is waiting for approval.</b> Until it’s approved, the trip and its tickets below stay as they are.
+        </div>
+      ) : null}
       <div className="grid gap-4 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
         <div className="min-w-0">
           <p className={EYEBROW}>Trip{segs.length > 1 ? ` · ${segs.length} legs` : ''}</p>
@@ -256,6 +270,7 @@ export function TravelRequestDetail({ request, view, chain, onViewTicket, onView
                     <span className="text-[11.5px] text-slate-500">
                       {MODE_NAME[s.mode || request.travel_mode] || s.mode}
                       {d ? ` · ${weekdayDate(d)}` : ''}
+                      {view.mixed ? ` · ${segmentBooker(s, request) === 'SELF' ? 'booked by you' : 'booked by the company'}` : ''}
                     </span>
                     <PickLine pick={(request.leg_picks || []).find((p) => p.seq === s.seq)} />
                   </div>
@@ -270,7 +285,7 @@ export function TravelRequestDetail({ request, view, chain, onViewTicket, onView
                     </button>
                   ) : ['APPROVED', 'PARTIALLY_BOOKED'].includes(request.status) ? (
                     <span className="whitespace-nowrap rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-500">
-                      {view.needsTickets ? 'Ticket to upload' : 'Ticket pending'}
+                      {segmentBooker(s, request) === 'SELF' ? 'Ticket to upload' : 'Ticket pending'}
                     </span>
                   ) : null}
                 </div>
@@ -312,6 +327,11 @@ export function TravelRequestDetail({ request, view, chain, onViewTicket, onView
           {chain === undefined ? <p className="text-xs text-slate-500">Loading…</p> : <RouteTimeline items={routeItems} />}
         </div>
       </div>
+      {request.changes_count || request.open_change ? (
+        <div className="mb-3 mt-1">
+          <TripChangeHistory requestId={request.id} viewer="traveller" onChanged={onChangesChanged} refreshKey={changesKey} />
+        </div>
+      ) : null}
       {footer ? <div className="mt-1 flex flex-wrap justify-end gap-2">{footer}</div> : null}
     </div>
   );

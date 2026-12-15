@@ -258,6 +258,13 @@ async def delete_travel_request_for_good(request_id: int, reason: str | None, ac
         await db.execute(delete(TravelTrip).where(TravelTrip.id.in_(trip_ids)))
     for model in (TravelRequestSupportingDocument, TravelRequestApprovalStage, TravelRequestLeg):
         await db.execute(delete(model).where(model.travel_request_id == req.id))
+    # Its changes and their steps (their exceptions went with the trip's, above).
+    from app.models.travel_change import TravelChangeApprovalStage, TravelRequestChange
+
+    change_ids = await _ids(db, TravelRequestChange.id, TravelRequestChange.travel_request_id == req.id)
+    if change_ids:
+        await db.execute(delete(TravelChangeApprovalStage).where(TravelChangeApprovalStage.change_id.in_(change_ids)))
+        await db.execute(delete(TravelRequestChange).where(TravelRequestChange.id.in_(change_ids)))
 
     # Every in-app notification about it, whoever it was for.
     found = (

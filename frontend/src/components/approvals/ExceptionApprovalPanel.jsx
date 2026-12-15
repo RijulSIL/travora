@@ -18,6 +18,7 @@ import {
   waitingOnYou,
 } from './ApprovalDetail';
 import TravelPicksSummary from '../travel/TravelPicksSummary';
+import { ChangeDiffList } from '../travel/TripChangeHistory';
 import TravellerId from '../travel/TravellerId';
 import { EditedByAdminNote } from '../admin/AdminEditParts';
 import ClaimInvoiceList from '../claims/ClaimInvoiceList';
@@ -101,7 +102,15 @@ function routeItems(row, { canDecide, decided, now }) {
       items.push({ key, state: ended ? 'cancelled' : 'todo', title, sub: ended ? 'Not reached' : upcoming === 1 ? 'Next' : 'Then' });
     }
   });
-  if (row.travel_request) {
+  if (row.travel_change) {
+    // A change to a booked or approved trip: the exception route is its whole approval.
+    items.push({
+      key: 'after',
+      state: 'todo',
+      title: `${row.travel_change.reference} made`,
+      sub: ended ? 'Not reached: the trip stays as it was' : 'Once this exception is approved, the trip is changed and its bookers are told',
+    });
+  } else if (row.travel_request) {
     items.push({
       key: 'after',
       state: 'todo',
@@ -610,6 +619,15 @@ export default function ExceptionApprovalPanel({
           </div>
         )}
 
+        {row.travel_change ? (
+          <div>
+            <p className="mb-1.5 text-[10.5px] font-bold uppercase tracking-[0.07em] text-slate-400">
+              The change asked for · {row.travel_change.reference}
+            </p>
+            <ChangeDiffList diff={row.travel_change.diff} viewer="approver" />
+            <p className="mb-0 mt-2 text-[10.5px] font-bold uppercase tracking-[0.07em] text-slate-400">The trip as it is now</p>
+          </div>
+        ) : null}
         {tr ? (
           <>
             {isMultiCity ? (
@@ -665,7 +683,7 @@ export default function ExceptionApprovalPanel({
 
         {tr ? <EditedByAdminNote edits={tr.admin_edits} /> : null}
         {tr ? <TravellerId request={tr} /> : null}
-        {tr ? <TravelPicksSummary request={tr} name={name} /> : null}
+        {tr && !row.travel_change ? <TravelPicksSummary request={tr} name={name} /> : null}
         {row.itemized || (isClaim && tab !== 'exceptions') ? null : (
           <Quote title={`Reason from ${name}`} text={row.description} empty="No reason given" />
         )}
