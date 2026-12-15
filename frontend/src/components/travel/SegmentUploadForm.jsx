@@ -1,6 +1,7 @@
 import { CheckCircle2, Clock, Plane, Train, Bus, FileText } from 'lucide-react';
 
 import { formatDate } from '../../utils/formatters';
+import { alsoSeqs, fareProblem, ticketTotal } from './sharedTicket';
 import { busTypesText, journeyLines, leaveWindowsText, pickedOptions, RANK } from './travelRequestView';
 
 /**
@@ -23,7 +24,68 @@ export const EMPTY_UPLOAD_FIELDS = {
   provider: '',
   ticket_amount: '',
   notes_for_employee: '',
+  // The other legs the same ticket covers, each with its share of the fare: { [seq]: '1200' }.
+  also: {},
 };
+
+const inr = (v) => `₹${Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+
+/** The other legs one ticket can cover (a round trip is often one ticket): a tick for each, and
+ * its share of the fare once ticked. */
+function AlsoCovers({ otherLegs, fields, onChange, read }) {
+  const also = fields.also || {};
+  const ticked = alsoSeqs(fields);
+  const toggle = (seq) => {
+    const next = { ...also };
+    if (seq in next) delete next[seq];
+    else next[seq] = '0';
+    onChange({ also: next });
+  };
+  return (
+    <fieldset className="space-y-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5">
+      <legend className="px-1 text-[10px] font-bold text-slate-400 uppercase tracking-wide">This ticket also covers</legend>
+      {otherLegs.map((leg) => {
+        const on = leg.seq in also;
+        return (
+          <div key={leg.seq} className="flex flex-wrap items-center gap-2">
+            <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-xs text-slate-700">
+              <input type="checkbox" className="h-3.5 w-3.5 accent-brand" checked={on} onChange={() => toggle(leg.seq)} />
+              <ModeIcon mode={leg.mode} className="flex-none text-slate-400" />
+              <span className={`min-w-0 truncate ${on ? 'font-semibold' : ''}`}>{leg.label}</span>
+            </label>
+            {on ? (
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                Fare ₹
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  inputMode="decimal"
+                  aria-label={`Fare for ${leg.label}`}
+                  className="h-8 w-28 rounded-lg border border-slate-250 bg-white px-2 text-xs outline-none focus:border-slate-400"
+                  value={also[leg.seq]}
+                  onChange={(e) => onChange({ also: { ...also, [leg.seq]: e.target.value } })}
+                />
+              </label>
+            ) : null}
+          </div>
+        );
+      })}
+      {ticked.length ? (
+        <p className="text-[11px] text-slate-500">
+          {read?.fareSplit === 'total'
+            ? 'The ticket shows one fare for all its legs, so it went on this leg. Split it however you like (0 is fine on a leg) — '
+            : read?.fareSplit === 'per_leg'
+              ? 'Each leg’s fare was read from the ticket — '
+              : 'Split the fare across the legs (0 is fine on a leg) — '}
+          ticket total <b className="tabular-nums text-slate-700">{inr(ticketTotal(fields))}</b>.
+        </p>
+      ) : (
+        <p className="text-[11px] text-slate-500">One ticket for several legs? Tick them and it’s saved on each.</p>
+      )}
+    </fieldset>
+  );
+}
 
 /** What the traveler chose for this leg when requesting: up to three flights from the schedules,
  * best first (whoever books takes the first one available), or their own description; for a train
@@ -127,14 +189,29 @@ export function TravelerPick({ pick }) {
 // `solid`: a plain white card (the agent's page, where the page background shows through the
 // Travel Desk's light tint); the Travel Desk keeps its tinted look.
 // `note`: shown under the leg's name (the agent's page: the ticket the company chose for it).
-export default function SegmentUploadForm({ seg, pick, fields, onChange, onFile, read, onSubmit, busy, isOnlySegment, solid = false, note = null }) {
+// `otherLegs`: the other legs this uploader could put the same ticket on ([{seq, label, mode}]).
+export default function SegmentUploadForm({
+  seg,
+  pick,
+  fields,
+  onChange,
+  onFile,
+  read,
+  onSubmit,
+  busy,
+  isOnlySegment,
+  solid = false,
+  note = null,
+  otherLegs = [],
+}) {
   const filled = read?.filled || [];
+  const sharedCount = alsoSeqs(fields).length;
   // Everything marked * must be in before the ticket can be saved (the server checks the same).
   const missing = [
     !fields.file && 'the ticket file',
     !String(fields.pnr_or_booking_ref || '').trim() && 'the PNR',
     !String(fields.provider || '').trim() && 'the provider',
-    !(Number(fields.ticket_amount) > 0) && 'the ticket amount',
+    fareProblem(fields),
   ].filter(Boolean);
   const AutoTag = ({ field }) =>
     filled.includes(field) ? (
@@ -191,6 +268,8 @@ export default function SegmentUploadForm({ seg, pick, fields, onChange, onFile,
         ) : null}
       </div>
 
+      {otherLegs.length ? <AlsoCovers otherLegs={otherLegs} fields={fields} onChange={onChange} read={read} /> : null}
+
       <div className="space-y-1">
         <span className="block text-[10px] font-bold text-slate-400 uppercase tracking-wide">PNR / Booking Reference *<AutoTag field="pnr_or_booking_ref" /></span>
         <input
@@ -214,14 +293,17 @@ export default function SegmentUploadForm({ seg, pick, fields, onChange, onFile,
       </div>
 
       <div className="space-y-1">
-        <span className="block text-[10px] font-bold text-slate-400 uppercase tracking-wide">Ticket Amount (₹) *<AutoTag field="ticket_amount" /></span>
+        <span className="block text-[10px] font-bold text-slate-400 uppercase tracking-wide">
+          {sharedCount ? 'Fare for this leg (₹) *' : 'Ticket Amount (₹) *'}
+          <AutoTag field="ticket_amount" />
+        </span>
         <input
           type="number"
-          min="0.01"
+          min={sharedCount ? '0' : '0.01'}
           step="0.01"
           inputMode="decimal"
           className="w-full h-9 px-3 text-xs rounded-lg border border-slate-250 focus:border-slate-400 outline-none transition-all bg-white"
-          placeholder="Total fare paid, as printed on the ticket"
+          placeholder={sharedCount ? 'This leg’s share of the fare' : 'Total fare paid, as printed on the ticket'}
           value={fields.ticket_amount}
           onChange={(e) => onChange({ ticket_amount: e.target.value })}
           required
@@ -246,7 +328,12 @@ export default function SegmentUploadForm({ seg, pick, fields, onChange, onFile,
         className="inline-flex w-full h-10 items-center justify-center gap-1.5 rounded-lg bg-brand text-xs font-bold text-white hover:bg-brand/90 transition-all duration-200 shadow-md disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
         disabled={busy || missing.length > 0}
       >
-        <CheckCircle2 size={13} /> {isOnlySegment ? 'Complete Ticketing & Notify Employee' : `Save Ticket — ${seg.label}`}
+        <CheckCircle2 size={13} />{' '}
+        {isOnlySegment
+          ? 'Complete Ticketing & Notify Employee'
+          : sharedCount
+            ? `Save Ticket — ${sharedCount + 1} legs`
+            : `Save Ticket — ${seg.label}`}
       </button>
       {missing.length ? (
         <p className="text-center text-[11px] text-slate-500">

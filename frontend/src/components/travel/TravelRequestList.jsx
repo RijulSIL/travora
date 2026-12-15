@@ -6,6 +6,7 @@ import { RouteTimeline } from '../approvals/ApprovalDetail';
 import { DateBox, dayOf, shortDate, today, weekdayDate } from '../home/HomeParts';
 import { travelRouteItems } from './TravelApprovalPanel';
 import { segmentBooker } from './legBooking';
+import { sameTicketPeers } from './sharedTicket';
 import TravellerId from './TravellerId';
 import TripChangeHistory from './TripChangeHistory';
 import { busTypesText, journeyLines, leaveWindowsText, MODE_NAME, pickedOptions, RANK, requestBanner, travelRef } from './travelRequestView';
@@ -228,6 +229,8 @@ export function TravelRequestDetail({ request, view, chain, onViewTicket, onView
   const banner = requestBanner(request, view);
   const BannerIcon = banner.tone === 'ok' ? Check : banner.tone === 'rose' ? X : AlertTriangle;
   const segs = request.segments || [];
+  // Legs on one ticket (a round trip is often one).
+  const sharedPeers = sameTicketPeers(segs);
   const documents = request.supporting_documents || [];
   const facts = [
     ['Purpose', cap(request.purpose)],
@@ -271,6 +274,7 @@ export function TravelRequestDetail({ request, view, chain, onViewTicket, onView
                       {MODE_NAME[s.mode || request.travel_mode] || s.mode}
                       {d ? ` · ${weekdayDate(d)}` : ''}
                       {view.mixed ? ` · ${segmentBooker(s, request) === 'SELF' ? 'booked by you' : 'booked by the company'}` : ''}
+                      {sharedPeers.get(s.seq) ? ` · same ticket as ${sharedPeers.get(s.seq).map((o) => `${cap(o.from_city)} → ${cap(o.to_city)}`).join(', ')}` : ''}
                     </span>
                     <PickLine pick={(request.leg_picks || []).find((p) => p.seq === s.seq)} />
                   </div>

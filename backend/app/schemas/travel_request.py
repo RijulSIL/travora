@@ -24,6 +24,8 @@ class TravelRequestTicketAttachmentOut(BaseModel):
     # The fare and who it's with (the airline / railway / operator a self-booked ticket names).
     ticket_amount: Decimal | None = None
     external_booking_source: str | None = None
+    # The file's content hash: legs whose tickets share it are on one ticket (shared_ticket).
+    file_sha256: str | None = None
 
 
 class TravelRequestSupportingDocumentOut(BaseModel):

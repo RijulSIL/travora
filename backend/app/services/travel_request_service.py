@@ -12,7 +12,7 @@ import hashlib
 import logging
 import re
 import secrets
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -1884,19 +1884,24 @@ def rescheduling_seqs(req: TravelRequest) -> set[int]:
 
 
 def _compute_booking_status(
-    req: TravelRequest, *, newly_ticketed_seq: int | None = None, rescheduling: set[int] | None = None
+    req: TravelRequest,
+    *,
+    newly_ticketed_seq: int | None = None,
+    rescheduling: set[int] | None = None,
+    newly_ticketed_seqs: Sequence[int] = (),
 ) -> tuple[str, int]:
     """BOOKED once every segment has a ticket; PARTIALLY_BOOKED once any has. Additional
     documents don't count, and nor does a ticket a trip change is having rescheduled (its leg is
     booked again once the new ticket is in). Returns (status, legs_pending).
 
-    newly_ticketed_seq covers the ticket just added in this session, and `rescheduling` the
+    newly_ticketed_seq(s) cover the tickets just added in this session, and `rescheduling` the
     reschedules just asked for, which req's viewonly relationships don't see until commit."""
     segment_seqs = {s["seq"] for s in _segments_for_request(req)}
     ticketed = {t.leg_sequence for t in (req.tickets or [])}
     ticketed -= rescheduling_seqs(req) | set(rescheduling or ())
     if newly_ticketed_seq is not None:
         ticketed.add(newly_ticketed_seq)
+    ticketed.update(newly_ticketed_seqs)
 
     legs_pending = len(segment_seqs - ticketed)
     if not legs_pending:
@@ -2776,6 +2781,7 @@ async def upload_ticket_for_request(
     agent_mode: str | None = None,
     agent_email: str | None = None,
     rescheduled: bool = False,
+    also_legs: list[dict] | None = None,
 ) -> tuple[TravelRequest, TravelRequestTicket, TravelTrip]:
     """HRBP uploads a ticket PDF/image for one segment of the request (the whole trip for
     ONE_WAY, or one of the onward/return/multi-city legs). The request becomes PARTIALLY_BOOKED
@@ -2783,12 +2789,20 @@ async def upload_ticket_for_request(
     admins are emailed the tickets (admin_travel_email). `booking_source`: "agent" for the travel
     agent's upload (upload_ticket_via_agent), with `agent_mode` / `agent_email` (their link's).
 
+    `also_legs` ([{seq, ticket_amount}]): the other legs the same ticket covers (shared_ticket — a
+    round trip or multi-leg booking is often one ticket). The file is stored once and goes on every
+    one of them, each with its own ticket row, booked trip and share of the fare
+    (`payload["ticket_amount"]` is then the main leg's share; each may be ₹0, the total can't be).
+
     A leg whose ticket an approved trip change is having rescheduled takes its new ticket only from
     the reschedule (travel_ticket_task_service.reschedule_company_ticket — `rescheduled`), which
     records the charges with it.
 
     Emails (ticket_upload_email): the traveller gets the ticket attached; when the agent uploaded
-    it, every HRBP and the agent are told it's booked and uploaded. Nobody else."""
+    it, every HRBP and the agent are told it's booked and uploaded. Nobody else. One set of emails
+    per upload, however many legs the ticket covers."""
+    from app.services.shared_ticket import parse_leg_fare
+
     req = (
         await db.execute(
             select(TravelRequest).options(selectinload(TravelRequest.legs), selectinload(TravelRequest.tickets)).where(TravelRequest.id == request_id)
@@ -2797,31 +2811,51 @@ async def upload_ticket_for_request(
     if req is None:
         raise HTTPException(status_code=404, detail="Travel request not found")
 
+    also_legs = list(also_legs or [])
+    if also_legs and rescheduled:
+        raise HTTPException(status_code=422, detail="A rescheduled ticket goes on its own leg")
     segments = _segments_for_request(req)
-    segment = next((s for s in segments if s["seq"] == leg_sequence), None)
-    if segment is not None and segment.get("booked_by") == "SELF":
-        raise HTTPException(
-            status_code=409,
-            detail="The employee books this leg themselves, so they upload its ticket"
-            if len(segments) > 1 else "The employee booked this trip themselves, so they upload its tickets",
-        )
-    if leg_sequence in rescheduling_seqs(req) and not rescheduled:
-        raise HTTPException(
-            status_code=409,
-            detail="This leg's ticket is being rescheduled. Upload the new ticket with its charges under "
-            "Changes to make.",
-        )
+    seqs = [leg_sequence] + [int(a["seq"]) for a in also_legs]
+    moving = rescheduling_seqs(req)
+    chosen: list[dict] = []
+    for seq in seqs:
+        segment = next((s for s in segments if s["seq"] == seq), None)
+        if segment is not None and segment.get("booked_by") == "SELF":
+            raise HTTPException(
+                status_code=409,
+                detail="The employee books this leg themselves, so they upload its ticket"
+                if len(segments) > 1 else "The employee booked this trip themselves, so they upload its tickets",
+            )
+        if seq in moving and not rescheduled:
+            raise HTTPException(
+                status_code=409,
+                detail="This leg's ticket is being rescheduled. Upload the new ticket with its charges under "
+                "Changes to make.",
+            )
+        chosen.append(segment)
     # A leg that already has a ticket gets this one instead (a corrected or re-issued ticket):
     # the same ticket row and trip are updated, so each leg keeps one ticket and one trip.
-    replacing = _ticket_for_leg(req, leg_sequence)
+    replacing_by_seq = {seq: _ticket_for_leg(req, seq) for seq in seqs}
+    replacing = replacing_by_seq[leg_sequence]
     allowed_statuses = (TravelRequestStatus.APPROVED.value, TravelRequestStatus.PARTIALLY_BOOKED.value)
-    if replacing is not None:
+    if all(t is not None for t in replacing_by_seq.values()):
         allowed_statuses += (TravelRequestStatus.BOOKED.value,)
     if req.status not in allowed_statuses:
         raise HTTPException(status_code=409, detail="Travel request must be APPROVED before ticket upload")
-    if segment is None:
-        raise HTTPException(status_code=422, detail=f"leg_sequence {leg_sequence} is not a valid segment for this request")
-    ticket_amount = parse_ticket_amount(payload.get("ticket_amount"))
+    for seq, segment in zip(seqs, chosen, strict=True):
+        if segment is None:
+            raise HTTPException(status_code=422, detail=f"leg_sequence {seq} is not a valid segment for this request")
+    segment = chosen[0]
+    if also_legs:
+        # One fare for the whole ticket, shared out across its legs: ₹0 is fine on a leg, not on all.
+        fares = [parse_leg_fare(payload.get("ticket_amount"), segment["label"])] + [
+            parse_leg_fare(a.get("ticket_amount"), seg["label"]) for a, seg in zip(also_legs, chosen[1:], strict=True)
+        ]
+        if sum(fares) <= 0:
+            raise HTTPException(status_code=422, detail="Enter the ticket's fare in rupees (more than ₹0)")
+    else:
+        fares = [parse_ticket_amount(payload.get("ticket_amount"))]
+    ticket_amount = sum(fares, Decimal("0.00"))
     # Same required fields as the ticket form (Travel Desk and the agent's page): a ticket without
     # its booking reference or who it's with can't be checked or used by the traveller.
     missing = [
@@ -2844,99 +2878,106 @@ async def upload_ticket_for_request(
 
     pnr = payload.get("pnr_or_booking_ref")
     notes_emp = payload.get("notes_for_employee")
-
-    mode_str = segment["mode"] or req.travel_mode
-    try:
-        mode_enum = TravelMode[mode_str]
-    except KeyError as exc:
-        raise HTTPException(status_code=500, detail="Invalid travel_mode on request") from exc
-
-    reference_id = f"DESK-{request_id}-{leg_sequence}-{uuid4().hex[:8].upper()}"
     provider = str(payload.get("provider") or "Travel Desk")
-
-    meta = {"travel_request_id": request_id, "leg_sequence": leg_sequence, "source": "travel_desk_upload", "parsed": payload}
-
-    boarding = str(path).replace("\\", "/") if mode_enum == TravelMode.FLIGHT else None
-
-    trip = None
-    if replacing is not None and replacing.travel_trip_id is not None:
-        trip = await db.get(TravelTrip, replacing.travel_trip_id)
     was_booked = req.status == TravelRequestStatus.BOOKED.value
-    if trip is None:
-        trip = TravelTrip(
-            employee_user_id=req.employee_user_id,
-            travel_request_id=request_id,
-            travel_request_reference=getattr(req, "reference", None),  # read-only: so its number shows right away
-            booked_by_travel_desk=True,
-            assigned_to_employee_id=owner.employee_id,
-            reference_id=str(reference_id)[:64],
-            travel_class=None,
-            amount=Decimal("0.00"),
-            gst_invoice_requested=False,
-        )
-        db.add(trip)
-    # (Kept on a replaced trip: its id and reference, so claims already linked to it still are.)
-    trip.mode = mode_enum
-    trip.from_city = segment["from_city"]
-    trip.to_city = segment["to_city"]
-    trip.travel_date = segment["travel_date"]
-    trip.provider = provider[:64]
-    trip.booking_metadata = meta
-    trip.status = TripStatus.CONFIRMED
-    trip.boarding_pass_path = boarding
-    # The fare the desk confirmed: travel spend reports add up trip amounts.
-    trip.amount = ticket_amount
-    new_trip = trip.id is None
-    await db.flush()
-    if new_trip:
-        # A leg a trip change added goes on the trip's claims not submitted yet (a claim covers
-        # every leg of one trip).
-        from app.services.travel_change_apply import link_new_leg_to_open_claims
 
-        await link_new_leg_to_open_claims(trip, db)
+    async def book_leg(seg: dict, fare: Decimal) -> tuple[TravelRequestTicket, TravelTrip]:
+        seq = seg["seq"]
+        mode_str = seg["mode"] or req.travel_mode
+        try:
+            mode_enum = TravelMode[mode_str]
+        except KeyError as exc:
+            raise HTTPException(status_code=500, detail="Invalid travel_mode on request") from exc
+        meta = {"travel_request_id": request_id, "leg_sequence": seq, "source": "travel_desk_upload", "parsed": payload}
+        if len(seqs) > 1:
+            meta["shared_ticket_legs"] = seqs
+        old = replacing_by_seq[seq]
+        trip = None
+        if old is not None and old.travel_trip_id is not None:
+            trip = await db.get(TravelTrip, old.travel_trip_id)
+        if trip is None:
+            trip = TravelTrip(
+                employee_user_id=req.employee_user_id,
+                travel_request_id=request_id,
+                travel_request_reference=getattr(req, "reference", None),  # read-only: so its number shows right away
+                booked_by_travel_desk=True,
+                assigned_to_employee_id=owner.employee_id,
+                reference_id=f"DESK-{request_id}-{seq}-{uuid4().hex[:8].upper()}"[:64],
+                travel_class=None,
+                amount=Decimal("0.00"),
+                gst_invoice_requested=False,
+            )
+            db.add(trip)
+        # (Kept on a replaced trip: its id and reference, so claims already linked to it still are.)
+        trip.mode = mode_enum
+        trip.from_city = seg["from_city"]
+        trip.to_city = seg["to_city"]
+        trip.travel_date = seg["travel_date"]
+        trip.provider = provider[:64]
+        trip.booking_metadata = meta
+        trip.status = TripStatus.CONFIRMED
+        trip.boarding_pass_path = str(path).replace("\\", "/") if mode_enum == TravelMode.FLIGHT else None
+        # This leg's share of the fare the desk confirmed: travel spend reports add up trip amounts.
+        trip.amount = fare
+        new_trip = trip.id is None
+        await db.flush()
+        if new_trip:
+            # A leg a trip change added goes on the trip's claims not submitted yet (a claim covers
+            # every leg of one trip).
+            from app.services.travel_change_apply import link_new_leg_to_open_claims
 
-    ticket_row = replacing or TravelRequestTicket(travel_request_id=request_id, leg_sequence=leg_sequence)
-    ticket_row.travel_trip_id = trip.id
-    ticket_row.uploaded_by_user_id = uploader_user_id
-    ticket_row.file_sha256 = digest
-    ticket_row.original_filename = (file.filename or "ticket.bin")[:255]
-    ticket_row.storage_path = str(path)
-    ticket_row.content_type = (file.content_type or "application/octet-stream")[:128]
-    ticket_row.file_size_bytes = len(content)
-    ticket_row.pnr_or_booking_ref = pnr.strip()[:128] if isinstance(pnr, str) and pnr.strip() else None
-    ticket_row.ticket_amount = ticket_amount
-    ticket_row.notes_for_employee = notes_emp if isinstance(notes_emp, str) else None
-    if booking_source:
-        ticket_row.external_booking_source = booking_source
-    if replacing is not None:
-        ticket_row.uploaded_at = now_ist()
-    else:
-        db.add(ticket_row)
+            await link_new_leg_to_open_claims(trip, db)
 
-    req.status, legs_pending = _compute_booking_status(req, newly_ticketed_seq=leg_sequence)
+        row = old or TravelRequestTicket(travel_request_id=request_id, leg_sequence=seq)
+        row.travel_trip_id = trip.id
+        row.uploaded_by_user_id = uploader_user_id
+        row.file_sha256 = digest
+        row.original_filename = (file.filename or "ticket.bin")[:255]
+        row.storage_path = str(path)
+        row.content_type = (file.content_type or "application/octet-stream")[:128]
+        row.file_size_bytes = len(content)
+        row.pnr_or_booking_ref = pnr.strip()[:128] if isinstance(pnr, str) and pnr.strip() else None
+        row.ticket_amount = fare
+        row.notes_for_employee = notes_emp if isinstance(notes_emp, str) else None
+        if booking_source:
+            row.external_booking_source = booking_source
+        if old is not None:
+            row.uploaded_at = now_ist()
+        else:
+            db.add(row)
+        return row, trip
+
+    booked = [await book_leg(seg, fare) for seg, fare in zip(chosen, fares, strict=True)]
+    ticket_row, trip = booked[0]
+
+    req.status, legs_pending = _compute_booking_status(req, newly_ticketed_seqs=seqs)
     fully_booked = req.status == TravelRequestStatus.BOOKED.value
     # For the emails, worked out before the commit expires the request's relationships.
     from app.services.ticket_upload_email import email_ticket_uploaded, leg_name
 
-    leg_index = next(i for i, s in enumerate(segments) if s["seq"] == leg_sequence)
-    email_leg = {
-        "name": leg_name(leg_index, len(segments)),
-        "mode": mode_str,
-        "from_city": segment["from_city"],
-        "to_city": segment["to_city"],
-        "travel_date": segment["travel_date"],
-    }
-    ticketed_now = {t.leg_sequence for t in (req.tickets or [])} | {leg_sequence}
+    def email_leg(seg: dict) -> dict:
+        index = next(i for i, s in enumerate(segments) if s["seq"] == seg["seq"])
+        return {
+            "name": leg_name(index, len(segments)),
+            "mode": seg["mode"] or req.travel_mode,
+            "from_city": seg["from_city"],
+            "to_city": seg["to_city"],
+            "travel_date": seg["travel_date"],
+        }
+
+    email_legs = [email_leg(seg) for seg in chosen]
+    ticketed_now = {t.leg_sequence for t in (req.tickets or [])} | set(seqs)
     agent_legs_left = (
         sum(1 for s in agent_segments(req, agent_mode) if s["seq"] not in ticketed_now) if agent_mode else 0
     )
+    labels = " and ".join(seg["label"] for seg in chosen)
 
     # Create notification for employee
     try:
         from app.services.notification_service import create_notification
         if replacing is not None:
             title = "Ticket Updated"
-            body = f"The Travel Desk replaced your ticket for {segment['label']}."
+            body = f"The Travel Desk replaced your ticket for {labels}."
         elif fully_booked:
             title = "Travel Booked"
             body = (
@@ -2946,7 +2987,10 @@ async def upload_ticket_for_request(
             )
         else:
             title = "Travel Partially Booked"
-            body = f"{segment['label']} has been ticketed. {legs_pending} leg(s) still pending."
+            ticketed_text = (
+                f"{labels} have been ticketed, on one ticket." if len(chosen) > 1 else f"{labels} has been ticketed."
+            )
+            body = f"{ticketed_text} {legs_pending} leg(s) still pending."
         if rescheduled:
             title = "Ticket rescheduled"
             body = f"Your ticket for {segment['label']} was rescheduled. The new ticket is in Travora and your email."
@@ -2965,14 +3009,16 @@ async def upload_ticket_for_request(
 
     await db.commit()
     await db.refresh(req)
-    await db.refresh(ticket_row)
-    await db.refresh(trip)
+    for row, leg_trip in booked:
+        await db.refresh(row)
+        await db.refresh(leg_trip)
     await email_ticket_uploaded(
         request_id=req.id,
         request_reference=getattr(req, "reference", None),
         traveller_name=(getattr(owner, "full_name", None) or getattr(owner, "email", None) or "The traveller"),
         traveller_email=getattr(owner, "email", None),
-        leg=email_leg,
+        leg=email_legs[0],
+        more_legs=email_legs[1:],
         pnr=ticket_row.pnr_or_booking_ref,
         provider=provider,
         amount=ticket_amount,
@@ -3035,16 +3081,58 @@ def ticket_leg_mismatch(read: dict, segment: dict) -> str | None:
     return f"This ticket may be for a different leg. It says {says}, but this leg is {leg}."
 
 
-async def read_ticket_for_leg(*, request_id: int, leg_sequence: int, file: UploadFile, db: AsyncSession) -> dict:
+def shareable_legs(req: TravelRequest, main_seq: int, eligible: list[dict]) -> list[dict]:
+    """The other legs a ticket uploaded on `main_seq` could also go on (shared_ticket): of the
+    `eligible` legs (the ones this uploader books), those without a ticket yet, or on the same
+    ticket as the main leg now (a corrected round-trip ticket replaces it on both), and not being
+    rescheduled by a trip change."""
+    current = _ticket_for_leg(req, main_seq)
+    same_file = getattr(current, "file_sha256", None)
+    moving = rescheduling_seqs(req)
+    out = []
+    for seg in eligible:
+        if seg["seq"] == main_seq or seg["seq"] in moving:
+            continue
+        ticket = _ticket_for_leg(req, seg["seq"])
+        if ticket is None or (same_file and ticket.file_sha256 == same_file):
+            out.append(seg)
+    return out
+
+
+def ticket_read_result(read: dict, main: dict, others: list[dict]) -> dict:
+    """What the upload forms get back from reading a ticket: the reader's fields, a warning if it
+    doesn't look like this leg's ticket, and the other legs it covers with each one's fare
+    (`also_legs`, `fare_split` — shared_ticket.legs_on_ticket). `amount` is then this leg's fare."""
+    from app.services.shared_ticket import legs_on_ticket
+
+    covers = legs_on_ticket(read, main, others)
+    out = {**read, "also_legs": covers["also"], "fare_split": covers["fare_split"]}
+    out["amount"] = covers["amount"]
+    out["mismatch"] = None if covers["matched_main"] else ticket_leg_mismatch(read, main)
+    return out
+
+
+async def read_ticket_for_leg(
+    *,
+    request_id: int,
+    leg_sequence: int,
+    file: UploadFile,
+    db: AsyncSession,
+    eligible: Callable[[TravelRequest], list[dict]] | None = None,
+) -> dict:
     """Reads a ticket the Travel Desk is about to upload, so its form can fill in the PNR and
-    provider and warn if the ticket looks like it's for another leg. Stores nothing."""
+    provider, warn if the ticket looks like it's for another leg, and suggest the other legs the
+    same ticket covers (a round trip is often one ticket). `eligible`: the legs this uploader books
+    (default: every leg the company books). Stores nothing."""
     import asyncio
 
     from app.services.ticket_reader import read_ticket_sync
 
     req = (
         await db.execute(
-            select(TravelRequest).options(selectinload(TravelRequest.legs)).where(TravelRequest.id == request_id)
+            select(TravelRequest)
+            .options(selectinload(TravelRequest.legs), selectinload(TravelRequest.tickets))
+            .where(TravelRequest.id == request_id)
         )
     ).scalar_one_or_none()
     if req is None:
@@ -3068,7 +3156,8 @@ async def read_ticket_for_leg(*, request_id: int, leg_sequence: int, file: Uploa
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail="Couldn't read this ticket — type it in") from exc
-    return {**read, "mismatch": ticket_leg_mismatch(read, segment)}
+    others = shareable_legs(req, leg_sequence, (eligible or company_segments_of)(req))
+    return ticket_read_result(read, segment, others)
 
 
 _SUPPORTING_DOC_STATUSES = (
@@ -3725,24 +3814,46 @@ async def agent_booking_summary(token: str, db: AsyncSession) -> dict:
 async def read_ticket_via_agent(*, token: str, leg_sequence: int, file: UploadFile, db: AsyncSession) -> dict:
     """Same as read_ticket_for_leg, reached through the agent's token instead of an authenticated
     request id — see resolve_agent_link for why the request id is never taken from the caller
-    here. Only for a leg on the agent's link."""
+    here. Only for a leg on the agent's link; the other legs it suggests the ticket covers are on
+    their link too, each one the company has chosen a ticket for."""
+    from app.services.agent_conversation_service import agreed_choices
+
     req, link = await resolve_agent_link(token, db)
     _assert_agents_leg(req, link, leg_sequence)
     await _assert_admin_chose(req, link, leg_sequence, db)
-    return await read_ticket_for_leg(request_id=req.id, leg_sequence=leg_sequence, file=file, db=db)
+    agreed = await agreed_choices(req.id, link.mode, db)
+
+    def bookable(fresh: TravelRequest) -> list[dict]:
+        return [
+            s for s in agent_segments(fresh, link.mode)
+            if s["seq"] in agreed or _ticket_for_leg(fresh, s["seq"]) is not None
+        ]
+
+    return await read_ticket_for_leg(
+        request_id=req.id, leg_sequence=leg_sequence, file=file, db=db, eligible=bookable
+    )
 
 
 async def upload_ticket_via_agent(
-    *, token: str, file: UploadFile, payload: dict, leg_sequence: int, db: AsyncSession
+    *,
+    token: str,
+    file: UploadFile,
+    payload: dict,
+    leg_sequence: int,
+    db: AsyncSession,
+    also_legs: list[dict] | None = None,
 ) -> tuple[TravelRequest, TravelRequestTicket, TravelTrip]:
     """Same upload_ticket_for_request the Travel Desk itself uses, reached through the agent's
     token, for a leg on their link. Attributed to whoever sent the link (there's no account for the
     agent) and marked external_booking_source="agent" so a desk-booked ticket can later be told
     apart from one the agent booked. Notifies that person afterwards, same pattern as other travel
-    notifications."""
+    notifications. `also_legs`: the other legs the same ticket covers (upload_ticket_for_request),
+    each on their link and chosen by the company, like the main one."""
     req, link = await resolve_agent_link(token, db)
-    _assert_agents_leg(req, link, leg_sequence)
-    await _assert_admin_chose(req, link, leg_sequence, db)
+    seqs = [leg_sequence] + [int(a["seq"]) for a in also_legs or []]
+    for seq in seqs:
+        _assert_agents_leg(req, link, seq)
+        await _assert_admin_chose(req, link, seq, db)
     sender_id = link.sent_by_user_id
     if sender_id is None:
         # Only a link sent before agents were split can lack a sender; never attribute an agent
@@ -3761,6 +3872,7 @@ async def upload_ticket_via_agent(
         booking_source="agent",
         agent_mode=agent_mode,
         agent_email=agent_address,
+        also_legs=also_legs,
     )
 
     # The HRBPs see it in Travora too (their email went with the upload). Not whoever sent the trip
@@ -3768,8 +3880,8 @@ async def upload_ticket_via_agent(
     try:
         from app.services.notification_service import create_notification
 
-        segment = next((s for s in _segments_for_request(updated_req) if s["seq"] == leg_sequence), None)
-        leg_label = segment["label"] if segment else f"leg {leg_sequence}"
+        on_ticket = [s for s in _segments_for_request(updated_req) if s["seq"] in seqs]
+        leg_label = " and ".join(s["label"] for s in on_ticket) or f"leg {leg_sequence}"
         reference = travel_ref(updated_req)
         hrbps = (
             await db.execute(select(User.id).where(User.role == Role.HRBP_HR, User.is_active.is_(True)))
@@ -3778,7 +3890,10 @@ async def upload_ticket_via_agent(
             await create_notification(
                 user_id=hrbp_id,
                 title=f"Agent booked {leg_label} on {reference}",
-                body=f"The {AGENT_NAMES.get(agent_mode, 'travel agent')} uploaded a ticket for {leg_label} on {reference}.",
+                body=(
+                    f"The {AGENT_NAMES.get(agent_mode, 'travel agent')} uploaded a ticket for {leg_label} "
+                    f"on {reference}."
+                ),
                 link=f"/travel-desk?view=all&open={updated_req.id}",
                 category="CLAIM_UPDATE",
                 db=db,

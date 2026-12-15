@@ -9,7 +9,15 @@ import { formatWeekdayDate } from '../../utils/formatters';
 import { LABEL, MODE_ICON } from './TravelRequestFormParts';
 import SelfTicketsDone from './SelfTicketsDone';
 import { companySegments } from './legBooking';
-import { fillFromRead, plainAmount, providerLabel, selfLegsAwaiting, selfTicketError, selfTicketsPayload } from './selfTickets';
+import {
+  fillFromRead,
+  plainAmount,
+  providerLabel,
+  selfLegsAwaiting,
+  selfTicketError,
+  selfTicketsPayload,
+  sharedTicketFills,
+} from './selfTickets';
 import { MODE_NAME } from './travelRequestView';
 
 /*
@@ -22,7 +30,8 @@ import { MODE_NAME } from './travelRequestView';
  * the claim's outcome (SelfTicketsDone); closing that hands the booked request to `onSubmitted`.
  */
 
-const EMPTY = { ref: '', filename: '', file: null, pnr: '', provider: '', amount: '' };
+// `sharedFrom`: the leg whose ticket this one is (one ticket covering several legs).
+const EMPTY = { ref: '', filename: '', file: null, pnr: '', provider: '', amount: '', sharedFrom: null };
 const MAX_BYTES = 10 * 1024 * 1024;
 const ACCEPT = '.pdf,.jpg,.jpeg,.png,.heic';
 
@@ -100,7 +109,7 @@ export default function SelfTicketUploadDialog({ request, onClose, onSubmitted }
   const readsRef = useRef(reads);
   readsRef.current = reads;
   const busy = uploadingSeq !== null || submitting;
-  const readyCount = segments.filter((s) => !selfTicketError(tickets[s.seq])).length;
+  const readyCount = segments.filter((s) => !selfTicketError(tickets[s.seq], tickets)).length;
   // "Submit the fares for reimbursement": a travel claim is made with these tickets and sent for approval.
   const [claimFares, setClaimFares] = useState(false);
   const fareTotal = segments.reduce((sum, s) => {
@@ -142,9 +151,27 @@ export default function SelfTicketUploadDialog({ request, onClose, onSubmitted }
       const current = { ...EMPTY, ...ticketsRef.current[seq] };
       const before = readsRef.current[seq];
       const { fields, filled } = fillFromRead(current, before?.status === 'done' ? before.values : null, data.read);
-      setTickets((prev) => ({ ...prev, [seq]: { ...fields, ref: data.ref, filename: data.filename, file } }));
+      const ticket = { ...fields, ref: data.ref, filename: data.filename, file, sharedFrom: null };
+      // One ticket for several legs (a round trip is often one): the other legs it covers get it too,
+      // each with its share of the fare.
+      const others = sharedTicketFills(
+        seq,
+        ticket,
+        data.read?.also_legs,
+        ticketsRef.current,
+        segments.map((s) => s.seq),
+        current.ref || null,
+      );
+      setTickets((prev) => ({ ...prev, [seq]: ticket, ...others }));
+      const otherReads = Object.fromEntries(
+        Object.entries(others).map(([s, t]) => [
+          s,
+          { status: 'done', values: { pnr: t.pnr, provider: t.provider, amount: t.amount }, filled: ['pnr', 'provider', 'amount'], mismatch: null },
+        ]),
+      );
       setReads((prev) => ({
         ...prev,
+        ...otherReads,
         [seq]: data.read
           ? { status: 'done', values: data.read, filled, mismatch: data.read.mismatch }
           : { status: 'failed', message: data.read_error || 'Couldn’t read this ticket. Type the details in.' },
@@ -182,6 +209,18 @@ export default function SelfTicketUploadDialog({ request, onClose, onSubmitted }
     },
   });
 
+  // Puts the ticket attached to leg `from` on leg `seq` too (one ticket for both), fare 0 to start.
+  const shareTicketWith = (seq, from) => {
+    const t = tickets[from];
+    if (!t?.ref) return;
+    setTickets((prev) => ({
+      ...prev,
+      [seq]: { ...EMPTY, ref: t.ref, filename: t.filename, file: t.file, pnr: t.pnr, provider: t.provider, amount: '0', sharedFrom: from },
+    }));
+    setReads((prev) => ({ ...prev, [seq]: null }));
+  };
+  const legName = (seg) => `${seg.from_city} → ${seg.to_city}`;
+
   const viewFile = (file) => {
     const url = URL.createObjectURL(file);
     window.open(url, '_blank', 'noopener');
@@ -190,7 +229,7 @@ export default function SelfTicketUploadDialog({ request, onClose, onSubmitted }
 
   const submit = async () => {
     if (busy) return;
-    if (segments.some((s) => selfTicketError(tickets[s.seq]))) {
+    if (segments.some((s) => selfTicketError(tickets[s.seq], tickets))) {
       setShowErrors(true);
       return;
     }
@@ -274,7 +313,10 @@ export default function SelfTicketUploadDialog({ request, onClose, onSubmitted }
           {segments.map((seg, index) => {
             const t = { ...EMPTY, ...tickets[seg.seq] };
             const read = reads[seg.seq];
-            const err = showErrors ? selfTicketError(t) : null;
+            const err = showErrors ? selfTicketError(t, tickets) : null;
+            // Other legs with a ticket attached: this leg can be on the same one.
+            const withTicket = segments.filter((o) => o.seq !== seg.seq && tickets[o.seq]?.ref && !tickets[o.seq]?.sharedFrom);
+            const sharedFrom = t.sharedFrom ? segments.find((o) => o.seq === t.sharedFrom) : null;
             const mode = seg.mode || request.travel_mode;
             const Icon = MODE_ICON[mode] || Ticket;
             const id = `self-ticket-${seg.seq}`;
@@ -330,7 +372,7 @@ export default function SelfTicketUploadDialog({ request, onClose, onSubmitted }
                       <FileText size={15} />
                     </span>
                     <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-ink" title={t.filename}>
-                      {t.filename || 'Ticket attached'}
+                      {sharedFrom ? `Same ticket as ${legName(sharedFrom)}` : t.filename || 'Ticket attached'}
                     </span>
                     {/* Icon-only on a phone, so the file name keeps the room. */}
                     {t.file ? (
@@ -372,6 +414,21 @@ export default function SelfTicketUploadDialog({ request, onClose, onSubmitted }
                     </span>
                   </button>
                 )}
+                {!t.ref && !uploading && withTicket.length ? (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-slate-500">
+                    <span>Booked on one ticket?</span>
+                    {withTicket.map((o) => (
+                      <button key={o.seq} type="button" onClick={() => shareTicketWith(seg.seq, o.seq)} disabled={busy} className={smallButton}>
+                        Same ticket as {legName(o)}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                {sharedFrom && !uploading ? (
+                  <p className="flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-500">
+                    <Info size={13} className="flex-none" /> One ticket for several legs: put this leg’s share of the fare below (0 if it’s all on another leg).
+                  </p>
+                ) : null}
 
                 {read?.status === 'done' && read.mismatch ? (
                   <p className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11.5px] font-semibold leading-snug text-amber-800">

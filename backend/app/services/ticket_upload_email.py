@@ -10,7 +10,10 @@ uploaded — "rest NOBODY"):
 Nobody else is emailed about a ticket: not whoever sent the trip to the agent, nor any approver
 (the CEO, the reporting manager). The admins' one "trip booked" email (admin_travel_email) and the
 project stakeholders' site-visit email are separate. Never raises: a failed email never undoes or
-blocks the upload. Same look as the admins' emails (admin_travel_email._shell)."""
+blocks the upload. Same look as the admins' emails (admin_travel_email._shell).
+
+One ticket can cover several legs (shared_ticket): then it's one email per person, with the ticket
+attached once and every leg it covers listed (`legs`)."""
 
 from __future__ import annotations
 
@@ -47,6 +50,24 @@ def _route(leg: dict) -> str:
     return f"{leg.get('from_city') or '—'} → {leg.get('to_city') or '—'}"
 
 
+def _and(parts: list[str]) -> str:
+    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
+
+
+def _journeys(legs: list[dict]) -> str:
+    """'flight from Delhi to Goa on …' — or, for one ticket covering several legs, each of them."""
+    return _and([_journey(leg) for leg in legs])
+
+
+def _routes(legs: list[dict]) -> str:
+    """'Delhi → Goa', or 'Delhi → Goa · Goa → Delhi' for one ticket covering several legs."""
+    return " · ".join(_route(leg) for leg in legs)
+
+
+def _legs_of(leg: dict | None, legs: list[dict] | None) -> list[dict]:
+    return list(legs) if legs else [leg]
+
+
 def _plural(n: int, one: str, many: str) -> str:
     return one if n == 1 else many
 
@@ -71,13 +92,22 @@ def _button(url: str, label: str) -> str:
 _SPACER = '<tr><td style="height:22px;line-height:22px;font-size:0;">&nbsp;</td></tr>'
 
 
-def _leg_facts(leg: dict, pnr: str | None, provider: str | None) -> list[tuple[str, str]]:
-    mode = MODE_LABELS.get(str(leg.get("mode") or "").upper(), "")
-    rows = [
-        ("Leg", escape(f"{leg['name']}{' · ' + mode if mode else ''}")),
-        ("Route", escape(_route(leg))),
-        ("Date", escape(_day(leg.get("travel_date")))),
-    ]
+def _leg_facts(leg: dict | list[dict], pnr: str | None, provider: str | None) -> list[tuple[str, str]]:
+    legs = leg if isinstance(leg, list) else [leg]
+    if len(legs) == 1:
+        one = legs[0]
+        mode = MODE_LABELS.get(str(one.get("mode") or "").upper(), "")
+        rows = [
+            ("Leg", escape(f"{one['name']}{' · ' + mode if mode else ''}")),
+            ("Route", escape(_route(one))),
+            ("Date", escape(_day(one.get("travel_date")))),
+        ]
+    else:
+        # One ticket for several legs: a line for each.
+        rows = [
+            (one["name"], escape(f"{_route(one)} · {_day(one.get('travel_date'))}"))
+            for one in legs
+        ]
     if pnr:
         rows.append(("PNR / booking ref", escape(pnr)))
     if provider:
@@ -94,7 +124,8 @@ def _text_facts(rows: list[tuple[str, str]]) -> list[str]:
 def build_traveller_ticket_email(
     *,
     reference: str,
-    leg: dict,
+    leg: dict | None = None,
+    legs: list[dict] | None = None,
     pnr: str | None,
     provider: str | None,
     notes: str | None,
@@ -103,16 +134,25 @@ def build_traveller_ticket_email(
     attached: str | None,
 ) -> tuple[str, str, str]:
     """(subject, plain text, html) to the traveller, with their ticket attached (`attached`: its
-    file name, None when it couldn't be). `leg`: {name, mode, from_city, to_city, travel_date}."""
-    route, day = _route(leg), _day(leg.get("travel_date"))
+    file name, None when it couldn't be). `leg`: {name, mode, from_city, to_city, travel_date}; `legs`:
+    every leg the one ticket covers, when it covers several."""
+    legs = _legs_of(leg, legs)
+    route, day = _routes(legs), _day(legs[0].get("travel_date"))
+    several = len(legs) > 1
     if replaced:
         subject = f"Your updated ticket: {route}, {day} — {reference}"
         heading = "Your ticket has been updated"
-        lead = f"Your {_journey(leg)} has a new ticket. Use it instead of the earlier one."
+        lead = (
+            f"Your {_journeys(legs)} have a new ticket. Use it instead of the earlier one."
+            if several
+            else f"Your {_journey(legs[0])} has a new ticket. Use it instead of the earlier one."
+        )
     else:
         subject = f"Your ticket: {route}, {day} — {reference}"
         heading = "Your ticket is booked"
-        lead = f"Your {_journey(leg)} is booked."
+        lead = (
+            f"Your {_journeys(legs)} are booked, on one ticket." if several else f"Your {_journey(legs[0])} is booked."
+        )
     lead += " The ticket is attached." if attached else " You'll find the ticket in Travora, under Travel Requests."
     if not replaced:
         if legs_left:
@@ -123,7 +163,7 @@ def build_traveller_ticket_email(
         else:
             lead += " Every leg of your trip is now booked."
 
-    facts = [("Trip", escape(reference)), *_leg_facts(leg, pnr, provider)]
+    facts = [("Trip", escape(reference)), *_leg_facts(legs, pnr, provider)]
     url = f"{settings.app_url}/travel-requests"
     text = [lead, "", *_text_facts(facts)]
     if notes:
@@ -151,7 +191,8 @@ def build_hrbp_ticket_email(
     reference: str,
     request_id: int,
     traveller: str,
-    leg: dict,
+    leg: dict | None = None,
+    legs: list[dict] | None = None,
     pnr: str | None,
     provider: str | None,
     amount,
@@ -160,20 +201,23 @@ def build_hrbp_ticket_email(
     replaced: bool,
 ) -> tuple[str, str, str]:
     """(subject, plain text, html) to the HRBPs: the travel agent booked and uploaded a ticket.
-    `booked_by`: "flight agent" / "train agent" / "travel agent"."""
-    route = _route(leg)
+    `booked_by`: "flight agent" / "train agent" / "travel agent". `legs`: every leg the one ticket
+    covers, when it covers several; `amount` is then its whole fare."""
+    legs = _legs_of(leg, legs)
+    route = _routes(legs)
+    one_ticket = " (one ticket)" if len(legs) > 1 else ""
     if replaced:
         subject = f"Ticket updated: {traveller}, {route} — {reference}"
         heading = f"{traveller}'s ticket has been updated"
         lead = (
-            f"The {booked_by} uploaded a new ticket for {traveller}'s {_journey(leg)}, in place of the "
-            f"earlier one. {traveller} has been emailed it."
+            f"The {booked_by} uploaded a new ticket for {traveller}'s {_journeys(legs)}{one_ticket}, in place "
+            f"of the earlier one. {traveller} has been emailed it."
         )
     else:
         subject = f"Ticket booked and uploaded: {traveller}, {route} — {reference}"
         heading = f"{traveller}'s ticket is booked and uploaded"
         lead = (
-            f"The {booked_by} booked {traveller}'s {_journey(leg)} and uploaded the ticket. "
+            f"The {booked_by} booked {traveller}'s {_journeys(legs)} and uploaded the ticket{one_ticket}. "
             f"{traveller} has been emailed it."
         )
         lead += (
@@ -182,7 +226,7 @@ def build_hrbp_ticket_email(
             else f" Every leg of {reference} is now booked."
         )
 
-    facts = [("Traveller", escape(traveller)), ("Trip", escape(reference)), *_leg_facts(leg, pnr, provider)]
+    facts = [("Traveller", escape(traveller)), ("Trip", escape(reference)), *_leg_facts(legs, pnr, provider)]
     if amount is not None:
         facts.append(("Fare", escape(_money(amount))))
     facts.append(("Booked by", escape(f"The {booked_by}")))
@@ -204,26 +248,29 @@ def build_agent_ticket_email(
     *,
     reference: str,
     traveller: str,
-    leg: dict,
+    leg: dict | None = None,
+    legs: list[dict] | None = None,
     pnr: str | None,
     legs_left: int,
     replaced: bool,
 ) -> tuple[str, str, str]:
     """(subject, plain text, html) to the travel agent who uploaded the ticket: it's booked and
-    uploaded. `legs_left`: the legs on their link still without a ticket."""
-    route = _route(leg)
+    uploaded. `legs_left`: the legs on their link still without a ticket. `legs`: every leg the one
+    ticket covers, when it covers several."""
+    legs = _legs_of(leg, legs)
+    route = _routes(legs)
     if replaced:
         subject = f"Ticket updated: {traveller}, {route} — {reference}"
         heading, badge, state = "Ticket updated", "Updated", "ticket updated"
         lead = (
-            f"The new ticket you uploaded for {traveller}'s {_journey(leg)} is saved in place of the "
+            f"The new ticket you uploaded for {traveller}'s {_journeys(legs)} is saved in place of the "
             f"earlier one. {traveller} and the Travel Desk have it."
         )
     else:
         subject = f"Booked and uploaded: {traveller}, {route} — {reference}"
         heading, badge, state = "Ticket booked and uploaded", "Booked", "booked and uploaded"
         lead = (
-            f"The ticket for {traveller}'s {_journey(leg)} is booked and uploaded. "
+            f"The ticket for {traveller}'s {_journeys(legs)} is booked and uploaded. "
             f"{traveller} and the Travel Desk have it."
         )
         lead += (
@@ -231,7 +278,7 @@ def build_agent_ticket_email(
             if legs_left
             else " That's every leg on your link booked."
         )
-    facts = [("Traveller", escape(traveller)), ("Trip", escape(reference)), *_leg_facts(leg, pnr, None)]
+    facts = [("Traveller", escape(traveller)), ("Trip", escape(reference)), *_leg_facts(legs, pnr, None)]
     text = [lead, "", *_text_facts(facts)]
     html = _shell(
         subject=subject,
@@ -280,6 +327,7 @@ async def email_ticket_uploaded(
     traveller_name: str,
     traveller_email: str | None,
     leg: dict,
+    more_legs: list[dict] | None = None,
     pnr: str | None,
     provider: str | None,
     amount,
@@ -294,24 +342,26 @@ async def email_ticket_uploaded(
     db: AsyncSession,
 ) -> dict:
     """Sends a ticket's emails (see the module docstring); `agent_mode` set when the travel agent
-    uploaded it (FLIGHT / TRAIN / ALL). Returns {"traveller": bool, "hrbps": n, "agent": bool}.
-    Never raises."""
+    uploaded it (FLIGHT / TRAIN / ALL). `more_legs`: the other legs the same ticket covers (one email
+    each all the same, the ticket attached once; `amount` its whole fare). Returns
+    {"traveller": bool, "hrbps": n, "agent": bool}. Never raises."""
     from app.services.travel_request_service import AGENT_NAMES
 
     reference = trip_ref(request_id, request_reference)
     out = {"traveller": False, "hrbps": 0, "agent": False}
+    legs = [leg, *(more_legs or [])]
     try:
         sends = []
         if traveller_email:
             attachments = None
             attached = None
             if content:
-                prefix = "Ticket" if leg["name"] == "Journey" else leg["name"].split(" of ")[0]
+                prefix = "Ticket" if leg["name"] == "Journey" or len(legs) > 1 else leg["name"].split(" of ")[0]
                 attached = _attachment_name(reference, prefix, file_name or "ticket", set())
                 attachments = [{"filename": attached, "content": content}]
             subject, text, html = build_traveller_ticket_email(
                 reference=reference,
-                leg=leg,
+                legs=legs,
                 pnr=pnr,
                 provider=provider,
                 notes=notes,
@@ -326,7 +376,7 @@ async def email_ticket_uploaded(
                 reference=reference,
                 request_id=request_id,
                 traveller=traveller_name,
-                leg=leg,
+                legs=legs,
                 pnr=pnr,
                 provider=provider,
                 amount=amount,
@@ -340,7 +390,7 @@ async def email_ticket_uploaded(
                 subject, text, html = build_agent_ticket_email(
                     reference=reference,
                     traveller=traveller_name,
-                    leg=leg,
+                    legs=legs,
                     pnr=pnr,
                     legs_left=agent_legs_left,
                     replaced=replaced,

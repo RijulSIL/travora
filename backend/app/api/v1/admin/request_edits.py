@@ -67,7 +67,7 @@ class ClaimEditIn(BaseModel):
     """The claim as it should be: its details (by claim type), every bill that stays on it (and any
     added), the trip it's linked to, and corrections to its bills."""
 
-    invoice_ids: list[int] = Field(default_factory=list, max_length=30)
+    invoice_ids: list[int] = Field(default_factory=list, max_length=50)
     trip_ids: list[int] = Field(default_factory=list, max_length=12)
     trip_purpose: str | None = Field(default=None, max_length=255)
     travel_type: str | None = Field(default=None, max_length=16)
@@ -79,7 +79,7 @@ class ClaimEditIn(BaseModel):
     return_date: date | None = None
     description: str | None = None
     remarks: str | None = None
-    invoices: list[BillEditIn] = Field(default_factory=list, max_length=30)
+    invoices: list[BillEditIn] = Field(default_factory=list, max_length=50)
 
 
 def _parse(model: type[BaseModel], data: str):

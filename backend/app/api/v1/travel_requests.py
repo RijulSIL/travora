@@ -41,6 +41,7 @@ from app.schemas.travel_request import (
 )
 from app.services import travel_request_service as svc
 from app.services.employee_card_service import cards_for_users
+from app.services.shared_ticket import parse_also_legs
 
 router = APIRouter(prefix="/travel-requests", tags=["travel-requests"])
 
@@ -658,6 +659,8 @@ async def upload_ticket(
     notes_for_employee: Annotated[str | None, Form()] = None,
     # Required (checked in the service, so a missing one gets the same plain message as ₹0).
     ticket_amount: Annotated[str | None, Form()] = None,
+    # The other legs the same ticket covers: JSON [{"seq": 2, "ticket_amount": "0"}] (shared_ticket).
+    also_legs: Annotated[str | None, Form()] = None,
     claims: dict = Depends(get_current_claims),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -674,6 +677,7 @@ async def upload_ticket(
         payload=payload,
         leg_sequence=leg_sequence,
         db=db,
+        also_legs=parse_also_legs(also_legs, leg_sequence),
     )
     return {
         "request": _build_request_out(req).model_dump(),

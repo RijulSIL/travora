@@ -1,11 +1,12 @@
-import { CheckCircle2, ClipboardPaste, CornerDownRight, FileText, Loader2, Paperclip, Plus, Send, Sparkles, Ticket, Trash2, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, ClipboardPaste, CornerDownRight, FileText, Loader2, MessageSquare, Paperclip, Plus, Send, Sparkles, Ticket, Trash2, X } from 'lucide-react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { formatDate, formatDatetime, formatWeekdayDate } from '../../utils/formatters';
+import { formatDate, formatTime, formatWeekdayDate } from '../../utils/formatters';
 import useBodyScrollLock from '../../hooks/useBodyScrollLock';
 import DateInput from '../ui/DateInput';
 import { optionsFromClipboard, optionsFromRows, rowsFromHtml } from '../../utils/parseOptionsTable';
+import { PERIODS, collapsedRows, latestOfferIds, orderedOptions, periodCounts, periodOf } from './chatHelpers';
 
 /**
  * The booking conversation between the admins and one travel agent (backend:
@@ -16,8 +17,12 @@ import { optionsFromClipboard, optionsFromRows, rowsFromHtml } from '../../utils
  * Ticket options follow the table agents already send by email: Flight No | From | Departure | To |
  * Arrival | Fare Type | Duration | Class | Fare, under a heading like "Outbound: Delhi – Lucknow".
  *
- * On the admin's page an agent's message can also be sent to the traveller, and their reply passed
- * on to the agent (AdminConversationPage, through `renderBelow` and the composer's `prefill`).
+ * Shown as a chat (ChatPane: the messages scroll, the box stays under them): the viewer's own
+ * messages on the right, a divider per day, each list of options as a list to choose from
+ * (chatHelpers: cheapest first, filtered by when it leaves, shortened), older lists for the same
+ * leg folded. On the admin's page an agent's message can also be sent to the traveller ("Ask"), and
+ * their reply passed on to the agent (AdminConversationPage, through `renderBelow`, `onAsk` and the
+ * composer's `prefill`).
  */
 export const PUBLIC_API = `${(import.meta.env.VITE_API_BASE_URL || 'http://localhost:9200/api/v1/').replace(/\/$/, '')}/public`;
 export const MAX_FILES = 5;
@@ -52,7 +57,7 @@ export function optionParts(o) {
   return { name, details: [route, o.travel_class, o.fare_type].filter(Boolean).join(' · '), fare: fareText(o.fare_inr) };
 }
 
-const initials = (name) =>
+export const initials = (name) =>
   (name || '?')
     .split(/\s+/)
     .filter(Boolean)
@@ -60,10 +65,11 @@ const initials = (name) =>
     .map((w) => w[0].toUpperCase())
     .join('');
 
+
 function FileChips({ files, fileUrl }) {
   if (!files?.length) return null;
   return (
-    <div className="mt-2.5 flex flex-wrap gap-1.5">
+    <div className="mt-2 flex flex-wrap gap-1.5">
       {files.map((f) => (
         <a
           key={f.id}
@@ -80,115 +86,238 @@ function FileChips({ files, fileUrl }) {
   );
 }
 
-/** Where and when one end of a flight is: the time, the airport/station, and the date only when it isn't the leg's day. */
-function End({ time, station, day, legDate, nextDay }) {
-  return (
-    <>
-      <p className="text-[13px] font-bold tabular-nums text-ink">
-        {time || '—'}
-        {nextDay ? <span className="ml-1 align-top text-[10px] font-bold text-amber-700">+1</span> : null}
-      </p>
-      {station ? <p className="text-slate-500">{station}</p> : null}
-      {day && day !== legDate ? <p className="text-slate-500">{formatDate(day)}</p> : null}
-    </>
-  );
+// A list longer than this shows its first rows (cheapest first) and "Show N more".
+const SHORT_LIST = 6;
+const CHIP = 'rounded-full px-2 py-px text-[11px] font-bold';
+
+/** "Delhi (T3) → Lucknow (T3)", and the day when it isn't the leg's day. */
+function stationsLine(o, legDate) {
+  const stations = [o.from_station, o.to_station].filter(Boolean).join(' → ');
+  const day = o.depart_date && o.depart_date !== legDate ? formatDate(o.depart_date) : '';
+  return [stations, day].filter(Boolean).join(' · ');
 }
 
-function OptionsCard({ message, onChoose, canChoose, choosingKey, travellerName }) {
+/**
+ * An agent's ticket options for one leg, as a list to choose from. Cheapest first (or the agent's
+ * order), filtered by when it leaves, shortened to the first few with "Show N more" — the chosen
+ * one, the traveller's preference and the selected one always show. Each keeps the agent's number.
+ *
+ * With `canChoose` (an admin, leg not booked yet) each row is a radio, and the bar under the list
+ * says "Tell the agent to book this" (`onChoose(messageId, index)`), and "Ask <traveller> first"
+ * when the message can still be sent to them (`onAsk(messageId)`). `folded`: an older list for a
+ * leg the agent has since sent a newer one for — shown as one line until opened.
+ */
+function OptionsCard({ message, onChoose, canChoose, choosingKey, travellerName, folded: startFolded = false, onAsk }) {
+  const options = message.options || [];
   const tags = message.option_tags || [];
   const legDate = message.leg_date || null;
+  const chosen = message.chosen_index ?? null;
+  const preferred = message.traveller_pref_index ?? null;
+  const [folded, setFolded] = useState(startFolded);
+  const [cheapest, setCheapest] = useState(true);
+  const [period, setPeriod] = useState(null);
+  const [showAll, setShowAll] = useState(false);
+  const [picked, setPicked] = useState(chosen ?? preferred);
+  // A list is at most 25 rows: worked out on each render.
+  const counts = periodCounts(options);
+  const lowest = orderedOptions(options)[0];
+
+  const filterable = options.length > SHORT_LIST && PERIODS.filter((p) => counts[p.key]).length > 1;
+  const rows = orderedOptions(options, cheapest).filter((r) => !period || periodOf(r.o.depart_time) === period);
+  const shown = showAll || period ? rows : collapsedRows(rows, SHORT_LIST, [chosen, preferred, picked]);
+  const more = rows.length - shown.length;
+  const pickedOption = picked !== null ? options[picked] : null;
+  const busy = Boolean(choosingKey);
+  const sending = choosingKey === `${message.id}:${picked}`;
+  const canAsk = Boolean(onAsk && message.can_share && !message.share);
+  const header = (
+    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-slate-100 bg-slate-50 px-3.5 py-2 text-xs">
+      <Ticket size={13} className="text-brand" />
+      <b className="text-brand">
+        {options.length} {options.length === 1 ? 'option' : 'options'}
+      </b>
+      {message.leg_heading ? <span className="font-semibold text-ink">{message.leg_heading}</span> : null}
+      {legDate ? <span className="text-slate-500">{formatWeekdayDate(legDate)}</span> : null}
+    </div>
+  );
+
+  if (folded) {
+    const chosenOption = chosen !== null ? optionParts(options[chosen] || {}) : null;
+    return (
+      <div className="mt-2 overflow-hidden rounded-xl border border-slate-200 bg-white">
+        {header}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2.5 text-[13px] text-slate-600">
+          <span>
+            {chosenOption ? (
+              <>
+                {message.chosen_by} chose <b className="text-ink">{chosenOption.name}</b>
+                {chosenOption.fare ? ` · ${chosenOption.fare}` : ''}.{' '}
+              </>
+            ) : null}
+            {message.mine ? 'You' : 'The agent'} sent a newer list for this leg below.
+          </span>
+          <button type="button" onClick={() => setFolded(false)} className="font-bold text-brand hover:underline">
+            Show this list
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="mt-2.5 overflow-hidden rounded-xl border border-slate-200 bg-white">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-slate-100 bg-slate-50 px-3 py-2">
-        <Ticket size={13} className="text-brand" />
-        <span className="text-[11px] font-bold uppercase tracking-wide text-brand">
-          {message.options.length} {message.options.length === 1 ? 'option' : 'options'}
-        </span>
-        {message.leg_heading ? <span className="text-xs font-bold text-ink">{message.leg_heading}</span> : null}
-        {legDate ? <span className="text-xs text-slate-500">{formatWeekdayDate(legDate)}</span> : null}
+    <div className="mt-2 overflow-hidden rounded-xl border border-slate-200 bg-white">
+      {header}
+      {filterable || options.length > 2 ? (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 px-3.5 py-2">
+          {filterable
+            ? [{ key: null, label: `All ${options.length}` }, ...PERIODS.filter((p) => counts[p.key]).map((p) => ({ key: p.key, label: `${p.label} · ${counts[p.key]}` }))].map(
+                (f) => (
+                  <button
+                    key={f.key || 'all'}
+                    type="button"
+                    aria-pressed={period === f.key}
+                    onClick={() => setPeriod(f.key)}
+                    className={`rounded-full border px-3 py-1 text-xs font-bold transition-colors ${
+                      period === f.key ? 'border-brand bg-brand text-white' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ),
+              )
+            : null}
+          <span className="flex-1" />
+          <button type="button" onClick={() => setCheapest(!cheapest)} className="rounded-md px-1.5 py-1 text-xs font-bold text-brand hover:bg-brand/5">
+            {cheapest ? 'Cheapest first' : 'In the agent’s order'}
+          </button>
+        </div>
+      ) : null}
+      <div>
+        <ul className="divide-y divide-slate-100">
+          {shown.map(({ o, index }) => {
+            const tag = tags[index] || {};
+            const isChosen = chosen === index;
+            const isPicked = canChoose && picked === index;
+            const nextDay = Boolean(o.depart_date && o.arrive_date && o.arrive_date > o.depart_date);
+            const name = [o.name, o.number].filter(Boolean).join(' ') || 'Option';
+            const where = stationsLine(o, legDate);
+            const cells = (
+              <>
+                <span className="min-w-0">
+                  <span className="flex items-baseline gap-1.5">
+                    <span className="text-[11px] font-bold tabular-nums text-slate-400">{index + 1}.</span>
+                    <span className="break-words text-sm font-bold text-ink">{name}</span>
+                  </span>
+                  <span className="mt-0.5 flex flex-wrap items-center gap-1">
+                    {o.travel_class || o.fare_type ? <span className="mr-1 text-xs text-slate-500">{[o.travel_class, o.fare_type].filter(Boolean).join(' · ')}</span> : null}
+                    {isChosen ? (
+                      <span className={`${CHIP} inline-flex items-center gap-1 bg-emerald-600 text-white`}>
+                        <CheckCircle2 size={11} /> Chosen by {message.chosen_by}
+                      </span>
+                    ) : null}
+                    {preferred === index ? <span className={`${CHIP} bg-sky-100 text-sky-800`}>{travellerName || 'Traveller'} prefers this</span> : null}
+                    {tag.traveller_rank ? <span className={`${CHIP} bg-brand/10 text-brand`}>Traveller’s {RANK[tag.traveller_rank - 1]} choice</span> : null}
+                    {tag.lowest || (!tags.length && lowest?.index === index && options.length > 1) ? (
+                      <span className={`${CHIP} bg-emerald-100 text-emerald-800`}>Lowest fare</span>
+                    ) : null}
+                  </span>
+                  {o.note ? <span className="mt-0.5 block text-xs italic text-slate-500">{o.note}</span> : null}
+                  {/* On a phone the times go under the name, so the fare stays in view. */}
+                  <span className="mt-0.5 block text-xs font-semibold tabular-nums text-slate-700 sm:hidden">
+                    {o.depart_time || '—'} → {o.arrive_time || '—'}
+                    {nextDay ? ' (+1)' : ''}
+                    {o.duration ? ` · ${o.duration}` : ''}
+                  </span>
+                </span>
+                <span className="hidden min-w-0 sm:block">
+                  <span className="block text-sm font-bold tabular-nums text-ink">
+                    {o.depart_time || '—'} → {o.arrive_time || '—'}
+                    {nextDay ? <span className="ml-0.5 align-top text-[10px] font-bold text-amber-700">+1</span> : null}
+                  </span>
+                  {where ? <span className="block break-words text-xs text-slate-500">{where}</span> : null}
+                </span>
+                <span className="hidden text-xs tabular-nums text-slate-500 sm:block">{o.duration || '—'}</span>
+                <span className="text-right text-sm font-extrabold tabular-nums text-ink">{fareText(o.fare_inr) || '—'}</span>
+              </>
+            );
+            const grid = 'grid items-center gap-3 px-3.5 py-2.5';
+            return (
+              <li key={index} className={isChosen ? 'bg-emerald-50/70' : isPicked ? 'bg-brand/[0.05] shadow-[inset_3px_0_0_#116149]' : ''}>
+                {canChoose ? (
+                  <label className={`${grid} cursor-pointer grid-cols-[18px_minmax(0,1fr)_auto] hover:bg-slate-50/70 sm:grid-cols-[18px_minmax(0,1.6fr)_minmax(0,1.3fr)_52px_92px]`}>
+                    <input
+                      type="radio"
+                      name={`offer-${message.id}`}
+                      checked={picked === index}
+                      onChange={() => setPicked(index)}
+                      className="h-4 w-4 accent-[#116149]"
+                    />
+                    {cells}
+                  </label>
+                ) : (
+                  <div className={`${grid} grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1.3fr)_52px_92px]`}>{cells}</div>
+                )}
+              </li>
+            );
+          })}
+          {!rows.length ? <li className="px-3.5 py-4 text-center text-xs text-slate-500">None leave then.</li> : null}
+        </ul>
       </div>
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[580px] text-left text-xs">
-          <thead className="text-[10.5px] font-bold uppercase tracking-wide text-slate-400">
-            <tr className="border-b border-slate-100">
-              <th className="w-8 px-3 py-2">#</th>
-              <th className="px-2 py-2">Flight</th>
-              <th className="px-2 py-2">Departs</th>
-              <th className="px-2 py-2">Arrives</th>
-              <th className="px-2 py-2">Duration</th>
-              <th className="px-3 py-2 text-right">Fare</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {message.options.map((o, i) => {
-              const chosen = message.chosen_index === i;
-              const key = `${message.id}:${i}`;
-              const tag = tags[i] || {};
-              // Admins only: the traveller said they'd prefer this one (never sent to the agent).
-              const preferred = message.traveller_pref_index === i;
-              const nextDay = Boolean(o.depart_date && o.arrive_date && o.arrive_date > o.depart_date);
-              return (
-                <tr key={key} className={`align-top ${chosen ? 'bg-emerald-50/80' : ''}`}>
-                  <td className="px-3 py-2.5 font-bold text-slate-400">{i + 1}</td>
-                  <td className="px-2 py-2.5">
-                    <p className="text-[13px] font-bold text-ink">{[o.name, o.number].filter(Boolean).join(' ') || 'Option'}</p>
-                    {o.travel_class || o.fare_type ? <p className="text-slate-500">{[o.travel_class, o.fare_type].filter(Boolean).join(' · ')}</p> : null}
-                    {o.note ? <p className="italic text-slate-500">{o.note}</p> : null}
-                    {tag.lowest || tag.traveller_rank || preferred ? (
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {preferred ? (
-                          <span className="rounded-full bg-sky-100 px-1.5 py-px text-[10px] font-bold text-sky-800">
-                            {travellerName || 'Traveller'} prefers this
-                          </span>
-                        ) : null}
-                        {tag.traveller_rank ? (
-                          <span className="rounded-full bg-brand/10 px-1.5 py-px text-[10px] font-bold text-brand">Traveller’s {RANK[tag.traveller_rank - 1]} choice</span>
-                        ) : null}
-                        {tag.lowest ? <span className="rounded-full bg-emerald-100 px-1.5 py-px text-[10px] font-bold text-emerald-800">Lowest fare</span> : null}
-                      </div>
-                    ) : null}
-                    {chosen ? (
-                      <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
-                        <CheckCircle2 size={12} /> Chosen by {message.chosen_by}
-                      </p>
-                    ) : null}
-                  </td>
-                  <td className="px-2 py-2.5">
-                    <End time={o.depart_time} station={o.from_station} day={o.depart_date} legDate={legDate} />
-                  </td>
-                  <td className="px-2 py-2.5">
-                    <End time={o.arrive_time} station={o.to_station} day={o.arrive_date} legDate={legDate} nextDay={nextDay} />
-                  </td>
-                  <td className="px-2 py-2.5 tabular-nums text-slate-600">{o.duration || '—'}</td>
-                  <td className="px-3 py-2.5 text-right">
-                    <p className="text-[13px] font-extrabold tabular-nums text-ink">{fareText(o.fare_inr) || '—'}</p>
-                    {canChoose && !chosen ? (
-                      <button
-                        type="button"
-                        onClick={() => onChoose(message.id, i)}
-                        disabled={Boolean(choosingKey)}
-                        className="mt-1.5 whitespace-nowrap rounded-lg bg-brand px-2.5 py-1 text-[11px] font-bold text-white hover:bg-brand/90 disabled:opacity-50"
-                      >
-                        {choosingKey === key ? 'Sending…' : 'Book this one'}
-                      </button>
-                    ) : null}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+      {more > 0 ? (
+        <button type="button" onClick={() => setShowAll(true)} className="w-full border-t border-slate-100 py-2.5 text-xs font-bold text-brand hover:bg-slate-50">
+          Show {more} more
+        </button>
+      ) : showAll && rows.length > SHORT_LIST && !period ? (
+        <button type="button" onClick={() => setShowAll(false)} className="w-full border-t border-slate-100 py-2.5 text-xs font-bold text-slate-500 hover:bg-slate-50">
+          Show fewer
+        </button>
+      ) : null}
+      {canChoose ? (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 bg-ink px-3.5 py-3 text-white">
+          <span className="min-w-0 flex-1">
+            {pickedOption ? (
+              <>
+                <span className="block text-[11px] text-slate-300">{picked === chosen ? 'Chosen — the agent is booking this' : `Selected: option ${picked + 1}`}</span>
+                <span className="block break-words text-sm font-bold">
+                  {[optionParts(pickedOption).name, [pickedOption.depart_time, pickedOption.arrive_time].filter(Boolean).join(' → '), fareText(pickedOption.fare_inr)]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </>
+            ) : (
+              <span className="text-sm text-slate-300">Pick the ticket the agent should book.</span>
+            )}
+          </span>
+          {canAsk ? (
+            <button
+              type="button"
+              onClick={() => onAsk(message.id)}
+              className="h-10 rounded-lg border border-slate-500 px-3.5 text-[13px] font-bold text-white hover:bg-white/10"
+            >
+              Ask {travellerName || 'the traveller'} first
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => onChoose(message.id, picked)}
+            disabled={picked === null || picked === chosen || busy}
+            className="h-10 rounded-lg bg-[#2fbf86] px-4 text-[13px] font-extrabold text-[#0b2e22] hover:bg-[#3fd096] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {sending ? 'Sending…' : chosen !== null && picked !== chosen ? 'Book this one instead' : 'Tell the agent to book this'}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
 
 /**
- * The messages, oldest first, like an email thread. `onChoose(messageId, index)`: the admin's
- * "Book this one" on an offer (only shown when `canChoose` and the offer's leg isn't booked yet —
- * `bookedLegs`, a Set of leg numbers). `renderBelow(message)`: anything to show under a message
- * (the admin's "Send to employee" and the traveller's reply); `travellerName` labels the option
- * the traveller said they'd prefer.
+ * The messages, oldest first, as a chat: the viewer's own on the right, the other side's on the
+ * left, a divider for each day. An admin's choice is one line in the middle. `onChoose(messageId,
+ * index)`: the admin's choice on a list of options (only when `canChoose` and that leg isn't
+ * booked yet — `bookedLegs`, a Set of leg numbers); `onAsk(messageId)`: "Ask <traveller> first".
+ * `renderBelow(message)`: anything under a message (the admin's "Ask" and the traveller's reply);
+ * `travellerName` labels the option the traveller said they'd prefer.
  */
 export function MessageThread({
   messages,
@@ -200,64 +329,101 @@ export function MessageThread({
   emptyText,
   renderBelow,
   travellerName,
+  onAsk,
 }) {
+  const latest = useMemo(() => latestOfferIds(messages), [messages]);
   if (!messages.length) {
-    return <p className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-8 text-center text-sm text-slate-500">{emptyText}</p>;
+    return (
+      <div className="flex h-full min-h-[200px] flex-col items-center justify-center gap-2 px-6 text-center">
+        <span className="grid h-11 w-11 place-items-center rounded-full bg-white text-slate-400 shadow-sm">
+          <MessageSquare size={18} />
+        </span>
+        <p className="max-w-sm text-sm text-slate-500">{emptyText}</p>
+      </div>
+    );
   }
+  let lastDay = null;
   return (
-    <ol className="space-y-3">
+    <ol className="space-y-4">
       {messages.map((m) => {
+        const day = formatDate(m.created_at);
+        const newDay = day !== lastDay;
+        lastDay = day;
         const agent = m.sender === 'AGENT';
+        const who = m.mine ? 'You' : m.sender_name;
+        const offer = m.kind === 'OPTIONS';
         const picked = m.kind === 'CHOICE' && m.chosen_option ? optionParts(m.chosen_option) : null;
+        const hasBubble = Boolean(m.body || offer || m.files?.length || m.from_traveller);
+        const below = renderBelow ? renderBelow(m) : null;
         return (
-          // Solid backgrounds: the page's floating dots would show through a see-through tint.
-          <li key={m.id} className={`rounded-2xl border px-4 py-3.5 ${m.mine ? 'border-brand/25 bg-[#f3f8f6]' : 'border-slate-200 bg-white'}`}>
-            <div className="flex items-start gap-2.5">
-              <span
-                className={`grid h-8 w-8 flex-none place-items-center rounded-full text-[11px] font-extrabold ${agent ? 'bg-amber-100 text-amber-800' : 'bg-brand/10 text-brand'}`}
-                aria-hidden="true"
-              >
-                {initials(m.sender_name)}
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-                  <p className="text-sm font-bold text-ink">
-                    {m.mine ? 'You' : m.sender_name}
-                    <span className="ml-1.5 text-[11px] font-semibold text-slate-400">{agent ? 'Travel agent' : 'Admin'}</span>
-                  </p>
-                  <time className="text-[11px] text-slate-400 tabular-nums">{formatDatetime(m.created_at)}</time>
-                </div>
-                {m.from_traveller ? (
-                  <p className="mt-1 inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-800">
-                    <CornerDownRight size={12} /> Passing on the traveller’s reply
-                  </p>
-                ) : null}
-                {picked ? (
-                  <p className="mt-1.5 flex items-start gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-2 text-sm text-emerald-900">
-                    <CheckCircle2 size={15} className="mt-0.5 flex-none text-emerald-600" />
-                    <span>
-                      Chose option {m.option_index + 1}
-                      {m.leg_label ? ` for ${m.leg_label}` : ''}: <b>{picked.name}</b>
-                      {picked.details ? ` · ${picked.details}` : ''}
-                      {picked.fare ? ` · ${picked.fare}` : ''}
+          <Fragment key={m.id}>
+            {newDay ? (
+              <li className="flex justify-center" aria-hidden="true">
+                <span className="rounded-full bg-slate-200/80 px-3 py-0.5 text-xs font-semibold text-slate-600">{formatWeekdayDate(m.created_at)}</span>
+              </li>
+            ) : null}
+            <li className={`flex flex-col gap-1 ${m.mine && !picked ? 'items-end' : 'items-start'}`}>
+              {picked ? (
+                <p className="mx-auto flex max-w-[640px] items-start gap-1.5 rounded-2xl bg-emerald-50 px-3.5 py-2 text-[13px] leading-relaxed text-emerald-950 ring-1 ring-emerald-200">
+                  <CheckCircle2 size={15} className="mt-0.5 flex-none text-emerald-600" />
+                  <span>
+                    <b>{who}</b> chose option {m.option_index + 1}
+                    {m.leg_label ? ` for ${m.leg_label}` : ''}: <b>{picked.name}</b>
+                    {picked.details ? ` · ${picked.details}` : ''}
+                    {picked.fare ? ` · ${picked.fare}` : ''}
+                    <span className="ml-1.5 text-xs text-emerald-700">{formatTime(m.created_at)}</span>
+                  </span>
+                </p>
+              ) : null}
+              {hasBubble ? (
+                <>
+                  {!picked ? (
+                    <span className="px-1 text-xs text-slate-500">
+                      {m.mine ? (
+                        'You'
+                      ) : (
+                        <>
+                          <b className="font-bold text-ink">{m.sender_name}</b> · {agent ? 'Travel agent' : 'Admin'}
+                        </>
+                      )}{' '}
+                      · {formatTime(m.created_at)}
                     </span>
-                  </p>
-                ) : null}
-                {m.body ? <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-700">{m.body}</p> : null}
-                {m.kind === 'OPTIONS' ? (
-                  <OptionsCard
-                    message={m}
-                    onChoose={onChoose}
-                    canChoose={canChoose && !bookedLegs?.has(m.leg_sequence)}
-                    choosingKey={choosingKey}
-                    travellerName={travellerName}
-                  />
-                ) : null}
-                <FileChips files={m.files} fileUrl={fileUrl} />
-                {renderBelow ? renderBelow(m) : null}
-              </div>
-            </div>
-          </li>
+                  ) : null}
+                  <div
+                    className={`max-w-full ${offer ? 'w-full max-w-[780px] px-3 py-3' : 'px-4 py-3 sm:max-w-[min(600px,85%)]'} ${
+                      m.mine && !offer
+                        ? 'rounded-2xl rounded-tr-md bg-brand text-white'
+                        : m.mine
+                          ? 'rounded-2xl rounded-tr-md border border-brand/30 bg-white'
+                          : 'rounded-2xl rounded-tl-md border border-slate-200 bg-white'
+                    } ${picked && m.mine ? 'self-end' : ''}`}
+                  >
+                    {m.from_traveller ? (
+                      <span className={`mb-1 flex items-center gap-1 text-[11px] font-bold ${m.mine ? 'text-white/80' : 'text-sky-800'}`}>
+                        <CornerDownRight size={12} /> The traveller’s reply
+                      </span>
+                    ) : null}
+                    {m.body ? (
+                      <p className={`whitespace-pre-wrap break-words text-sm leading-relaxed ${m.mine && !offer ? 'text-white' : 'text-slate-700'}`}>{m.body}</p>
+                    ) : null}
+                    {offer ? (
+                      <OptionsCard
+                        message={m}
+                        onChoose={onChoose}
+                        canChoose={canChoose && !bookedLegs?.has(m.leg_sequence)}
+                        choosingKey={choosingKey}
+                        travellerName={travellerName}
+                        folded={!latest.has(m.id)}
+                        onAsk={onAsk}
+                      />
+                    ) : null}
+                    <FileChips files={m.files} fileUrl={fileUrl} />
+                  </div>
+                </>
+              ) : null}
+              {below ? <div className={`w-full ${offer ? 'max-w-[780px]' : 'max-w-[600px]'}`}>{below}</div> : null}
+            </li>
+          </Fragment>
         );
       })}
     </ol>
@@ -265,11 +431,38 @@ export function MessageThread({
 }
 
 /**
- * Text and files. `onSend(body, files)` returns a promise; the box clears once it resolves.
- * `prefill` ({key, text}): puts that text in the box to edit before sending (a new key each time),
- * scrolls to it and focuses it; `banner` shows above the box while it's there.
+ * The chat box: a header, the messages scrolling in between (opened at the newest, and following
+ * new ones), and the message box pinned under them. Give it a height with `className`.
+ * `count`: the number of messages, to follow new ones.
  */
-export function MessageComposer({ onSend, busy, placeholder, prefill = null, banner = null }) {
+export function ChatPane({ header, notice = null, count, children, footer, className = '' }) {
+  const scroller = useRef(null);
+  const seen = useRef(null);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || count === undefined) return;
+    if (seen.current === null || count > seen.current) el.scrollTop = el.scrollHeight;
+    seen.current = count;
+  }, [count]);
+  return (
+    <section className={`flex min-h-0 flex-col overflow-hidden bg-white ${className}`}>
+      {header ? <div className="flex flex-none flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-200 px-4 py-3 sm:px-6">{header}</div> : null}
+      {notice}
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto bg-slate-50 px-3 py-5 sm:px-6">
+        {children}
+      </div>
+      {footer ? <div className="flex-none border-t border-slate-200 bg-white">{footer}</div> : null}
+    </section>
+  );
+}
+
+/**
+ * Text and files. `onSend(body, files)` returns a promise; the box clears once it resolves.
+ * `prefill` ({key, text}): puts that text in the box to edit before sending (a new key each time)
+ * and focuses it; `banner` shows above the box while it's there; `actions`: more buttons beside
+ * the paperclip (the agent's "Send options"). Ctrl+Enter (⌘+Enter) sends; the box grows with the text.
+ */
+export function MessageComposer({ onSend, busy, placeholder, prefill = null, banner = null, actions = null }) {
   const [body, setBody] = useState('');
   const [files, setFiles] = useState([]);
   const [error, setError] = useState('');
@@ -280,12 +473,16 @@ export function MessageComposer({ onSend, busy, placeholder, prefill = null, ban
   useEffect(() => {
     if (!prefill) return;
     setBody(prefill.text.slice(0, MAX_BODY));
-    const textarea = box.current;
-    if (!textarea) return;
-    textarea.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    textarea.focus({ preventScroll: true });
+    box.current?.focus({ preventScroll: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only when a new text is handed over
   }, [prefill?.key]);
+
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
+  }, [body]);
 
   function addFiles(list) {
     const next = [...files, ...Array.from(list || [])].slice(0, MAX_FILES);
@@ -308,25 +505,13 @@ export function MessageComposer({ onSend, busy, placeholder, prefill = null, ban
   }
 
   return (
-    <form onSubmit={send} className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+    <form onSubmit={send} className="px-3 py-3 sm:px-6">
       {banner}
-      <label className="sr-only" htmlFor="conversation-message">Message</label>
-      <textarea
-        id="conversation-message"
-        ref={box}
-        value={body}
-        onChange={(e) => setBody(e.target.value.slice(0, MAX_BODY))}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(e);
-        }}
-        rows={3}
-        placeholder={placeholder}
-        className="w-full resize-y rounded-xl border border-slate-200 px-3 py-2 text-sm text-ink placeholder:text-slate-400 focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20"
-      />
       {files.length ? (
-        <div className="mt-2 flex flex-wrap gap-1.5">
+        <div className="mb-2 flex flex-wrap gap-1.5">
           {files.map((f, i) => (
             <span key={`${f.name}-${i}`} className="inline-flex max-w-full items-center gap-1 rounded-lg bg-slate-100 py-1 pl-2.5 pr-1 text-xs font-semibold text-slate-700">
+              <Paperclip size={12} className="flex-none text-slate-400" />
               <span className="truncate">{f.name}</span>
               <button
                 type="button"
@@ -340,8 +525,8 @@ export function MessageComposer({ onSend, busy, placeholder, prefill = null, ban
           ))}
         </div>
       ) : null}
-      {error ? <p className="mt-1.5 text-xs font-semibold text-red-600">{error}</p> : null}
-      <div className="mt-2 flex items-center justify-between gap-2">
+      {error ? <p className="mb-1.5 text-xs font-semibold text-red-600">{error}</p> : null}
+      <div className="flex items-end gap-2">
         <input
           ref={input}
           type="file"
@@ -357,16 +542,32 @@ export function MessageComposer({ onSend, busy, placeholder, prefill = null, ban
           type="button"
           onClick={() => input.current?.click()}
           disabled={files.length >= MAX_FILES}
-          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+          title="Attach a PDF or picture"
+          aria-label="Attach a PDF or picture"
+          className="grid h-11 w-11 flex-none place-items-center rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200 disabled:opacity-40"
         >
-          <Paperclip size={14} /> Attach (PDF or image)
+          <Paperclip size={17} />
         </button>
+        {actions}
+        <label className="sr-only" htmlFor="conversation-message">Message</label>
+        <textarea
+          id="conversation-message"
+          ref={box}
+          value={body}
+          onChange={(e) => setBody(e.target.value.slice(0, MAX_BODY))}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(e);
+          }}
+          rows={1}
+          placeholder={placeholder}
+          className="min-h-[44px] min-w-0 flex-1 resize-none rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-ink placeholder:text-slate-400 focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20"
+        />
         <button
           type="submit"
           disabled={!ready}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-4 py-2 text-sm font-bold text-white hover:bg-brand/90 disabled:opacity-40"
+          className="inline-flex h-11 flex-none items-center gap-1.5 rounded-xl bg-brand px-4 text-sm font-bold text-white hover:bg-brand/90 disabled:opacity-40"
         >
-          <Send size={14} /> {busy ? 'Sending…' : 'Send'}
+          <Send size={15} /> <span className="hidden sm:inline">{busy ? 'Sending…' : 'Send'}</span>
         </button>
       </div>
     </form>

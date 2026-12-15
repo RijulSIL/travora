@@ -111,8 +111,15 @@ async def clean_self_tickets(
     """Every leg's ticket, checked: the file, its booking reference, who it's with and its fare.
     `segments`: the legs that need one (each {seq, label}) — the employee's own legs still without a
     ticket; left out, every leg of the trip shape given. Problems name the leg by its route and date
-    ("Delhi → Goa · 04/12/2026")."""
+    ("Delhi → Goa · 04/12/2026").
+
+    One ticket can cover several legs (shared_ticket: the same file on each). Each of those legs
+    carries its share of the fare, and one of them may carry it all (₹0 on the others), but the
+    ticket's fare can't be ₹0."""
+    from app.services.shared_ticket import parse_leg_fare
     from app.services.travel_request_service import leg_label, parse_ticket_amount
+
+    refs = [str(_field(t, "ref") or "") for t in tickets or []]
 
     by_seq: dict[int, object] = {}
     for t in tickets or []:
@@ -142,11 +149,16 @@ async def clean_self_tickets(
                 status_code=422,
                 detail=f"Fill in the booking reference and the airline, railway or operator for {leg}",
             )
-        try:
-            amount = parse_ticket_amount(_field(t, "ticket_amount"))
-        except HTTPException as exc:
-            raise HTTPException(status_code=422, detail=f"Enter the fare for {leg} in rupees (more than ₹0)") from exc
         ref = str(_field(t, "ref"))
+        if refs.count(ref) > 1:
+            amount = parse_leg_fare(_field(t, "ticket_amount"), leg)
+        else:
+            try:
+                amount = parse_ticket_amount(_field(t, "ticket_amount"))
+            except HTTPException as exc:
+                raise HTTPException(
+                    status_code=422, detail=f"Enter the fare for {leg} in rupees (more than ₹0)"
+                ) from exc
         cleaned.append(
             {
                 "seq": seq,
@@ -157,6 +169,13 @@ async def clean_self_tickets(
                 "amount": amount,
             }
         )
+    for ref in {t["ref"] for t in cleaned}:
+        if sum(t["amount"] for t in cleaned if t["ref"] == ref) <= 0:
+            on_it = {t["seq"] for t in cleaned if t["ref"] == ref}
+            legs_on_it = " and ".join(name for seq, name in wanted if seq in on_it)
+            raise HTTPException(
+                status_code=422, detail=f"Enter the fare of the ticket for {legs_on_it} (more than ₹0)"
+            )
     return cleaned
 
 
@@ -170,13 +189,17 @@ async def attach_self_tickets(req, user_id: int, tickets: list[dict], db: AsyncS
     from app.models.travel_request import TravelRequestTicket
 
     folder = Path(settings.travel_ticket_storage_dir) / str(req.id)
+    files: dict[str, bytes] = {}  # one ticket can cover several legs: its file is copied once
     for t in tickets:
-        source = pending_ticket_path(user_id, t["ref"])
-        content = await file_storage.read(source) if source is not None else None
-        if content is None:  # checked a moment ago; only defensive
-            raise HTTPException(status_code=422, detail="A ticket file went missing — attach it again")
         target = folder / t["ref"]
-        await file_storage.save(target, content, _CONTENT_TYPES[Path(t["ref"]).suffix])
+        content = files.get(t["ref"])
+        if content is None:
+            source = pending_ticket_path(user_id, t["ref"])
+            content = await file_storage.read(source) if source is not None else None
+            if content is None:  # checked a moment ago; only defensive
+                raise HTTPException(status_code=422, detail="A ticket file went missing — attach it again")
+            await file_storage.save(target, content, _CONTENT_TYPES[Path(t["ref"]).suffix])
+            files[t["ref"]] = content
         db.add(
             TravelRequestTicket(
                 travel_request_id=req.id,
@@ -330,14 +353,17 @@ async def _request_awaiting_tickets(request_id: int, user_id: int, db: AsyncSess
 _UNREADABLE = "Couldn't read this ticket. Type the details in."
 
 
-async def _read_ticket(content: bytes, content_type: str, segment: dict) -> tuple[dict | None, str | None]:
-    """What Gemini reads on the ticket (booking reference, who it's with, fare, and a warning if
-    it looks like another leg's ticket), or None and why not. Never raises: the employee can
-    always type the details in."""
+async def _read_ticket(
+    content: bytes, content_type: str, segment: dict, others: list[dict] | None = None
+) -> tuple[dict | None, str | None]:
+    """What Gemini reads on the ticket (booking reference, who it's with, fare, a warning if it
+    looks like another leg's ticket, and which of `others` — the employee's other legs waiting for a
+    ticket — it covers too, with each one's fare), or None and why not. Never raises: the employee
+    can always type the details in."""
     import asyncio
 
     from app.services.ticket_reader import read_ticket_sync
-    from app.services.travel_request_service import ticket_leg_mismatch
+    from app.services.travel_request_service import ticket_read_result
 
     if not settings.gemini_api_key:
         return None, "Ticket reading isn't set up. Type the details in."
@@ -351,11 +377,12 @@ async def _read_ticket(content: bytes, content_type: str, segment: dict) -> tupl
         )
     except RuntimeError:
         return None, _UNREADABLE
-    mismatch = ticket_leg_mismatch(read, segment)
-    if not (read.get("pnr") or read.get("provider") or read.get("amount") or mismatch):
+    result = ticket_read_result(read, segment, others or [])
+    mismatch = result["mismatch"]
+    if not (read.get("pnr") or read.get("provider") or result.get("amount") or mismatch):
         return None, _UNREADABLE
-    found = {key: read.get(key) or "" for key in ("pnr", "provider", "amount")}
-    return {**found, "mismatch": mismatch}, None
+    found = {key: result.get(key) or "" for key in ("pnr", "provider", "amount")}
+    return {**found, "mismatch": mismatch, "also_legs": result["also_legs"], "fare_split": result["fare_split"]}, None
 
 
 async def upload_and_read_ticket(
@@ -364,12 +391,14 @@ async def upload_and_read_ticket(
     """Saves one leg's ticket for the employee to submit with the others, and reads it so its
     details fill in for them to check. A ticket that can't be read is still saved."""
     req = await _request_awaiting_tickets(request_id, user_id, db)
-    segment = next((s for s in self_legs_awaiting(req) if s["seq"] == leg_sequence), None)
+    waiting = self_legs_awaiting(req)
+    segment = next((s for s in waiting if s["seq"] == leg_sequence), None)
     if segment is None:
         raise HTTPException(status_code=422, detail="That leg isn't one of yours waiting for a ticket")
     content = await file.read()
     stored = await _save_pending(user_id, file.filename, file.content_type, content)
-    read, problem = await _read_ticket(content, stored["content_type"], segment)
+    others = [s for s in waiting if s["seq"] != leg_sequence]
+    read, problem = await _read_ticket(content, stored["content_type"], segment, others)
     return {**stored, "leg_sequence": leg_sequence, "read": read, "read_error": problem}
 
 
@@ -481,8 +510,10 @@ async def claim_ticket_fares(request_id: int, user_id: int, db: AsyncSession, se
     if not legs or any(t is None or t.travel_trip_id is None for _, t in legs):
         return _claim_outcome("not_created", "The trip isn't fully booked yet, so no claim was created.")
 
-    # A ticket already uploaded as an invoice may already be on a claim: never claim it twice.
-    files = []
+    # A ticket already uploaded as an invoice may already be on a claim: never claim it twice. One
+    # ticket covering several legs (the same file) is one bill, with a line for each leg.
+    files: list[tuple[list[tuple[dict, object]], object, bytes, str]] = []
+    by_digest: dict[str, list[tuple[dict, object]]] = {}
     for seg, ticket in legs:
         content = await file_storage.read(ticket.storage_path)
         if content is None:
@@ -490,6 +521,9 @@ async def claim_ticket_fares(request_id: int, user_id: int, db: AsyncSession, se
                 "not_created", f"The ticket file for {seg['label']} is missing, so no claim was created."
             )
         digest = hashlib.sha256(content).hexdigest()
+        if digest in by_digest:
+            by_digest[digest].append((seg, ticket))
+            continue
         already = select(Invoice.id).where(Invoice.uploader_user_id == user_id, Invoice.file_sha256 == digest)
         if await db.scalar(already):
             return _claim_outcome(
@@ -497,13 +531,16 @@ async def claim_ticket_fares(request_id: int, user_id: int, db: AsyncSession, se
                 f"The ticket for {seg['label']} is already in your invoices, so no claim was created. Add your "
                 "tickets to a travel claim from Upload Invoice.",
             )
-        files.append((seg, ticket, content, digest))
+        by_digest[digest] = [(seg, ticket)]
+        files.append((by_digest[digest], ticket, content, digest))
 
     now = now_ist()
     folder = Path(settings.invoice_storage_dir) / str(user_id)
     invoice_ids = []
+    trip_ids = []
     total = Decimal("0.00")
-    for seg, ticket, content, digest in files:
+    for on_ticket, ticket, content, digest in files:
+        seg = on_ticket[0][0]
         path = folder / f"{digest}{Path(ticket.storage_path).suffix.lower()}"
         await file_storage.save(path, content, ticket.content_type or None)
         invoice = Invoice(
@@ -518,8 +555,10 @@ async def claim_ticket_fares(request_id: int, user_id: int, db: AsyncSession, se
         )
         db.add(invoice)
         await db.flush()
-        fare = Decimal(str(ticket.ticket_amount or 0)).quantize(Decimal("0.01"))
+        leg_fares = [Decimal(str(t.ticket_amount or 0)).quantize(Decimal("0.01")) for _, t in on_ticket]
+        fare = sum(leg_fares, Decimal("0.00"))
         total += fare
+        trip_ids += [t.travel_trip_id for _, t in on_ticket]
         mode = (seg["mode"] or req.travel_mode or "FLIGHT").upper()
         category_name = _FARE_CATEGORIES.get(mode, "Air Travel")
         category = await rs._find_category(category_name, db, travel_date=seg["travel_date"])
@@ -540,16 +579,18 @@ async def claim_ticket_fares(request_id: int, user_id: int, db: AsyncSession, se
         for key, value in values.items():
             db.add(InvoiceField(invoice_id=invoice.id, field_key=key, original_value=value, final_value=value,
                                 confidence=Decimal("100.00"), confirmed_at=now, confirmed_by=user_id))
-        db.add(InvoiceLineItem(
-            invoice_id=invoice.id,
-            description=f"{category_name} ticket {seg['from_city']} → {seg['to_city']}"
-            + (f" · PNR {ticket.pnr_or_booking_ref}" if ticket.pnr_or_booking_ref else ""),
-            quantity=Decimal("1.00"), unit="EA", unit_price=fare, taxable_value=fare, tax_rate=Decimal("0.00"),
-            cgst=Decimal("0.00"), sgst=Decimal("0.00"), igst=Decimal("0.00"), total_amount=fare,
-            category_id=category.id if category else None,
-            category_name=category.name if category else category_name,
-            is_blacklisted=False,
-        ))
+        for (leg, leg_ticket), leg_fare in zip(on_ticket, leg_fares, strict=True):
+            db.add(InvoiceLineItem(
+                invoice_id=invoice.id,
+                description=f"{category_name} ticket {leg['from_city']} → {leg['to_city']}"
+                + (f" · PNR {leg_ticket.pnr_or_booking_ref}" if leg_ticket.pnr_or_booking_ref else ""),
+                quantity=Decimal("1.00"), unit="EA", unit_price=leg_fare, taxable_value=leg_fare,
+                tax_rate=Decimal("0.00"),
+                cgst=Decimal("0.00"), sgst=Decimal("0.00"), igst=Decimal("0.00"), total_amount=leg_fare,
+                category_id=category.id if category else None,
+                category_name=category.name if category else category_name,
+                is_blacklisted=False,
+            ))
         invoice_ids.append(invoice.id)
     await db.commit()  # the bills stay in Upload Invoice whatever happens to the claim
 
@@ -559,7 +600,7 @@ async def claim_ticket_fares(request_id: int, user_id: int, db: AsyncSession, se
     payload = ClaimDraftIn(
         reimbursement_category=ReimbursementCategory.TRAVEL,
         invoice_ids=invoice_ids,
-        trip_ids=[ticket.travel_trip_id for _, ticket, _, _ in files],
+        trip_ids=trip_ids,
         trip_purpose=req.purpose,
         travel_type=req.travel_type or "NON_PROJECT",
         project_code=req.project_code,

@@ -755,7 +755,16 @@ async def email_admins_trip_booked(request_id: int, db: AsyncSession) -> int:
         taken: set[str] = set()
         budget = MAX_ATTACHMENT_BYTES
 
+        attached_paths: dict[str, str | None] = {}
+
         async def attach(path: str, filename: str, prefix: str) -> str | None:
+            # One ticket covering several legs (shared_ticket) is attached once, named for each.
+            if path in attached_paths:
+                return attached_paths[path]
+            attached_paths[path] = name = await attach_file(path, filename, prefix)
+            return name
+
+        async def attach_file(path: str, filename: str, prefix: str) -> str | None:
             nonlocal budget
             content = await file_storage.read(path)
             if content is None:

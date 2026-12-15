@@ -36,7 +36,7 @@ import { formatDate } from '../utils/formatters';
 // the type a browser reports is unreliable (none at all for an iPhone photo on Windows).
 const ACCEPT = '.jpg,.jpeg,.png,.heic,.heif,.pdf,image/jpeg,image/png,image/heic,image/heif,application/pdf';
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
-const MAX_INVOICES = 30;
+const MAX_INVOICES = 50;
 
 const UPLOAD_CATEGORIES = [
   {
@@ -178,7 +178,7 @@ export default function InvoiceUpload() {
   }, []);
   const isMobile = typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches;
 
-  // The 30-invoice cap only applies to invoices still in active use — an archived one is
+  // The 50-invoice cap only applies to invoices still in active use — an archived one is
   // done with the upload workflow, so it shouldn't eat into the budget for new uploads.
   const activeInvoices = invoices.filter((invoice) => !invoice.is_archived);
   const archivedInvoices = invoices.filter((invoice) => invoice.is_archived);

@@ -1,5 +1,6 @@
 """Reads a travel ticket (PDF or image) with Gemini, for the Travel Desk's upload form: the PNR or
-booking reference, who it's with, the route and date it's for, and the fare paid. Same models and
+booking reference, who it's with, the route and date it's for, and the fare paid — and every
+journey on it, since one ticket often covers a round trip or several legs. Same models and
 key as invoice extraction (invoice_gemini_extraction)."""
 
 from __future__ import annotations
@@ -29,12 +30,26 @@ Return JSON with exactly these keys:
   "travel_date": "YYYY-MM-DD date of departure, or empty",
   "amount": "total fare paid as printed on the ticket, digits only like 1850.00, or empty",
   "currency": "currency of that amount, e.g. INR, or empty",
+  "journeys": [
+    {
+      "mode": "FLIGHT, TRAIN, BUS or empty",
+      "from_city": "city this journey starts in, or empty",
+      "to_city": "city this journey ends in, or empty",
+      "travel_date": "YYYY-MM-DD date this journey departs, or empty",
+      "amount": "the fare printed for THIS journey only, digits only, or empty"
+    }
+  ],
   "confidence": 0-100
 }
 Rules:
 - Indian Railways tickets: the 10-digit PNR is the pnr; provider is "Indian Railways (IRCTC)".
 - Flights: use the airline's booking reference (PNR, usually 6 letters/digits), not the e-ticket number.
-- If the document has several journeys, describe the first one.
+- If the document has several journeys (a round trip, onward + return, or several legs), the top-level
+  from_city, to_city, travel_date and mode describe the first one, and "journeys" lists every one
+  in order, the first included. A connecting flight with a change of plane on the way to one
+  destination is ONE journey (from where it starts to where it finally ends), not two.
+- A journey's amount: only when the document prints a separate fare for that journey. When it
+  shows one fare for all of them, leave every journey's amount empty (the total goes in "amount").
 - amount: the total fare paid for the whole ticket (including taxes and fees), as printed. Never work it out yourself.
 - Use empty strings for anything you can't see. Never guess a PNR or an amount.
 """
@@ -56,9 +71,46 @@ def ticket_amount_from_reply(amount: Any, currency: Any) -> str:
     return str(value.quantize(Decimal("0.01")))
 
 
+MAX_JOURNEYS = 12
+
+
+def _journeys_from_reply(raw: Any, currency: Any) -> list[dict[str, str]]:
+    """Every journey the ticket lists (at most MAX_JOURNEYS), cleaned up. A journey's amount only
+    when the ticket printed one for it, in rupees (ticket_amount_from_reply)."""
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw[:MAX_JOURNEYS]:
+        if not isinstance(item, dict):
+            continue
+        journey = {
+            "mode": str(item.get("mode") or "").strip().upper()[:16],
+            "from_city": str(item.get("from_city") or "").strip()[:128],
+            "to_city": str(item.get("to_city") or "").strip()[:128],
+            "travel_date": str(item.get("travel_date") or "").strip()[:10],
+            "amount": ticket_amount_from_reply(item.get("amount"), currency),
+        }
+        if journey["from_city"] or journey["to_city"] or journey["travel_date"]:
+            out.append(journey)
+    return out
+
+
 def ticket_fields_from_reply(data: dict[str, Any]) -> dict[str, Any]:
-    """The fields the desk's form uses, cleaned up from Gemini's JSON reply."""
+    """The fields the desk's form uses, cleaned up from Gemini's JSON reply. `journeys`: every
+    journey on the ticket (a round trip or multi-leg booking is often one ticket), at least the
+    top-level one when the reply didn't list them."""
+    journeys = _journeys_from_reply(data.get("journeys"), data.get("currency"))
+    first = {
+        "mode": str(data.get("mode") or "").strip().upper()[:16],
+        "from_city": str(data.get("from_city") or "").strip()[:128],
+        "to_city": str(data.get("to_city") or "").strip()[:128],
+        "travel_date": str(data.get("travel_date") or "").strip()[:10],
+        "amount": "",
+    }
+    if not journeys and (first["from_city"] or first["to_city"] or first["travel_date"]):
+        journeys = [first]
     return {
+        "journeys": journeys,
         "pnr": str(data.get("pnr") or "").strip()[:128],
         "provider": str(data.get("provider") or "").strip()[:64],
         "mode": str(data.get("mode") or "").strip().upper()[:16],

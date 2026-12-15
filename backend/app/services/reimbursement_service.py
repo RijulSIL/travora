@@ -98,7 +98,7 @@ from app.services.workflow_service import (
 logger = logging.getLogger(__name__)
 
 MAX_INVOICE_SIZE_BYTES = 10 * 1024 * 1024
-MAX_INVOICES_PER_CLAIM = 30
+MAX_INVOICES_PER_CLAIM = 50
 
 # What review asks for (since 10/12/2026): the bill's total — and on a foreign bill, the rupee
 # amount being claimed — plus its expense category (each line's, see _apply_line_categories); on
@@ -115,7 +115,7 @@ RETIRED_INVOICE_FIELD_KEYS = {"is_tatkal"}
 GSTIN_PATTERN = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 
 # A claim in any of these states moves its invoices to the Archived Invoices view
-# (app/api/v1/invoices.py), off the Upload Invoices page and out of its 30-invoice count.
+# (app/api/v1/invoices.py), off the Upload Invoices page and out of its 50-invoice count.
 # Until then — submitted, in exception review, in approval, approved — they stay on the Upload
 # Invoices page under "On a claim", so the employee can follow them until they're paid.
 INVOICE_ARCHIVING_CLAIM_STATUSES = {
@@ -2769,7 +2769,9 @@ async def _create_or_update_claim_draft_impl(
     payload: ClaimDraftIn, user_id: int, db: AsyncSession
 ) -> tuple[ClaimDraft, list[ClaimExpense], list[int], list[int]]:
     if len(payload.invoice_ids) > MAX_INVOICES_PER_CLAIM:
-        raise HTTPException(status_code=400, detail="A claim session can include at most 30 invoices")
+        raise HTTPException(
+            status_code=400, detail=f"A claim session can include at most {MAX_INVOICES_PER_CLAIM} invoices"
+        )
 
     user = await db.get(User, user_id)
     if user is None:

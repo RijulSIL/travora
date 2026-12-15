@@ -6,6 +6,7 @@ import { showToast } from '../../store/toastStore';
 import { formatWeekdayDate } from '../../utils/formatters';
 import { MODE_ICON } from './TravelRequestFormParts';
 import { isMixed, segmentBooker, selfSegments } from './legBooking';
+import { sameTicketPeers } from './sharedTicket';
 
 const inr = (v) => `₹${Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 export const CARD_EYEBROW = 'text-[10.5px] font-extrabold uppercase tracking-[0.07em] text-slate-400';
@@ -27,6 +28,8 @@ export default function RequestTickets({ request, name = 'the employee', onView 
   const ticketed = segments.filter((s) => s.ticket);
   if (!request || (!selfBooked && !ticketed.length)) return null;
   const total = ticketed.reduce((sum, s) => sum + Number(s.ticket.ticket_amount || 0), 0);
+  // Legs on one ticket (a round trip is often one): each says which others share it.
+  const peers = sameTicketPeers(segments);
 
   const open = async (seg) => {
     if (onView) {
@@ -84,7 +87,8 @@ export default function RequestTickets({ request, name = 'the employee', onView 
                   s.travel_date ? formatWeekdayDate(s.travel_date) : null,
                   s.ticket.external_booking_source,
                   s.ticket.pnr_or_booking_ref ? `PNR ${s.ticket.pnr_or_booking_ref}` : null,
-                  s.ticket.ticket_amount ? inr(s.ticket.ticket_amount) : null,
+                  Number(s.ticket.ticket_amount) > 0 ? inr(s.ticket.ticket_amount) : null,
+                  peers.get(s.seq) ? `Same ticket as ${peers.get(s.seq).map((o) => `${o.from_city} → ${o.to_city}`).join(', ')}` : null,
                 ]
               : [booker, s.travel_date ? formatWeekdayDate(s.travel_date) : null, 'No ticket uploaded yet'];
             return (

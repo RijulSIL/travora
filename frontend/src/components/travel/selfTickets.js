@@ -12,14 +12,51 @@ export const TICKET_FIELDS = ['pnr', 'provider', 'amount'];
 /** A fare as typed ("₹4,500") as the server takes it ("4500"). */
 export const plainAmount = (value) => String(value ?? '').replace(/[,₹\s]/g, '');
 
-/** What's missing on a leg's ticket, or null when it's complete. */
-export function selfTicketError(t) {
+/**
+ * What's missing on a leg's ticket, or null when it's complete. `all`: every leg's ticket by seq —
+ * a ticket covering several legs (the same file on each, sharedTicket.js) may have ₹0 on a leg, as
+ * long as its legs' fares add up to more than ₹0.
+ */
+export function selfTicketError(t, all = null) {
   if (!t?.ref) return 'Attach the ticket';
   if (!String(t.pnr || '').trim()) return 'Enter the booking reference (PNR)';
   if (!String(t.provider || '').trim()) return 'Enter who it’s with';
-  const amount = Number(plainAmount(t.amount));
+  const fare = (x) => Number(plainAmount(x?.amount));
+  const amount = fare(t);
+  const sameFile = Object.values(all || {}).filter((o) => o?.ref === t.ref);
+  if (sameFile.length > 1) {
+    if (String(t.amount ?? '').trim() === '' || !Number.isFinite(amount) || amount < 0) return 'Enter this leg’s fare in rupees (0 is fine)';
+    const total = sameFile.reduce((sum, o) => sum + (fare(o) > 0 ? fare(o) : 0), 0);
+    return total > 0 ? null : 'Enter the ticket’s fare in rupees';
+  }
   if (!Number.isFinite(amount) || amount <= 0) return 'Enter the fare in rupees';
   return null;
+}
+
+/**
+ * The legs a ticket just attached to leg `seq` also covers, filled in from it: each of
+ * `alsoLegs` (what reading it found: [{seq, amount}]) that's one of the employee's legs waiting for a
+ * ticket (`legSeqs`) and has no ticket of its own yet (or was on this leg's previous ticket,
+ * `previousRef`). Returns { [seq]: ticket }.
+ */
+export function sharedTicketFills(seq, ticket, alsoLegs, tickets, legSeqs, previousRef = null) {
+  const mine = new Set(legSeqs);
+  const out = {};
+  for (const leg of alsoLegs || []) {
+    if (leg.seq === seq || !mine.has(leg.seq)) continue;
+    const current = tickets[leg.seq];
+    if (current?.ref && current.ref !== previousRef) continue;
+    out[leg.seq] = {
+      ref: ticket.ref,
+      filename: ticket.filename,
+      file: ticket.file,
+      pnr: ticket.pnr,
+      provider: ticket.provider,
+      amount: leg.amount || '0',
+      sharedFrom: seq,
+    };
+  }
+  return out;
 }
 
 /** The checked tickets as they're submitted: one per leg, by the leg's `seq`. */

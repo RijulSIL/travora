@@ -10,6 +10,7 @@ import SegmentUploadForm, { EMPTY_UPLOAD_FIELDS, ModeIcon } from '../../componen
 import RequestTickets, { CARD_EYEBROW } from '../../components/travel/RequestTickets';
 import { companySegments, isMixed, segmentBooker } from '../../components/travel/legBooking';
 import { awaitingSelfTickets } from '../../components/travel/selfTickets';
+import { alsoFromRead, alsoSeqs, appendAlsoLegs, fareProblem, sameTicketPeers } from '../../components/travel/sharedTicket';
 import TravellerId from '../../components/travel/TravellerId';
 import TripChangeHistory from '../../components/travel/TripChangeHistory';
 import { TicketTasksSection } from '../../components/travel/TicketTaskForm';
@@ -352,6 +353,12 @@ export default function TravelDeskPage() {
   function getUploadFields(seq) {
     return uploadsBySeq[seq] || EMPTY_UPLOAD_FIELDS;
   }
+  // The other legs a ticket uploaded on `seq` can also go on: the company's legs still without a
+  // ticket (one ticket often covers a round trip).
+  function otherLegsFor(seq) {
+    const req = selectedRow?.request;
+    return (req?.segments || []).filter((s) => s.seq !== seq && !s.ticket && segmentBooker(s, req) !== 'SELF');
+  }
 
   function patchUploadFields(seq, patch) {
     setUploadsBySeq((prev) => ({ ...prev, [seq]: { ...(prev[seq] || EMPTY_UPLOAD_FIELDS), ...patch } }));
@@ -396,8 +403,10 @@ export default function TravelDeskPage() {
       ]) {
         if (value && (!latest[field].trim() || replaceable.has(field))) values[field] = value;
       }
+      // The other legs this ticket covers, ticked with their fares (a new file's suggestion).
+      const also = alsoFromRead(data.also_legs, otherLegsFor(seq));
       setUploadsBySeq((prev) =>
-        (prev[seq] || EMPTY_UPLOAD_FIELDS).file !== file ? prev : { ...prev, [seq]: { ...prev[seq], ...values } },
+        (prev[seq] || EMPTY_UPLOAD_FIELDS).file !== file ? prev : { ...prev, [seq]: { ...prev[seq], ...values, also } },
       );
       setTicketReads((prev) =>
         prev[seq]?.token !== token
@@ -405,7 +414,7 @@ export default function TravelDeskPage() {
           : {
               ...prev,
               [seq]: data.pnr || data.provider || data.amount || data.mismatch
-                ? { status: 'done', token, filled: Object.keys(values), values, mismatch: data.mismatch }
+                ? { status: 'done', token, filled: Object.keys(values), values, mismatch: data.mismatch, fareSplit: data.fare_split }
                 : { status: 'failed', token, message: 'Couldn’t read this ticket — type it in.' },
             },
       );
@@ -600,8 +609,9 @@ export default function TravelDeskPage() {
       return;
     }
     // The fare goes into the travel spend reports, so the desk confirms it for every ticket.
-    if (!(Number(fields.ticket_amount) > 0)) {
-      showToast('Enter the ticket amount in rupees', 'error');
+    const fareMissing = fareProblem(fields);
+    if (fareMissing) {
+      showToast(`Enter ${fareMissing} in rupees`, 'error');
       return;
     }
     const fd = new FormData();
@@ -611,6 +621,8 @@ export default function TravelDeskPage() {
     fd.append('provider', fields.provider || '');
     fd.append('ticket_amount', String(fields.ticket_amount));
     fd.append('notes_for_employee', fields.notes_for_employee || '');
+    appendAlsoLegs(fd, fields);
+    const done = [seq, ...alsoSeqs(fields)];
     setBusy(true);
     try {
       const bookedFor = selectedRow.employee_display_name;
@@ -618,10 +630,10 @@ export default function TravelDeskPage() {
       const allDone = resp.data?.request?.status === 'BOOKED';
       setUploadsBySeq((prev) => {
         const next = { ...prev };
-        delete next[seq];
+        done.forEach((s) => delete next[s]);
         return next;
       });
-      setTicketReads((prev) => ({ ...prev, [seq]: null }));
+      setTicketReads((prev) => ({ ...prev, ...Object.fromEntries(done.map((s) => [s, null])) }));
       await loadQueue();
       if (allDone) {
         showToast('All legs ticketed; employee notified', 'success');
@@ -631,7 +643,10 @@ export default function TravelDeskPage() {
           setSelectedKey(null);
         }, 1900);
       } else {
-        showToast('Leg ticketed — continue with the remaining leg(s)', 'success');
+        showToast(
+          done.length > 1 ? `${done.length} legs ticketed — continue with the remaining leg(s)` : 'Leg ticketed — continue with the remaining leg(s)',
+          'success',
+        );
       }
     } catch (err) {
       const d = err.response?.data?.detail;
@@ -1129,6 +1144,17 @@ export default function TravelDeskPage() {
                       </p>
                     ) : null}
                     {(selectedRow.request.segments || []).map((seg) => {
+                      // Ticked on another leg's form: it goes on that ticket.
+                      const coveredBy = (selectedRow.request.segments || []).find(
+                        (o) => o.seq !== seg.seq && !seg.ticket && seg.seq in (uploadsBySeq[o.seq]?.also || {}),
+                      );
+                      if (coveredBy) {
+                        return (
+                          <div key={seg.seq} className="rounded-lg border border-brand/20 bg-brand/5 p-3 text-[11px] font-bold text-brand">
+                            {seg.label} — on the same ticket as {coveredBy.label}
+                          </div>
+                        );
+                      }
                       if (!seg.ticket && segmentBooker(seg, selectedRow.request) === 'SELF') {
                         // The employee's own leg: nothing for the desk to upload.
                         return (
@@ -1145,6 +1171,7 @@ export default function TravelDeskPage() {
                         );
                       }
                       if (seg.ticket) {
+                        const peers = sameTicketPeers(selectedRow.request.segments).get(seg.seq);
                         return (
                           <div key={seg.seq} className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 flex items-start gap-2">
                             <CheckCircle2 size={14} className="text-emerald-600 mt-0.5 shrink-0" />
@@ -1152,6 +1179,7 @@ export default function TravelDeskPage() {
                               <div className="font-bold">{seg.label}</div>
                               <div className="text-emerald-700/80">
                                 PNR {seg.ticket.pnr_or_booking_ref || '—'}
+                                {peers ? ` · same ticket as ${peers.map((o) => o.label).join(', ')}` : ''}
                               </div>
                             </div>
                             <button
@@ -1188,6 +1216,7 @@ export default function TravelDeskPage() {
                           onSubmit={(e) => onUpload(e, seg.seq)}
                           busy={busy}
                           isOnlySegment={(selectedRow.request.segments || []).length === 1}
+                          otherLegs={otherLegsFor(seg.seq)}
                         />
                       );
                     })}

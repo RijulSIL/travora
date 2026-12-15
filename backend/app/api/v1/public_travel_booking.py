@@ -24,6 +24,7 @@ from app.core.database import get_db
 from app.schemas.travel_request import PublicAgentBookingOut
 from app.services import agent_conversation_service as conv
 from app.services import travel_request_service as svc
+from app.services.shared_ticket import parse_also_legs
 
 router = APIRouter(prefix="/public/travel-booking", tags=["public-travel-booking"])
 
@@ -66,6 +67,8 @@ async def agent_upload_ticket(
     notes_for_employee: Annotated[str | None, Form()] = None,
     # Required (checked in the service, same message as the authenticated upload when missing).
     ticket_amount: Annotated[str | None, Form()] = None,
+    # The other legs the same ticket covers: JSON [{"seq": 2, "ticket_amount": "0"}] (shared_ticket).
+    also_legs: Annotated[str | None, Form()] = None,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     payload = {
@@ -75,7 +78,12 @@ async def agent_upload_ticket(
         "ticket_amount": ticket_amount,
     }
     req, ticket, _trip = await svc.upload_ticket_via_agent(
-        token=token, file=file, payload=payload, leg_sequence=leg_sequence, db=db
+        token=token,
+        file=file,
+        payload=payload,
+        leg_sequence=leg_sequence,
+        db=db,
+        also_legs=parse_also_legs(also_legs, leg_sequence),
     )
     return {
         "ok": True,
