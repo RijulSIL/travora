@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, ChevronDown, Undo2, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, CreditCard, Undo2, X } from 'lucide-react';
 
 import { firstName, NoticeBox, OutcomeBox, Quote } from './ApprovalDetail';
 import { ExceptionItemCard, exceptionRouteItems } from './ExceptionApprovalPanel';
@@ -36,6 +36,9 @@ import { describeExceptionType, formatDate, formatExceptionType, formatRole } fr
  * relocation | exception, with the queue row it came from, and `exception` when an exception route
  * decides it (a claim with exceptions, a trip or a change asking to go past policy). `onDecided(key,
  * outcome)` tells the inbox; the window stays open with the outcome.
+ *
+ * The Payment Queue opens it too (since 15/12/2026), with `item.onPay`: a claim ready for payment then
+ * ends in a "Record payment" bar instead of a decision.
  */
 
 const BTN = 'inline-flex h-10 items-center gap-1.5 rounded-[10px] border px-4 text-[13px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50';
@@ -95,6 +98,26 @@ function SimpleDecision({ name, busy, decided, approveLabel = 'Approve', rejectL
       </div>
       {error ? <p className="m-0 text-[12px] font-semibold text-rose-700">{error}</p> : null}
       {hint ? <p className="m-0 text-[11.5px] leading-relaxed text-slate-500">{hint}</p> : null}
+    </div>
+  );
+}
+
+/** The Payment Queue's bottom bar: every approval is done, so the one thing left is to pay. */
+function PayBar({ amount, claimed, onPay }) {
+  const differs = claimed != null && Number(claimed) !== Number(amount);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="min-w-0">
+        <div className="text-[11.5px] font-bold uppercase tracking-wide text-slate-500">Approved to pay</div>
+        <div className="font-mono text-xl font-extrabold tabular-nums text-ink">
+          {rupees(amount)}
+          {differs ? <span className="ml-2 font-sans text-[12px] font-semibold text-slate-500">of {rupees(claimed)} claimed</span> : null}
+        </div>
+        <p className="m-0 text-[11.5px] text-slate-500">Every approval is done. TDS and any advance are taken off in the next step, with the bank reference (UTR).</p>
+      </div>
+      <button type="button" onClick={onPay} className={`${BTN} border-brand bg-brand px-5 text-white hover:bg-brand/90`}>
+        <CreditCard size={15} /> Record payment
+      </button>
     </div>
   );
 }
@@ -417,6 +440,8 @@ function ClaimStory({ item, decided, setDecided, onDecided, now, preview }) {
 
   let footer;
   if (decided) footer = <OutcomeBox ok={decided.ok}>{decided.text}</OutcomeBox>;
+  else if (item.onPay && claim?.status === 'READY_FOR_PAYMENT')
+    footer = <PayBar amount={claim.compliance_report?.net_payable ?? item.amount} claimed={claim.compliance_report?.total_claimed} onPay={item.onPay} />;
   else if (exc?.itemized && exc.status === 'PENDING')
     footer = (
       <SimpleDecision

@@ -56,8 +56,8 @@ export function Empty({ title, children }) {
   );
 }
 
-/** A centred window over the page; closes on Esc or a click outside unless `busy`. */
-export function Modal({ title, sub, onClose, busy = false, children, footer, label }) {
+/** A centred window over the page; closes on Esc or a click outside unless `busy`. `wide`: room for two columns. */
+export function Modal({ title, sub, onClose, busy = false, children, footer, label, wide = false }) {
   useBodyScrollLock(true);
   useEffect(() => {
     const onKey = (e) => e.key === 'Escape' && !busy && onClose();
@@ -70,7 +70,7 @@ export function Modal({ title, sub, onClose, busy = false, children, footer, lab
         role="dialog"
         aria-modal="true"
         aria-label={label || title}
-        className="flex max-h-[calc(100vh-32px)] w-full max-w-[440px] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+        className={`flex max-h-[calc(100vh-32px)] w-full ${wide ? 'max-w-[860px]' : 'max-w-[440px]'} flex-col overflow-hidden rounded-2xl bg-white shadow-2xl`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-2.5 border-b border-slate-100 px-4 py-[13px]">

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 
-import { BTN_PLAIN, PageHead, Pill, QueueRow, RowSub, RowTitle, SlaBlock } from '../../components/approvals/ApprovalQueueParts';
+import ApprovalReviewModal from '../../components/approvals/ApprovalReviewModal';
+import { BTN_PLAIN, PageHead, Pill, QueueRow, RowSub, RowTitle, SlaBlock, shortDay, slaLeft } from '../../components/approvals/ApprovalQueueParts';
 import { ClaimBankAccount } from '../../components/claims/BankDetails';
-import ClaimReviewModal from '../../components/claims/ClaimReviewModal';
 import ClaimSummaryButton from '../../components/claims/ClaimSummaryButton';
 import { Empty, Figure, Modal, PaidTotal, day, errorText, money, rupees } from '../../components/finance/FinanceParts';
 import { BTN_GHOST, BTN_MAIN, CARD, FIELD, LABEL } from '../../components/policy/PolicyAdminParts';
@@ -15,7 +15,35 @@ import { reimbursementApi } from '../../services/reimbursementApi';
 import { useAuthStore } from '../../store/authStore';
 import { formatDatesInText } from '../../utils/formatters';
 
+const STEP = 'text-[10.5px] font-extrabold uppercase tracking-[0.07em] text-slate-400';
+
 const CATEGORY = { TRAVEL: ['Travel', 'sky'], GENERAL: ['General', 'violet'], RELOCATION: ['Relocation', 'orange'] };
+
+/** A queue row as the review window's item (components/approvals/ApprovalReviewModal), the same window Pending Approvals uses. */
+function reviewItem(row, onPay) {
+  const [catLabel] = CATEGORY[row.reimbursement_category] || CATEGORY.TRAVEL;
+  const [route, span] = row.trip_summary && row.trip_summary !== '—' ? row.trip_summary.split(' · ') : [null, null];
+  const [from, to] = (span || '').split('–');
+  const left = slaLeft(row.sla_deadline_at, Date.now());
+  const flags = (row.exceptions_summary || []).filter((x) => x !== 'Compliant');
+  return {
+    key: `pay-${row.claim_id}`,
+    kind: 'claim',
+    claimId: row.claim_id,
+    claimCategory: row.reimbursement_category,
+    ref: row.claim_reference,
+    typeLabel: `${catLabel} claim`,
+    name: row.employee_name || row.employee_label,
+    card: row.employee_card,
+    level: row.employee_card?.impact_level_code,
+    whatFor: [route || (row.reimbursement_category === 'GENERAL' ? 'General reimbursement' : 'Claim'), from ? `${shortDay(from)}${to ? ` – ${shortDay(to)}` : ''}` : null].filter(Boolean).join(' · '),
+    hasException: flags.length > 0,
+    amount: row.net_payable,
+    waitingText: left ? (left.over ? `Past SLA by ${left.text}` : `${left.text} left to pay`) : null,
+    overdue: Boolean(left?.over),
+    onPay,
+  };
+}
 
 function PayWindow({ row, canProcessPayments, onClose, onPaid }) {
   const [utr, setUtr] = useState('');
@@ -72,8 +100,10 @@ function PayWindow({ row, canProcessPayments, onClose, onPaid }) {
     }
   };
 
+  const claimed = Number(row.amount || 0);
   return (
     <Modal
+      wide
       title="Record payment"
       sub={`${row.claim_reference} · ${row.employee_name || row.employee_label}`}
       busy={saving}
@@ -89,74 +119,96 @@ function PayWindow({ row, canProcessPayments, onClose, onPaid }) {
         </>
       }
     >
-      {/* Every account detail and the cancelled cheque / passbook copy, to check before paying. */}
-      <ClaimBankAccount claimId={row.claim_id} compact showProof />
-      <Figure label="Claimed">{money(row.amount)}</Figure>
-      <Figure label="Approved" strong>
-        {money(approvedAmount)}
-      </Figure>
-      <div>
-        <label className={LABEL} htmlFor="pay-utr">
-          Bank reference (UTR)
-        </label>
-        <input id="pay-utr" className={`${FIELD} font-mono`} value={utr} onChange={(e) => setUtr(e.target.value)} placeholder="e.g. HDFC26101612345" />
-      </div>
-      <div>
-        <label className={LABEL} htmlFor="pay-tds">
-          TDS &amp; other deductions
-        </label>
-        <input id="pay-tds" className={`${FIELD} font-mono`} type="number" step="0.01" min="0" max={approvedAmount} value={tdsDeduction} onChange={(e) => setTdsDeduction(e.target.value)} />
-        {deductionInvalid ? <p className="mt-1 text-xs text-rose-700">Enter ₹0.00 up to the approved amount.</p> : null}
-      </div>
-      {canProcessPayments && outstandingAdvance > 0 ? (
-        <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
-          <Figure label="Advance not yet used" strong>
-            {money(outstandingAdvance)}
-          </Figure>
-          {useAdvance ? (
-            <>
-              <div>
-                <label className={LABEL} htmlFor="pay-advance">
-                  Take from the advance <small className="font-medium text-slate-400">up to {money(usable)}</small>
-                </label>
-                <div className="flex items-center gap-2">
-                  <input id="pay-advance" className={`${FIELD} font-mono ${advanceInvalid ? 'border-rose-400' : ''}`} type="number" step="0.01" min="0" max={usable} value={advanceDeducted} onChange={(e) => setAdvanceDeducted(e.target.value)} />
-                  <button type="button" className={BTN_PLAIN} disabled={advanceAmount === usable} onClick={() => setAdvanceDeducted(usable.toFixed(2))}>
-                    Use all
+      <div className="grid gap-4 md:grid-cols-2">
+        {/* Left: where it goes. Every account detail and the cancelled cheque / passbook copy, to check before paying. */}
+        <section aria-label="Account" className="flex min-w-0 flex-col gap-2">
+          <h3 className={STEP}>1 · Check the account</h3>
+          <ClaimBankAccount claimId={row.claim_id} compact showProof />
+        </section>
+
+        {/* Right: what's paid, and the bank's reference for it. */}
+        <section aria-label="Payment" className="flex min-w-0 flex-col gap-3">
+          <h3 className={STEP}>2 · Record the transfer</h3>
+          <div className="flex flex-col gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+            <Figure label="Approved" strong>
+              {money(approvedAmount)}
+            </Figure>
+            {claimed && claimed !== approvedAmount ? <p className="-mt-1 text-right text-[11px] text-slate-500">of {money(claimed)} claimed</p> : null}
+            {deductionAmount > 0 && !deductionInvalid ? (
+              <Figure label="TDS & other deductions" minus>
+                {money(deductionAmount)}
+              </Figure>
+            ) : null}
+            {advanceAmount > 0 && !advanceInvalid ? (
+              <Figure label="Taken from the advance" minus>
+                {money(advanceAmount)}
+              </Figure>
+            ) : null}
+            <PaidTotal label="To pay by bank transfer" amount={totalDue} />
+          </div>
+          <div>
+            <label className={LABEL} htmlFor="pay-utr">
+              Bank reference (UTR)
+            </label>
+            <input id="pay-utr" autoFocus className={`${FIELD} font-mono placeholder:font-sans`} value={utr} onChange={(e) => setUtr(e.target.value)} placeholder="From the bank's transfer confirmation" />
+          </div>
+          <div>
+            <label className={LABEL} htmlFor="pay-tds">
+              TDS &amp; other deductions
+            </label>
+            <input id="pay-tds" className={`${FIELD} font-mono`} type="number" step="0.01" min="0" max={approvedAmount} value={tdsDeduction} onChange={(e) => setTdsDeduction(e.target.value)} />
+            {deductionInvalid ? <p className="mt-1 text-xs text-rose-700">Enter ₹0.00 up to the approved amount.</p> : null}
+          </div>
+          {canProcessPayments && outstandingAdvance > 0 ? (
+            <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5">
+              <Figure label="Advance not yet used" strong>
+                {money(outstandingAdvance)}
+              </Figure>
+              {useAdvance ? (
+                <>
+                  <div>
+                    <label className={LABEL} htmlFor="pay-advance">
+                      Take from the advance <small className="font-medium text-slate-400">up to {money(usable)}</small>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input id="pay-advance" className={`${FIELD} font-mono ${advanceInvalid ? 'border-rose-400' : ''}`} type="number" step="0.01" min="0" max={usable} value={advanceDeducted} onChange={(e) => setAdvanceDeducted(e.target.value)} />
+                      <button type="button" className={BTN_PLAIN} disabled={advanceAmount === usable} onClick={() => setAdvanceDeducted(usable.toFixed(2))}>
+                        Use all
+                      </button>
+                    </div>
+                    {advanceInvalid ? (
+                      <p className="mt-1 text-xs text-rose-700">Enter ₹0 to {money(usable)}: no more than the advance left, or than what&apos;s being paid after TDS.</p>
+                    ) : (
+                      <p className="mt-1 text-xs text-slate-500">{money(outstandingAdvance - advanceAmount)} of the advance stays for later claims.</p>
+                    )}
+                  </div>
+                  <button type="button" className={`${BTN_PLAIN} self-start`} onClick={() => setUseAdvance(false)}>
+                    Don&apos;t use the advance
                   </button>
-                </div>
-                {advanceInvalid ? (
-                  <p className="mt-1 text-xs text-rose-700">Enter ₹0 to {money(usable)}: no more than the advance left, or than what&apos;s being paid after TDS.</p>
-                ) : (
-                  <p className="mt-1 text-xs text-slate-500">{money(outstandingAdvance - advanceAmount)} of the advance stays for later claims.</p>
-                )}
-              </div>
-              <button type="button" className={`${BTN_PLAIN} self-start`} onClick={() => setUseAdvance(false)}>
-                Don&apos;t use the advance
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              className={`${BTN_PLAIN} self-start`}
-              onClick={() => {
-                setAdvanceDeducted(usable.toFixed(2));
-                setUseAdvance(true);
-              }}
-            >
-              Use the advance
-            </button>
-          )}
-          <p className="text-xs text-slate-500">Whatever isn&apos;t taken from the advance is paid by bank transfer.</p>
-        </div>
-      ) : null}
-      <PaidTotal label="To pay by bank transfer" amount={totalDue} />
-      <p className="text-xs text-slate-500">Approved amount minus TDS{advanceAmount > 0 ? ' and the advance used' : ''}.</p>
-      {payError ? (
-        <p role="alert" className="text-xs text-rose-700">
-          {payError}
-        </p>
-      ) : null}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className={`${BTN_PLAIN} self-start`}
+                  onClick={() => {
+                    setAdvanceDeducted(usable.toFixed(2));
+                    setUseAdvance(true);
+                  }}
+                >
+                  Use the advance
+                </button>
+              )}
+              <p className="text-xs text-slate-500">Whatever isn&apos;t taken from the advance is paid by bank transfer.</p>
+            </div>
+          ) : null}
+          <p className="text-[11.5px] text-slate-500">Recording it marks the claim paid and posts it to the ERP ledger.</p>
+          {payError ? (
+            <p role="alert" className="text-xs text-rose-700">
+              {payError}
+            </p>
+          ) : null}
+        </section>
+      </div>
     </Modal>
   );
 }
@@ -170,7 +222,7 @@ export default function PaymentQueuePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [active, setActive] = useState(null);
-  const [reviewClaimId, setReviewClaimId] = useState(null);
+  const [reviewRow, setReviewRow] = useState(null);
 
   const load = async () => {
     setLoading(true);
@@ -243,7 +295,7 @@ export default function PaymentQueuePage() {
                 }
                 actions={
                   <>
-                    <button type="button" className={BTN_PLAIN} onClick={() => setReviewClaimId(row.claim_id)}>
+                    <button type="button" className={BTN_PLAIN} onClick={() => setReviewRow(row)}>
                       Review
                     </button>
                     <ClaimSummaryButton claimId={row.claim_id} reference={row.claim_reference} label="Summary" className={BTN_PLAIN} />
@@ -273,13 +325,15 @@ export default function PaymentQueuePage() {
           }}
         />
       ) : null}
-      {reviewClaimId ? (
-        <ClaimReviewModal
-          claimId={reviewClaimId}
-          onClose={() => {
-            setReviewClaimId(null);
-            load();
-          }}
+      {reviewRow ? (
+        <ApprovalReviewModal
+          item={reviewItem(reviewRow, () => {
+            // The pay window takes over from the review: it has the bank details and cheque too.
+            setReviewRow(null);
+            setActive(reviewRow);
+          })}
+          onClose={() => setReviewRow(null)}
+          onDecided={() => {}}
         />
       ) : null}
     </section>
