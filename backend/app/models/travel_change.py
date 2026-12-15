@@ -72,12 +72,15 @@ class TravelRequestChange(Base):
 
     @property
     def reference(self) -> str:
-        return change_reference(self.travel_request_id, self.change_number)
+        # trip_reference: the trip's saved number, read with the change (app/models/__init__.py).
+        return change_reference(self.travel_request_id, self.change_number, getattr(self, "trip_reference", None))
 
 
-def change_reference(travel_request_id: int, change_number: int) -> str:
-    """'TR-0020 · Change 1'."""
-    return f"TR-{travel_request_id:04d} · Change {change_number}"
+def change_reference(travel_request_id: int, change_number: int, trip_reference: str | None = None) -> str:
+    """'SIL-TR-102-007 · Change 1' ('TR-0020 · Change 1' on a trip raised before those numbers)."""
+    from app.core.references import trip_ref
+
+    return f"{trip_ref(travel_request_id, trip_reference)} · Change {change_number}"
 
 
 class TravelChangeApprovalStage(Base):

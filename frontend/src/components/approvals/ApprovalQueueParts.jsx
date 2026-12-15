@@ -228,7 +228,7 @@ export function ExceptionSubject({ row }) {
     return (
       <>
         <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-bold text-ink">
-          <span>{row.claim_ref || travelRef(tr.id)}</span>
+          <span>{row.claim_ref || travelRef(tr.id, tr.reference)}</span>
           {hasRoute ? (
             <>
               <span className="text-slate-400">·</span>

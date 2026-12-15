@@ -177,9 +177,12 @@ def build_notification_email(*, title: str, body: str | None, link: str | None, 
             reason_label = label
             break
 
-    # The item it's about (CLM-2026-0017, TR-0007), with a route when the message has one.
+    # The item it's about (SIL-102-007, SIL-TR-102-007, CLM-2026-0017, TR-0007), with a route when
+    # the message has one.
     reference = None
-    ref_match = re.search(r"\b(CLM-\d{4}-\d+|CLM-?\d+|TR-?\d+|REL-?\d+)\b", f"{title} {message}")
+    ref_match = re.search(
+        r"\b(SIL-(?:TR-)?[0-9A-Z]+-\d{3,}|CLM-\d{4}-\d+|CLM-?\d+|TR-?\d+|REL-?\d+)\b", f"{title} {message}"
+    )
     # City names are capitalised words: "New Delhi -> Navi Mumbai", not "your request Delhi".
     city = r"[A-Z][A-Za-z.]*(?:\s[A-Z][A-Za-z.]*)*"
     route_match = re.search(rf"({city})\s*(?:->|→)\s*({city})", main_message)

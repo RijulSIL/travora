@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.references import trip_ref
 from app.core.timezone import (
     EXCEL_DATE_FORMAT,
     EXCEL_DATETIME_FORMAT,
@@ -265,6 +266,8 @@ async def post_ledger_entry_to_erp(
 
 # TR-0064, REL-7, CLM-59 or CLM-2026-0059 (claims carry their year).
 _AUDIT_REFERENCE = re.compile(r"^(TR|CLM|REL)-?(?:\d{4}-)?(\d+)$", re.IGNORECASE)
+# The numbers given since 15/12/2026 (app/core/references.py): SIL-102-007 or SIL-TR-102-007.
+_AUDIT_SIL_REFERENCE = re.compile(r"^SIL-(TR-)?[0-9A-Z]+-\d{3,}$", re.IGNORECASE)
 _AUDIT_REFERENCE_TYPES = {"TR": "travel_request", "CLM": "claim_draft", "REL": "relocation_request"}
 
 
@@ -311,7 +314,18 @@ async def _audit_query(
     if search and search.strip():
         needle = search.strip()
         reference = _AUDIT_REFERENCE.match(needle)
-        if reference:
+        sil = _AUDIT_SIL_REFERENCE.match(needle)
+        if sil:
+            # "SIL-102-007" / "SIL-TR-102-007": that one claim or travel request.
+            if sil.group(1):
+                found = await db.scalar(select(TravelRequest.id).where(TravelRequest.reference == needle.upper()))
+                kind = "travel_request"
+            else:
+                found = await db.scalar(select(ClaimDraft.id).where(ClaimDraft.claim_reference == needle.upper()))
+                kind = "claim_draft"
+            conditions.append(AuditLog.entity_type == kind)
+            conditions.append(AuditLog.entity_id == (str(found) if found is not None else "-"))
+        elif reference:
             # "TR-0064" / "CLM-59" / "REL-7": that one record.
             conditions.append(AuditLog.entity_type == _AUDIT_REFERENCE_TYPES[reference.group(1).upper()])
             conditions.append(AuditLog.entity_id == str(int(reference.group(2))))
@@ -386,7 +400,8 @@ async def audit_actor_names(actor_ids, db: AsyncSession) -> dict[int, str]:
 
 async def _audit_entity_labels(rows, db: AsyncSession) -> dict[tuple[str, str], str]:
     """Readable names for what an entry is about: the person for user entries, the claim's
-    reference for claims. Anything else is labelled by the page from its type and id."""
+    reference for claims, a travel request's saved number. Anything else is labelled by the page
+    from its type and id."""
 
     def ids(entity_type: str) -> set[int]:
         return {int(r.entity_id) for r in rows if r.entity_type == entity_type and str(r.entity_id).isdigit()}
@@ -402,6 +417,14 @@ async def _audit_entity_labels(rows, db: AsyncSession) -> dict[tuple[str, str], 
         for claim_id, reference in claims.all():
             if reference:
                 labels[("claim_draft", str(claim_id))] = reference
+    trip_ids = ids("travel_request")
+    if trip_ids:
+        trips = await db.execute(
+            select(TravelRequest.id, TravelRequest.reference).where(TravelRequest.id.in_(trip_ids))
+        )
+        for trip_id, reference in trips.all():
+            if reference:  # SIL-TR-102-007; older trips are labelled TR-0011 by the page
+                labels[("travel_request", str(trip_id))] = reference
     return labels
 
 
@@ -1220,7 +1243,7 @@ async def list_exception_requests_log(
         elif exc.claim_id:
             resolved_ref = f"CLM-{exc.claim_id:04d}"
         elif exc.travel_request_id:
-            resolved_ref = f"TR-{exc.travel_request_id:04d}"
+            resolved_ref = trip_ref(exc.travel_request_id, getattr(exc, "travel_request_reference", None))
         else:
             resolved_ref = None
         change = changes_map.get(getattr(exc, "travel_change_id", None))
@@ -1267,6 +1290,7 @@ async def list_exception_requests_log(
                 "travel_request": (
                     {
                         "id": travel_request.id,
+                        "reference": getattr(travel_request, "reference", None),
                         "trip_type": travel_request.trip_type,
                         "travel_mode": travel_request.travel_mode,
                         "from_city": travel_request.from_city,

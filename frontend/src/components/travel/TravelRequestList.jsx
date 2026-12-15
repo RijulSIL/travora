@@ -86,7 +86,7 @@ function CancelledRow({ date, route, sub, refLabel }) {
 export function TravelRequestRow({ request, view, open, onToggle, actions }) {
   if (view.cancelledBooking) {
     const sub = [view.modes.map((m) => MODE_NAME[m] || m).join(' · '), cap(request.purpose)].filter(Boolean).join(' · ');
-    return <CancelledRow date={view.start} route={view.route} sub={sub} refLabel={travelRef(request.id)} />;
+    return <CancelledRow date={view.start} route={view.route} sub={sub} refLabel={travelRef(request.id, request.reference)} />;
   }
   const { start, end } = view;
   const isToday = start && start.getTime() === today().getTime();
@@ -134,7 +134,7 @@ export function TravelRequestRow({ request, view, open, onToggle, actions }) {
           <ModeIcons modes={view.modes} />
           <span className="truncate">{bits.join(' · ')}</span>
           {view.onNow && end > start ? <span className="whitespace-nowrap rounded-md bg-brand/10 px-1.5 text-[10.5px] font-bold text-brand">On now</span> : null}
-          <span className="whitespace-nowrap rounded-md bg-slate-100 px-1.5 font-mono text-[10.5px] font-semibold text-slate-500">{travelRef(request.id)}</span>
+          <span className="whitespace-nowrap rounded-md bg-slate-100 px-1.5 font-mono text-[10.5px] font-semibold text-slate-500">{travelRef(request.id, request.reference)}</span>
           {request.open_change ? (
             <span className="whitespace-nowrap rounded-md bg-amber-50 px-1.5 text-[10.5px] font-bold text-amber-800">Change {request.open_change.change_number} waiting</span>
           ) : null}
@@ -406,7 +406,7 @@ export function TripRow({ trip, claim, actions, open, onToggle }) {
         date={d}
         route={[cap(trip.from_city), cap(trip.to_city)]}
         sub={sub}
-        refLabel={trip.travel_request_id ? travelRef(trip.travel_request_id) : null}
+        refLabel={trip.travel_request_id ? travelRef(trip.travel_request_id, trip.travel_request_reference) : null}
       />
     );
   }
@@ -435,7 +435,7 @@ export function TripRow({ trip, claim, actions, open, onToggle }) {
             {[MODE_NAME[trip.mode] || trip.mode, trip.provider, trip.reference_id, trip.booked_by_travel_desk ? 'booked by the travel desk' : null].filter(Boolean).join(' · ')}
           </span>
           {trip.travel_request_id ? (
-            <span className="whitespace-nowrap rounded-md bg-slate-100 px-1.5 font-mono text-[10.5px] font-semibold text-slate-500">{travelRef(trip.travel_request_id)}</span>
+            <span className="whitespace-nowrap rounded-md bg-slate-100 px-1.5 font-mono text-[10.5px] font-semibold text-slate-500">{travelRef(trip.travel_request_id, trip.travel_request_reference)}</span>
           ) : null}
         </div>
       </div>

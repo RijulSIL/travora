@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.rbac import MANAGER_ROLES, acts_as_manager, is_direct_report, is_manager
+from app.core.references import travel_ref, trip_ref
 from app.core.timezone import now_ist
 from app.models.auth import Delegation, Role, User
 from app.models.claim_workflow import (
@@ -38,6 +39,7 @@ from app.services.claim_submission_rules import (
 )
 from app.services.finance_reporting_service import post_ledger_entry_to_erp
 from app.services.notification_service import create_notification
+from app.services.reference_numbers import ensure_claim_reference
 from app.services.working_time import sla_deadline
 
 STAGE_STATUS_NOT_STARTED = "NOT_STARTED"
@@ -1907,7 +1909,7 @@ async def init_claim_exception_route(claim: ClaimDraft, db: AsyncSession, *, exc
     now = _now()
 
     await db.execute(delete(ClaimApprovalStage).where(ClaimApprovalStage.claim_id == claim.id))
-    claim.claim_reference = claim.claim_reference or f"CLM-{now.year}-{claim.id:04d}"
+    await ensure_claim_reference(claim, db)  # SIL-102-007 the first time it's submitted
     rows = []
     for row_def in row_defs:
         row = ClaimApprovalStage(
@@ -2109,7 +2111,7 @@ async def init_claim_approval_chain(claim: ClaimDraft, db: AsyncSession) -> None
     total = total_claimed_from_report(claim)
 
     await db.execute(delete(ClaimApprovalStage).where(ClaimApprovalStage.claim_id == claim.id))
-    claim.claim_reference = claim.claim_reference or f"CLM-{now.year}-{claim.id:04d}"
+    await ensure_claim_reference(claim, db)  # SIL-102-007 the first time it's submitted
 
     if claim.status == ClaimStatus.PENDING_EXCEPTION:
         # Initialize exception approval stages
@@ -3315,7 +3317,7 @@ async def _notify_travel_exception_approver(
     body = f"Exception '{_exception_label(req)}' requires your review."
     if note:
         body += f" {note}"
-    ref = f"TR-{travel_request.id:04d}"
+    ref = travel_ref(travel_request)
     if getattr(req, "travel_change_id", None):
         from app.models.travel_change import TravelRequestChange
 
@@ -3474,7 +3476,7 @@ async def _notify_travel_stage_approver(
     recipients = await _user_ids_for_exception_role_for_travel(travel_request, route_role, db)
     if not recipients:
         return
-    ref = f"TR-{travel_request.id:04d}"
+    ref = travel_ref(travel_request)
     stage_number = int(stage_def.get("number", 0))
     body = f"Travel request is awaiting action at stage {stage_number}."
     if note:
@@ -4163,11 +4165,12 @@ async def create_travel_exception_request(
     travel_request = await db.get(TravelRequest, travel_request_id)
     if travel_request is None:
         raise HTTPException(status_code=404, detail="Travel request not found")
-    ref = change.reference if change is not None else f"TR-{travel_request.id:04d}"
+    ref = change.reference if change is not None else travel_ref(travel_request)
 
     row = ExceptionRequest(
         claim_id=None,
         travel_request_id=travel_request_id,
+        travel_request_reference=getattr(travel_request, "reference", None),  # read-only: its number, shown right away
         travel_change_id=change.id if change is not None else None,
         requested_by_user_id=user_id,
         exception_type=exception_types[0],
@@ -5113,7 +5116,7 @@ async def decide_exception_request(
         claim_ref = claim.claim_reference or f"CLM-{claim.id:04d}" if claim else f"CLM-{row.claim_id:04d}"
         link = f"/claims/{row.claim_id}" if claim else "/claims/my"
     else:
-        claim_ref = f"TR-{row.travel_request_id:04d}"
+        claim_ref = trip_ref(row.travel_request_id, getattr(row, "travel_request_reference", None))
         if row.travel_change_id is not None:
             from app.models.travel_change import TravelRequestChange
 

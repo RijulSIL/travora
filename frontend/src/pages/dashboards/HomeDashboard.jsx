@@ -24,7 +24,7 @@ import OwnTicketTasksDialog from '../../components/travel/OwnTicketTasksDialog';
 import SelfTicketUploadDialog from '../../components/travel/SelfTicketUploadDialog';
 import { awaitingSelfTickets, ownTicketTasks } from '../../components/travel/selfTickets';
 import { useApprovalQueues } from '../../components/home/useApprovalQueues';
-import { requestRoute, useOwnHome } from '../../components/home/useOwnHome';
+import { requestRoute, travelRef, useOwnHome } from '../../components/home/useOwnHome';
 import { useSetPageTitle } from '../../context/PageTitleContext';
 import { hasPermission } from '../../services/permissions';
 import { selectResolvedRole, useAuthStore } from '../../store/authStore';
@@ -152,7 +152,7 @@ export default function HomeDashboard() {
         key: `tc-${request.id}`,
         icon: Ticket,
         iconTone: 'amber',
-        title: `Update your tickets: TR-${String(request.id).padStart(4, '0')}`,
+        title: `Update your tickets: ${travelRef(request.id, request.reference)}`,
         sub: `Your change was approved: ${count} ${count === 1 ? 'ticket' : 'tickets'} you booked yourself to cancel or rebook`,
         when: 'Now',
         whenTone: 'amber',

@@ -201,7 +201,7 @@ export function useApprovalQueues(profile, role) {
           title: `${plural(reqs.length, 'approved trip')} to book (travel desk)`,
           sub: reqs
             .slice(0, 3)
-            .map((r) => `${travelRef(r.request.id)} ${[r.request.from_city, r.request.to_city].filter(Boolean).join(' → ') || 'multi-city'}`)
+            .map((r) => `${travelRef(r.request.id, r.request.reference)} ${[r.request.from_city, r.request.to_city].filter(Boolean).join(' → ') || 'multi-city'}`)
             .join(', '),
           when: past
             ? past === reqs.length

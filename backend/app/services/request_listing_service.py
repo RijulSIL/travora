@@ -8,6 +8,7 @@ from collections import defaultdict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.references import travel_ref
 from app.core.timezone import format_date
 from app.models.auth import User
 from app.models.relocation import RelocationRequest
@@ -59,7 +60,7 @@ async def travel_and_relocation_rows(db: AsyncSession) -> list[dict]:
         {
             "kind": "travel",
             "item_id": req.id,
-            "reference": f"TR-{req.id:04d}",
+            "reference": travel_ref(req),
             **person(req.employee_user_id),
             "summary": trip_summary(req, legs[req.id]),
             "status": req.status,

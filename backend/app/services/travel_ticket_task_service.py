@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import storage as file_storage
 from app.core.config import settings
+from app.core.references import travel_ref
 from app.core.timezone import now_ist
 from app.models.auth import Role, User
 from app.models.travel_booking import TravelMode, TravelTrip, TripStatus
@@ -353,7 +354,7 @@ async def cancel_ticket(
         },
         db=db,
     )
-    ref = f"TR-{req.id:04d}"
+    ref = travel_ref(req)
     await _tell(
         req, task, f"Ticket cancelled: {ref}",
         f"{_by_whom(task)} cancelled {_what(task)}. Charges: {_rupees(amount)}.", db,
@@ -433,7 +434,7 @@ async def reschedule_company_ticket(
         },
         db=db,
     )
-    ref = f"TR-{req.id:04d}"
+    ref = travel_ref(req)
     how = "rescheduled" if result == OUTCOME_RESCHEDULED else "cancelled and booked again"
     await _tell(
         req, task, f"Ticket rescheduled: {ref}",
@@ -618,7 +619,7 @@ async def reschedule_own_ticket(*, request_id: int, user_id: int, task_id: int, 
     )
     how = "rescheduled" if result == OUTCOME_RESCHEDULED else "cancelled and booked again"
     await _tell(
-        req, task, f"Ticket rescheduled: TR-{req.id:04d}",
+        req, task, f"Ticket rescheduled: {travel_ref(req)}",
         f"The traveller {how} {_what(task)} for {segment['label']}. Charges: {_rupees(amount)}.",
         db, traveller=False,
     )

@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core import storage as file_storage
+from app.core.references import trip_ref
 from app.core.timezone import format_date
 from app.models.claim_workflow import (
     ExceptionApproval,
@@ -67,8 +68,9 @@ DELETED_ENTITY_ID = "deleted"
 DELETED_ACTION = "travel_request_deleted"
 
 
-def reference_for(request_id: int) -> str:
-    return f"TR-{request_id:04d}"
+def reference_for(request_id: int, saved: str | None = None) -> str:
+    """The trip's number: its saved SIL-TR-102-007, or TR-0012 from the id for one raised before."""
+    return trip_ref(request_id, saved)
 
 
 def clean_reason(reason: str | None) -> str:
@@ -105,8 +107,10 @@ def _link_points_at(link: str | None, request_id: int) -> bool:
     return bool(link and re.search(rf"[?&](?:open|upload|request|id)={request_id}(?!\d)", link))
 
 
-def notification_is_about(link: str | None, title: str | None, body: str | None, request_id: int) -> bool:
-    reference = reference_for(request_id)
+def notification_is_about(
+    link: str | None, title: str | None, body: str | None, request_id: int, saved: str | None = None
+) -> bool:
+    reference = reference_for(request_id, saved)
     return _link_points_at(link, request_id) or _mentions(title, reference) or _mentions(body, reference)
 
 
@@ -123,14 +127,14 @@ def _value_mentions(value, request_id: int, reference: str) -> bool:
     return isinstance(value, str) and _mentions(value, reference)
 
 
-def audit_entry_is_about(entry, request_id: int, exception_ids: set[int]) -> bool:
+def audit_entry_is_about(entry, request_id: int, exception_ids: set[int], saved: str | None = None) -> bool:
     """An entry about the request itself, one of its exception requests, or that names it in its
     recorded values."""
     if entry.entity_type == "travel_request" and entry.entity_id == str(request_id):
         return True
     if entry.entity_type == "exception_request" and entry.entity_id in {str(i) for i in exception_ids}:
         return True
-    reference = reference_for(request_id)
+    reference = reference_for(request_id, saved)
     return _value_mentions(entry.old_value, request_id, reference) or _value_mentions(
         entry.new_value, request_id, reference
     )
@@ -163,12 +167,15 @@ async def _refuse_if_claimed(req: TravelRequest, trip_ids: list[int], db: AsyncS
         name = claim.claim_reference or f"claim #{claim.id}"
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"{reference_for(req.id)} is on {name} — delete that claim first.",
+            detail=f"{reference_for(req.id, getattr(req, 'reference', None))} is on {name} — delete that claim first.",
         )
     if await db.scalar(select(LocalConveyanceClaim.id).where(LocalConveyanceClaim.trip_id.in_(trip_ids)).limit(1)):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"{reference_for(req.id)} has a local conveyance claim on it, so it can't be deleted.",
+            detail=(
+                f"{reference_for(req.id, getattr(req, 'reference', None))} has a local conveyance claim on it, "
+                "so it can't be deleted."
+            ),
         )
 
 
@@ -200,7 +207,8 @@ async def delete_travel_request_for_good(request_id: int, reason: str | None, ac
     trip_ids = await _ids(db, TravelTrip.id, TravelTrip.travel_request_id == req.id)
     await _refuse_if_claimed(req, trip_ids, db)
 
-    reference = reference_for(req.id)
+    saved = getattr(req, "reference", None)
+    reference = reference_for(req.id, saved)
     employee_user_id = req.employee_user_id
     from_city, to_city, start, _end = _trip_route_and_dates(req)
     what = f"{from_city or ''} → {to_city or ''}".strip(" →")
@@ -278,12 +286,12 @@ async def delete_travel_request_for_good(request_id: int, reason: str | None, ac
             )
         )
     ).scalars().all()
-    about = [n.sqlid for n in found if notification_is_about(n.link, n.title, n.body, req.id)]
+    about = [n.sqlid for n in found if notification_is_about(n.link, n.title, n.body, req.id, saved)]
     if about:
         await db.execute(delete(Notification).where(Notification.sqlid.in_(about)))
 
     await erase_audit_entries(
-        created_at, lambda row: audit_entry_is_about(row, req.id, exception_ids), head, db
+        created_at, lambda row: audit_entry_is_about(row, req.id, exception_ids, saved), head, db
     )
     await db.execute(delete(TravelRequest).where(TravelRequest.id == req.id))
     db.expunge(req)

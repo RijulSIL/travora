@@ -209,6 +209,8 @@ class TravelRequestOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    # SIL-TR-102-007; empty on trips raised before 15/12/2026 (shown as TR-0011 from the id).
+    reference: str | None = None
     employee_user_id: int
     trip_type: str
     travel_mode: str

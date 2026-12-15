@@ -7,6 +7,7 @@ import { reimbursementApi } from '../../services/reimbursementApi';
 import { showToast } from '../../store/toastStore';
 import { TicketTasksSection } from './TicketTaskForm';
 import { CANCEL, openTasks, taskFormData } from './ticketTask';
+import { travelRef } from './travelRequestView';
 
 /**
  * The traveller's own tickets an approved trip change left to cancel or rebook (they booked them
@@ -18,7 +19,7 @@ export default function OwnTicketTasksDialog({ request, onClose, onChanged }) {
   const [current, setCurrent] = useState(request);
   const [busyId, setBusyId] = useState(null);
   const tasks = openTasks(current?.tasks, 'SELF');
-  const ref = `TR-${String(current.id).padStart(4, '0')}`;
+  const ref = travelRef(current.id, current.reference);
 
   useEffect(() => {
     const onKey = (e) => {

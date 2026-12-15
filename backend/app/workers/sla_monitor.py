@@ -24,6 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import AsyncSessionLocal
+from app.core.references import travel_ref
 from app.core.timezone import format_datetime, now_ist
 from app.models.claim_workflow import (
     ClaimApprovalStage,
@@ -218,7 +219,7 @@ async def _travel_stages(db: AsyncSession, clock: _Clock) -> None:
     travel_cfg = await ws.get_workflow_config(db)
     for row, req in rows:
         stage_defs = await ws.travel_stage_defs(req, travel_cfg, db)  # the CEO's own: the CEO's route
-        ref = f"TR-{req.id:04d}"
+        ref = travel_ref(req)
         link = "/claims/pending?tab=travel"
         recipients = await ws._user_ids_for_exception_role_for_travel(req, row.required_role or "", db)
         if row.sla_deadline_at is None:
@@ -444,7 +445,7 @@ async def _exception_steps(db: AsyncSession, clock: _Clock) -> None:
         travel = await db.get(TravelRequest, req.travel_request_id) if req.travel_request_id else None
         if claim is None and travel is None:
             continue
-        ref = (claim.claim_reference or f"CLM-{claim.id}") if claim else f"TR-{travel.id:04d}"
+        ref = (claim.claim_reference or f"CLM-{claim.id}") if claim else travel_ref(travel)
         # A claim's one request listing all its exceptions reads as "the exception request on CLM-…".
         what = (
             f"exception request on {ref}"

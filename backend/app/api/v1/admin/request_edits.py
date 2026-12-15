@@ -129,7 +129,7 @@ async def edit_travel_request(
     )
     req = result.pop("request")
     return jsonable_encoder(
-        {**result, "reference": svc.travel_reference(req.id), "status": req.status, "booked_by": req.booked_by}
+        {**result, "reference": svc.travel_reference(req), "status": req.status, "booked_by": req.booked_by}
     )
 
 

@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.references import travel_ref
 from app.core.timezone import format_date, now_ist
 from app.models.auth import Role, User
 from app.models.claim_workflow import (
@@ -282,7 +283,7 @@ async def _trip_summary(req: TravelRequest, db: AsyncSession) -> str:
 
 
 async def _travel_waiting(req: TravelRequest, db: AsyncSession) -> Waiting | None:
-    ref = f"TR-{req.id:04d}"
+    ref = travel_ref(req)
     base = dict(
         kind="travel",
         item_id=req.id,

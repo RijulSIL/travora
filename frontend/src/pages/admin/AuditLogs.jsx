@@ -410,7 +410,7 @@ export default function AuditLogs() {
               type="search"
               className={`${FIELD} !pl-8`}
               placeholder="Search by person or ID"
-              title="A name, a reference like TR-0064 or CLM-2026-0059, or an entry number like #402"
+              title="A name, a number like SIL-102-007, SIL-TR-102-007, TR-0064 or CLM-2026-0059, or an entry number like #402"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />

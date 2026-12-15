@@ -37,6 +37,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core import storage as file_storage
 from app.core.config import settings
+from app.core.references import travel_ref
 from app.models.auth import Role, User
 from app.models.travel_request import (
     TravelAdminLink,
@@ -476,7 +477,7 @@ async def admin_conversations(token: str, db: AsyncSession) -> dict:
         )
     segments = trs.build_segments_out(req)
     return {
-        "reference": f"TR-{req.id:04d}",
+        "reference": travel_ref(req),
         "status": req.status,
         "open": open_trip,
         # Switched to self booking by an IT admin: the page says so, and nothing more can be sent.
@@ -855,7 +856,7 @@ async def _email_context(req: TravelRequest, db: AsyncSession) -> dict:
     owner = await db.get(User, req.employee_user_id)
     from_city, to_city, _start, _end = trs._trip_route_and_dates(req)
     return {
-        "reference": f"TR-{req.id:04d}",
+        "reference": travel_ref(req),
         "traveller": (owner.full_name or owner.email) if owner else "An employee",
         "route": f"{from_city or '—'} → {to_city or '—'}",
         "company_name": await _company_name(db),

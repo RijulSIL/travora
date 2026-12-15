@@ -14,6 +14,7 @@ the step opened.
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.references import travel_ref
 from app.models.auth import Role
 from app.models.claim_workflow import (
     ClaimApprovalStage,
@@ -210,7 +211,7 @@ async def _exceptions(db: AsyncSession, ceo_ids: set[int]) -> int:
         else:
             await ws.advance_exception_route(req, approvals, step, claim, travel, ceo_id, now, db)
             approved = req.status == ExceptionRequestStatus.APPROVED.value
-            ref = (claim.claim_reference or f"CLM-{claim.id:04d}") if claim else f"TR-{travel.id:04d}"
+            ref = (claim.claim_reference or f"CLM-{claim.id:04d}") if claim else travel_ref(travel)
             link = f"/claims/{claim.id}" if claim else "/travel-requests"
         if approved:
             # As when the last approver approves it (decide_exception_request).

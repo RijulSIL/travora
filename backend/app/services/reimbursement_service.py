@@ -28,6 +28,7 @@ from app.core.policy_defaults import (
     MODE_PUBLIC_TRANSPORT,
     MODE_RIDE_ECONOMY,
 )
+from app.core.references import trip_ref
 from app.core.timezone import format_date, now_ist, today_ist
 from app.models.auth import User
 from app.models.claim_workflow import NotificationCategory
@@ -2485,7 +2486,12 @@ async def assert_one_trip_per_claim(trip_ids: list[int], db: AsyncSession) -> No
         return
     rows = (
         await db.execute(
-            select(TravelTrip.id, TravelTrip.travel_request_id, TravelTrip.reference_id).where(TravelTrip.id.in_(ids))
+            select(
+                TravelTrip.id,
+                TravelTrip.travel_request_id,
+                TravelTrip.reference_id,
+                TravelTrip.travel_request_reference,
+            ).where(TravelTrip.id.in_(ids))
         )
     ).all()
     by_id = {row.id: row for row in rows}
@@ -2497,7 +2503,11 @@ async def assert_one_trip_per_claim(trip_ids: list[int], db: AsyncSession) -> No
         row = by_id.get(trip_id)
         if row is None or (first.travel_request_id is not None and row.travel_request_id == first.travel_request_id):
             continue
-        name = f"TR-{row.travel_request_id:04d}" if row.travel_request_id else (row.reference_id or f"Trip {row.id}")
+        name = (
+            trip_ref(row.travel_request_id, getattr(row, "travel_request_reference", None))
+            if row.travel_request_id
+            else (row.reference_id or f"Trip {row.id}")
+        )
         if name not in others:
             others.append(name)
     if others:

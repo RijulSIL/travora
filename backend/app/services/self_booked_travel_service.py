@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import storage as file_storage
 from app.core.config import settings
+from app.core.references import travel_ref
 
 BOOKED_BY_COMPANY = "COMPANY"
 BOOKED_BY_SELF = "SELF"
@@ -228,6 +229,7 @@ async def book_self_booked_trip(req, db: AsyncSession, now: datetime) -> int:
         trip = TravelTrip(
             employee_user_id=fresh.employee_user_id,
             travel_request_id=fresh.id,
+            travel_request_reference=getattr(fresh, "reference", None),  # read-only: so its number shows right away
             booked_by_travel_desk=False,
             assigned_to_employee_id=owner.employee_id if owner else None,
             mode=mode,
@@ -725,7 +727,7 @@ async def remind_pending_ticket_uploads(db: AsyncSession, now: datetime | None =
             user_id=req.employee_user_id,
             title="Reminder: update your tickets" if tasks else "Reminder: upload your tickets",
             body=(
-                f"Your trip TR-{req.id:04d} changed: cancel or rebook the tickets you booked yourself "
+                f"Your trip {travel_ref(req)} changed: cancel or rebook the tickets you booked yourself "
                 f"({len(tasks)} to do) and enter any charges."
                 if tasks
                 else ticket_reminder_text(from_city, to_city, start, now.date())

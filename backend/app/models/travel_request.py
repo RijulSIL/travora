@@ -90,6 +90,9 @@ class TravelRequest(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     employee_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    # Its number, SIL-TR-102-007 (app/core/references.py), given when it's raised. Trips raised
+    # before 15/12/2026 have none and keep TR-0011 from their id: show it with `ref`.
+    reference: Mapped[str | None] = mapped_column(String(80), nullable=True, unique=True)
     trip_type: Mapped[str] = mapped_column(String(24), nullable=False, default=TripType.ONE_WAY.value)
     travel_mode: Mapped[str] = mapped_column(String(16), nullable=False)
     from_city: Mapped[str | None] = mapped_column(String(128), nullable=True) # Optional for multi-city
@@ -163,6 +166,13 @@ class TravelRequest(Base):
         lazy="selectin",
         viewonly=True,
     )
+
+    @property
+    def ref(self) -> str:
+        """Its number to show: SIL-TR-102-007, or TR-0011 for a trip raised before those."""
+        from app.core.references import travel_ref
+
+        return travel_ref(self)
 
     # Every trip's legs as rows (one-way and round trips too, since 14/12/2026 — see
     # travel_request_service._segments_for_request). selectin: so reading a trip's legs never needs an

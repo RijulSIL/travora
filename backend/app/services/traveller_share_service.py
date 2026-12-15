@@ -25,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import storage as file_storage
+from app.core.references import travel_ref
 from app.core.timezone import format_date
 from app.models.auth import User
 from app.models.travel_request import (
@@ -122,7 +123,7 @@ async def _notify_traveller(
             body += f" Note from the travel desk: {share.note}"
         await create_notification(
             user_id=req.employee_user_id,
-            title=f"{what[0].upper()}{what[1:]} to check: TR-{req.id:04d}",
+            title=f"{what[0].upper()}{what[1:]} to check: {travel_ref(req)}",
             body=body,
             link=TRAVELLER_LINK,
             category="CLAIM_UPDATE",
@@ -195,7 +196,7 @@ async def _share_for_traveller_out(
     _from, _to, start, end = trs._trip_route_and_dates(req)
     return {
         "id": share.id,
-        "reference": f"TR-{req.id:04d}",
+        "reference": travel_ref(req),
         "trip_type": req.trip_type,
         "route": trip_route(req),
         "start_date": start,

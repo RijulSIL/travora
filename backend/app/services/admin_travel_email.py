@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core import storage as file_storage
+from app.core.references import travel_ref
 from app.core.timezone import format_datetime
 from app.models.auth import Role, User
 from app.services.agent_booking_email import (
@@ -444,7 +445,7 @@ async def email_admins_sent_to_agent(
         owner = await db.get(User, req.employee_user_id)
         from_city, to_city, _start, _end = _trip_route_and_dates(req)
         fields = dict(
-            reference=f"TR-{req.id:04d}",
+            reference=travel_ref(req),
             traveller=(owner.full_name or owner.email) if owner else "An employee",
             route=f"{from_city or '—'} → {to_city or '—'}",
             trip_type=req.trip_type,
@@ -673,7 +674,7 @@ async def email_admins_booking_switched(
                 who = "booked by the employee" if seg.get("booked_by") == BOOKED_BY_SELF else "booked by the company"
                 leg["label"] = f"{leg['label']} · {who}"
         subject, text, html = build_booking_switch_email(
-            reference=f"TR-{req.id:04d}",
+            reference=travel_ref(req),
             traveller=(owner.full_name or owner.email) if owner else "An employee",
             route=f"{from_city or '—'} → {to_city or '—'}",
             trip_type=req.trip_type,
@@ -742,7 +743,7 @@ async def email_admins_trip_booked(request_id: int, db: AsyncSession) -> int:
             return 0
         if not await admin_email_addresses(db):
             return 0
-        reference = f"TR-{req.id:04d}"
+        reference = travel_ref(req)
         owner = await db.get(User, req.employee_user_id)
         traveller = (owner.full_name or owner.email) if owner else "An employee"
 
@@ -919,7 +920,7 @@ async def email_admins_change_approved(
         owner = await db.get(User, req.employee_user_id)
         traveller = (owner.full_name or owner.email) if owner else "An employee"
         subject, text, html = build_change_approved_email(
-            reference=f"TR-{req.id:04d}",
+            reference=travel_ref(req),
             change_reference=change.reference,
             traveller=traveller,
             reason=change.reason or "",

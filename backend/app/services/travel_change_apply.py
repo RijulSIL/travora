@@ -31,6 +31,7 @@ from datetime import date
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.references import travel_ref
 from app.core.timezone import format_date, now_ist
 from app.models.auth import Role, User
 from app.models.reimbursement import ClaimDraft, ClaimStatus, ClaimTrip
@@ -401,7 +402,7 @@ async def send_change_to_agents(
         link = await refresh_agent_link(req, mode, address, sent_by_user_id, links, db)
         subject, text, html = build_agent_change_email(
             company_name=company_name,
-            reference=f"TR-{req.id:04d}",
+            reference=travel_ref(req),
             change_reference=change.reference,
             traveller=traveller,
             mode=mode,
@@ -483,7 +484,7 @@ async def hand_out_work(
 
     sender = await _sender_id(change, req, actor_id, db)
     sent = await send_change_to_agents(change, req, dict(by_mode), sender, db)
-    ref = f"TR-{req.id:04d}"
+    ref = travel_ref(req)
 
     if mine:
         await create_notification(

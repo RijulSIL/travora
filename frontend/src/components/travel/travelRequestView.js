@@ -10,7 +10,11 @@ import { awaitingSelfTickets } from './selfTickets';
  */
 
 export const MODE_NAME = { FLIGHT: 'Flight', TRAIN: 'Train', BUS: 'Bus' };
-export const travelRef = (id) => `TR-${String(id).padStart(4, '0')}`;
+/**
+ * A travel request's number: its saved SIL-TR-102-007 (given since 15/12/2026, backend
+ * app/core/references.py), else TR-0011 from the id for one raised before.
+ */
+export const travelRef = (id, reference) => reference || `TR-${String(id).padStart(4, '0')}`;
 
 // A flight leg takes up to this many picked flights, best first (travel_request_service.MAX_FLIGHT_CHOICES).
 export const MAX_FLIGHTS = 3;

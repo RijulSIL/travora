@@ -33,6 +33,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.references import travel_ref, trip_ref
 from app.models.auth import Role, User
 from app.models.claim_workflow import (
     ClaimApprovalStageStatus,
@@ -92,8 +93,9 @@ def _now() -> datetime:
     return ws._now()
 
 
-def _trip_ref(trip_id: int) -> str:
-    return f"TR-{trip_id:04d}"
+def _trip_ref_of(change: TravelRequestChange) -> str:
+    """The number of the trip a change is to (SIL-TR-102-007, or TR-0011 for an older trip)."""
+    return trip_ref(change.travel_request_id, getattr(change, "trip_reference", None))
 
 
 def _mode(value) -> str:
@@ -529,7 +531,7 @@ async def change_form(trip_id: int, user_id: int, db: AsyncSession) -> dict:
         why_not = f"{open_change.reference} is waiting for approval — withdraw it to ask for another change."
     return {
         "id": req.id,
-        "reference": _trip_ref(req.id),
+        "reference": travel_ref(req),
         "status": req.status,
         "trip_type": req.trip_type,
         "purpose": req.purpose,
@@ -631,6 +633,7 @@ async def submit_change(trip_id: int, user_id: int, reason: str | None, legs, db
                 e["air_travel"] = AIR_ALREADY_APPROVED
     change = TravelRequestChange(
         travel_request_id=req.id,
+        trip_reference=getattr(req, "reference", None),  # read-only: so "SIL-TR-102-007 · Change 1" shows right away
         change_number=number,
         employee_user_id=req.employee_user_id,
         requested_by_user_id=user_id,
@@ -1003,7 +1006,7 @@ async def _rejected(change: TravelRequestChange, approver_id: int | None, reason
     await create_notification(
         user_id=change.employee_user_id,
         title=f"Change not approved: {change.reference}",
-        body=f"Your change to {_trip_ref(change.travel_request_id)} wasn't approved"
+        body=f"Your change to {_trip_ref_of(change)} wasn't approved"
         + (f". Reason: {reason}" if reason else "")
         + ". Your trip stays as it was.",
         link=TRAVELLER_LINK,
@@ -1024,7 +1027,7 @@ async def _approved(change: TravelRequestChange, approver_id: int | None, db: As
     await create_notification(
         user_id=change.employee_user_id,
         title=f"Change approved: {change.reference}",
-        body=f"Your change to {_trip_ref(change.travel_request_id)} is approved: {'; '.join(lines)}.",
+        body=f"Your change to {_trip_ref_of(change)} is approved: {'; '.join(lines)}.",
         link=TRAVELLER_LINK,
         category=NotificationCategory.CLAIM_UPDATE.value,
         db=db,
@@ -1161,7 +1164,7 @@ async def change_out(change: TravelRequestChange, db: AsyncSession, *, req: Trav
         "id": change.id,
         "reference": change.reference,
         "travel_request_id": change.travel_request_id,
-        "trip_reference": _trip_ref(change.travel_request_id),
+        "trip_reference": _trip_ref_of(change),
         "change_number": change.change_number,
         "status": change.status,
         "reason": change.reason,

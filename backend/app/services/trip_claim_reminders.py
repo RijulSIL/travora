@@ -23,6 +23,7 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.references import trip_ref
 from app.core.timezone import format_date, now_ist
 from app.models.claim_workflow import Notification, NotificationCategory
 from app.models.travel_booking import TravelTrip, TripStatus
@@ -113,7 +114,11 @@ async def remind_trip_claim_deadlines(db: AsyncSession, now: datetime | None = N
         due = reminders_due(trip_end, today, late_after, archive_after, late_claims_flagged and not ceo[user_id])
         if not due:
             continue
-        ref = f"TR-{key[1]:04d}" if key[0] == "request" else trip_legs[0].reference_id
+        ref = (
+            trip_ref(key[1], getattr(trip_legs[0], "travel_request_reference", None))
+            if key[0] == "request"
+            else trip_legs[0].reference_id
+        )
         # Opens a new travel claim with this trip already picked (every leg: the picker selects a
         # trip only when all its legs are in the list).
         link = "/claims/travel/new?tripIds=" + ",".join(str(leg.id) for leg in sorted(trip_legs, key=lambda x: x.id))

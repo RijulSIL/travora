@@ -17,7 +17,11 @@ const IN_REVIEW = ['SUBMITTED', 'IN_APPROVAL', 'PENDING_EXCEPTION'];
 const RECENT = 4;
 const UPCOMING = 5;
 
-export const travelRef = (id) => `TR-${String(id).padStart(4, '0')}`;
+/**
+ * A travel request's number: its saved SIL-TR-102-007 (given since 15/12/2026, backend
+ * app/core/references.py), else TR-0011 from the id for one raised before.
+ */
+export const travelRef = (id, reference) => reference || `TR-${String(id).padStart(4, '0')}`;
 
 /** First and last travel dates of a travel request (multi-city requests keep them on the legs). */
 export function requestSpan(request) {
@@ -75,7 +79,7 @@ export function ticketsToUpload(requests, windowDays) {
       return {
         request,
         route: requestRoute(request).join(' → '),
-        sub: `${travelRef(request.id)} · ${MODE_NAME[request.travel_mode] || 'Trip'}${start ? ` on ${weekdayDate(start)}` : ''} · approved, ${
+        sub: `${travelRef(request.id, request.reference)} · ${MODE_NAME[request.travel_mode] || 'Trip'}${start ? ` on ${weekdayDate(start)}` : ''} · approved, ${
           selfLegsAwaiting(request).length < (request.segments || []).length ? 'some legs booked by you' : 'booked by you'
         }`,
         when: passed
@@ -118,7 +122,7 @@ function tripsToClaim(bookingTrips, windowDays) {
     const route = roundTrip ? `${first.from_city} ⇄ ${first.to_city}` : `${first.from_city} → ${last.to_city}`;
     const by = trips.every((t) => t.booked_by_travel_desk) ? 'booked by the travel desk' : 'booked';
     const modeName = (MODE_NAME[first.mode] || 'trip').toLowerCase();
-    const ref = first.travel_request_id ? `${travelRef(first.travel_request_id)} · ` : '';
+    const ref = first.travel_request_id ? `${travelRef(first.travel_request_id, first.travel_request_reference)} · ` : '';
     const sub =
       trips.length === 1
         ? `${ref}${MODE_NAME[first.mode] || 'Trip'} on ${weekdayDate(start)} · ${first.provider || ''} ₹${Number(first.amount || 0).toLocaleString('en-IN')} ${by}`

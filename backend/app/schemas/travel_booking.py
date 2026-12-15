@@ -99,6 +99,8 @@ class TripOut(BaseModel):
     id: int
     employee_user_id: int
     travel_request_id: int | None = None
+    # That travel request's number (SIL-TR-102-007); empty for one raised before those numbers.
+    travel_request_reference: str | None = None
     booked_by_travel_desk: bool = False
     assigned_to_employee_id: str | None = None
     mode: TravelMode

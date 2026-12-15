@@ -839,7 +839,7 @@ export default function TravelClaimWizard({ relocation = false }) {
   const bookingsSummary = selectedTripIds.length
     ? `${selectedTripIds.length} ${selectedTripIds.length === 1 ? 'booking' : 'legs'}${
         selectedGroups.length
-          ? ` (${selectedGroups.map((g) => (g.legs[0].travel_request_id ? travelRef(g.legs[0].travel_request_id) : g.legs[0].reference_id)).filter(Boolean).join(', ')})`
+          ? ` (${selectedGroups.map((g) => (g.legs[0].travel_request_id ? travelRef(g.legs[0].travel_request_id, g.legs[0].travel_request_reference) : g.legs[0].reference_id)).filter(Boolean).join(', ')})`
           : ''
       }`
     : null;

@@ -261,6 +261,7 @@ class ExceptionTravelRequestLegOut(BaseModel):
 
 class ExceptionTravelRequestOut(BaseModel):
     id: int
+    reference: str | None = None
     trip_type: str
     travel_mode: str
     from_city: str | None = None

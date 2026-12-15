@@ -26,6 +26,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core import storage as file_storage
 from app.core.config import settings
+from app.core.references import travel_ref
 from app.core.timezone import format_date, format_time, format_weekday_date, now_ist, today_ist
 from app.models.auth import Delegation, Role, User
 from app.models.employee import AuditLog, Employee
@@ -1690,8 +1691,11 @@ async def _insert_travel_request_row(
         travel_date=travel_date, return_date=return_date, legs=legs,
     )
     booking = {r["seq"]: (leg_booking or {}).get(r["seq"], BOOKED_BY_COMPANY) for r in rows}
+    from app.services.reference_numbers import new_travel_reference
+
     row = TravelRequest(
         **(ident or {}),
+        reference=await new_travel_reference(user_id, db),  # SIL-TR-102-007
         booked_by=summary(booking.values()),
         next_leg_seq=len(rows) + 1,
         employee_user_id=user_id,
@@ -2362,7 +2366,7 @@ async def ticket_details(ticket: TravelRequestTicket, db: AsyncSession) -> dict:
         "request": (
             {
                 "id": req.id,
-                "reference": f"TR-{req.id:04d}",
+                "reference": travel_ref(req),
                 "employee_name": employee_name,
                 "trip_type": req.trip_type,
                 "travel_mode": req.travel_mode,
@@ -2621,8 +2625,8 @@ async def cancel_travel_request(request_id: int, owner_user_id: int, db: AsyncSe
             for uid, label in dict.fromkeys(to_tell):
                 await create_notification(
                     user_id=uid,
-                    title=f"Exception Cancelled: TR-{req.id:04d}",
-                    body=f"The {label} exception for TR-{req.id:04d} no longer needs your review — "
+                    title=f"Exception Cancelled: {travel_ref(req)}",
+                    body=f"The {label} exception for {travel_ref(req)} no longer needs your review — "
                     "the traveller cancelled the travel request.",
                     link="/hr/exceptions",
                     category=NotificationCategory.EXCEPTION.value,
@@ -2742,7 +2746,7 @@ async def cancel_booked_trip(request_id: int, actor_user_id: int, reason: str | 
         trip = "booked trip" if booked else "trip"
         await create_notification(
             user_id=req.employee_user_id,
-            title=f"Trip cancelled: TR-{req.id:04d}",
+            title=f"Trip cancelled: {travel_ref(req)}",
             body=f"The travel desk cancelled your {trip}{f' ({what})' if what else ''}{when}"
             + ("." if booked else " before it was booked.")
             + (f" Reason: {reason.rstrip('.')}." if reason else "")
@@ -2862,6 +2866,7 @@ async def upload_ticket_for_request(
         trip = TravelTrip(
             employee_user_id=req.employee_user_id,
             travel_request_id=request_id,
+            travel_request_reference=getattr(req, "reference", None),  # read-only: so its number shows right away
             booked_by_travel_desk=True,
             assigned_to_employee_id=owner.employee_id,
             reference_id=str(reference_id)[:64],
@@ -2964,6 +2969,7 @@ async def upload_ticket_for_request(
     await db.refresh(trip)
     await email_ticket_uploaded(
         request_id=req.id,
+        request_reference=getattr(req, "reference", None),
         traveller_name=(getattr(owner, "full_name", None) or getattr(owner, "email", None) or "The traveller"),
         traveller_email=getattr(owner, "email", None),
         leg=email_leg,
@@ -3457,7 +3463,7 @@ async def issue_agent_booking_links(
         legs = _agent_email_legs(req, segments)
         subject, body, html = build_agent_booking_email(
             company_name=company_name,
-            reference=f"TR-{req.id:04d}",
+            reference=travel_ref(req),
             traveller=employee_name,
             id_name=req.id_name,
             id_type=id_type_label(req.id_type),
@@ -3655,7 +3661,7 @@ async def agent_booking_summary(token: str, db: AsyncSession) -> dict:
         # Changed to self booking: the page only says the booking for this traveller is no longer
         # valid — not why, when, which legs or what else changed (the user, 08/12/2026).
         return {
-            "reference": f"TR-{req.id:04d}",
+            "reference": travel_ref(req),
             "agent_mode": link.mode,
             "employee_name": employee_name,
             "trip_type": "",
@@ -3677,7 +3683,7 @@ async def agent_booking_summary(token: str, db: AsyncSession) -> dict:
     from app.services.travel_id_proof_service import id_type_label, meal_label
 
     return {
-        "reference": f"TR-{req.id:04d}",
+        "reference": travel_ref(req),
         "agent_mode": link.mode,
         "employee_name": employee_name,
         # Tickets are issued in the name on the traveller's ID.
@@ -3764,7 +3770,7 @@ async def upload_ticket_via_agent(
 
         segment = next((s for s in _segments_for_request(updated_req) if s["seq"] == leg_sequence), None)
         leg_label = segment["label"] if segment else f"leg {leg_sequence}"
-        reference = f"TR-{updated_req.id:04d}"
+        reference = travel_ref(updated_req)
         hrbps = (
             await db.execute(select(User.id).where(User.role == Role.HRBP_HR, User.is_active.is_(True)))
         ).scalars().all()

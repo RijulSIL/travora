@@ -96,7 +96,7 @@ export default function TravelRequestDelete({ row, onDeleted }) {
               maxLength={500}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="e.g. Duplicate of TR-0042"
+              placeholder="e.g. Duplicate of SIL-TR-102-004"
             />
           </div>
           {error ? (

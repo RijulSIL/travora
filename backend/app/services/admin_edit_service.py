@@ -48,6 +48,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core import storage as file_storage
 from app.core.config import settings
+from app.core.references import travel_ref, trip_ref
 from app.core.timezone import format_date
 from app.models.admin_edit import RequestAdminEdit
 from app.models.auth import User
@@ -118,8 +119,8 @@ _PROOF_TYPES = {
 }
 
 
-def travel_reference(request_id: int) -> str:
-    return f"TR-{request_id:04d}"
+def travel_reference(req: TravelRequest) -> str:
+    return travel_ref(req)
 
 
 def claim_reference(claim: ClaimDraft) -> str:
@@ -176,7 +177,7 @@ def check_travel_editable(req: TravelRequest | None, actor_id: int) -> TravelReq
         why = _NOT_EDITABLE_TRAVEL.get(req.status, f"is {str(req.status).replace('_', ' ').lower()}")
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"{travel_reference(req.id)} {why}, so it can't be edited any more.",
+            detail=f"{travel_reference(req)} {why}, so it can't be edited any more.",
         )
     return req
 
@@ -190,7 +191,7 @@ async def check_no_open_change(req: TravelRequest, db: AsyncSession) -> None:
     if change is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"{change.reference} is waiting for approval, so {travel_reference(req.id)} can't be edited "
+            detail=f"{change.reference} is waiting for approval, so {travel_reference(req)} can't be edited "
             "until it's decided.",
         )
 
@@ -1123,7 +1124,7 @@ async def _tell_travel_desk(req: TravelRequest, to_send: list[str], db, seqs: li
     if req.status not in (TravelRequestStatus.APPROVED.value, TravelRequestStatus.PARTIALLY_BOOKED.value):
         return
     try:
-        ref = travel_reference(req.id)
+        ref = travel_reference(req)
         agents = " and the ".join(AGENT_NAMES.get(m, "travel agent") for m in to_send)
         ticketed = {t.leg_sequence for t in req.tickets or []}
         company = [s for s in company_segments_of(req) if s["seq"] not in ticketed]
@@ -1173,7 +1174,7 @@ async def _tell_traveller(
     req: TravelRequest, changes: list[dict], reason: str, switch: str | None, db, *, after=None
 ) -> None:
     """In Travora only — nobody is emailed about an edit (the admins are, separately, on a switch)."""
-    ref = travel_reference(req.id)
+    ref = travel_reference(req)
     # On a switch, the choices of travel it drops or needs go without saying.
     others = [c for c in changes if not _switch_change(c, bool(switch))]
     also = f" Also changed: {changes_text(others)}." if others else ""
@@ -1279,7 +1280,7 @@ async def travel_edit_form(request_id: int, actor_id: int, db: AsyncSession) -> 
             picks.append({**pick, "seq": position[pick["seq"]]})
     return {
         "id": req.id,
-        "reference": travel_reference(req.id),
+        "reference": travel_reference(req),
         "status": req.status,
         "employee_name": (owner.full_name or owner.email) if owner else None,
         "trip_type": req.trip_type,
@@ -1414,7 +1415,7 @@ def booking_invalid_notice(owner, req) -> str:
     """What a travel agent's cancelled link says (travel_request_service.link_cancelled) — only
     that, not why or what changed (the user, 08/12/2026: "we don't need to tell the agents so much")."""
     return (
-        f"The booking for {_traveller_name(owner)} ({travel_reference(req.id)}) is no longer valid. "
+        f"The booking for {_traveller_name(owner)} ({travel_reference(req)}) is no longer valid. "
         "Please don't book any tickets for it."
     )
 
@@ -1552,7 +1553,9 @@ def _trips_label(trips: list[TravelTrip]) -> str | None:
         return None
     first = trips[0]
     name = (
-        f"TR-{first.travel_request_id:04d}" if first.travel_request_id else (first.reference_id or f"Trip {first.id}")
+        trip_ref(first.travel_request_id, getattr(first, "travel_request_reference", None))
+        if first.travel_request_id
+        else (first.reference_id or f"Trip {first.id}")
     )
     stops = [first.from_city or "—", *[t.to_city or "—" for t in trips]]
     start, end = trips[0].travel_date, trips[-1].travel_date

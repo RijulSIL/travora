@@ -100,7 +100,7 @@ function exceptionItem(row) {
     return {
       ...base,
       kind: row.travel_change ? 'change' : 'travel',
-      ref: row.travel_change ? row.travel_change.reference : travelRef(tr.id),
+      ref: row.travel_change ? row.travel_change.reference : travelRef(tr.id, tr.reference),
       typeLabel: row.travel_change ? 'Trip change' : 'Travel request',
       whatFor: routeText(shape.stops) || 'Trip',
       whatSub: [shape.first ? shortDay(shape.first) : null, tr.purpose].filter(Boolean).join(' · '),
@@ -212,7 +212,7 @@ export default function PendingApprovals() {
         key: `travel-${req.id}`,
         kind: 'travel',
         travel: t,
-        ref: travelRef(req.id),
+        ref: travelRef(req.id, req.reference),
         typeLabel: 'Travel request',
         name: t.employee_display_name,
         card: t.employee_card,

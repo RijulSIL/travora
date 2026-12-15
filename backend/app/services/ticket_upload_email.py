@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.references import trip_ref
 from app.models.auth import Role, User
 from app.services.admin_travel_email import _attachment_name, _facts_block, _money, _notes_block, _shell
 from app.services.agent_booking_email import BRAND, MODE_LABELS, _day
@@ -275,6 +276,7 @@ async def _send(to: str, subject: str, text: str, html: str, attachments=None) -
 async def email_ticket_uploaded(
     *,
     request_id: int,
+    request_reference: str | None = None,
     traveller_name: str,
     traveller_email: str | None,
     leg: dict,
@@ -296,7 +298,7 @@ async def email_ticket_uploaded(
     Never raises."""
     from app.services.travel_request_service import AGENT_NAMES
 
-    reference = f"TR-{request_id:04d}"
+    reference = trip_ref(request_id, request_reference)
     out = {"traveller": False, "hrbps": 0, "agent": False}
     try:
         sends = []

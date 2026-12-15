@@ -197,7 +197,7 @@ function AdminDelete({ claim, onDeleted }) {
               maxLength={500}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="e.g. Duplicate of CLM-2026-0013"
+              placeholder="e.g. Duplicate of SIL-102-013"
             />
           </div>
           {error ? (

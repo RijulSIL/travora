@@ -56,7 +56,7 @@ function TripRow({ group, selected, onSelect, onClear, onPreviewTicket }) {
     [first.from_city, ...legs.map((l) => l.to_city)].join(' → ')
   );
   const meta = [
-    first.travel_request_id ? travelRef(first.travel_request_id) : first.reference_id,
+    first.travel_request_id ? travelRef(first.travel_request_id, first.travel_request_reference) : first.reference_id,
     dateSpan(first.travel_date, legs[legs.length - 1].travel_date),
     first.purpose,
   ].filter(Boolean);
@@ -188,7 +188,7 @@ export default function ClaimWizardStepTripInfo({
   // A claim covers one trip. One saved with several before that rule shows none picked, with a
   // note, until they pick the one it's for (the server refuses saving it with more than one).
   const chosen = selectedGroups.length === 1 ? selectedGroups[0] : null;
-  const groupRef = (g) => (g.legs[0].travel_request_id ? travelRef(g.legs[0].travel_request_id) : g.legs[0].reference_id);
+  const groupRef = (g) => (g.legs[0].travel_request_id ? travelRef(g.legs[0].travel_request_id, g.legs[0].travel_request_reference) : g.legs[0].reference_id);
   const fromRef = chosen ? [groupRef(chosen)].filter(Boolean) : [];
   const multiStop = chosen?.tripType === 'MULTI_CITY' && chosen.legs.length > 1;
   const caps = useDestinationCaps(form.destination_city, form.departure_date);

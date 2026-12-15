@@ -91,7 +91,7 @@ export function changeRouteItems(change, { decided = null, now = Date.now() } = 
   items.push({
     key: 'applied',
     state: change.status === 'APPROVED' ? 'done' : ended ? 'cancelled' : 'todo',
-    title: `${travelRef(change.travel_request_id)} updated`,
+    title: `${change.trip_reference || travelRef(change.travel_request_id)} updated`,
     sub:
       change.status === 'APPROVED'
         ? `Changed${change.applied_at ? ` ${formatDatetime(change.applied_at)}` : ''}. Whoever books each leg was told what to cancel, reschedule or book`
