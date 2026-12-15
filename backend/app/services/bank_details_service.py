@@ -4,10 +4,11 @@ account number, the IFSC and a copy of a cancelled cheque or the passbook's fron
 for on the Submit step of the first claim and saved for the person, so every later claim already has
 them; they can be changed there or on My profile.
 
-Who sees them: the employee and Finance (process_payments) see everything, the copy included.
-Anyone else who can open a claim (approvers, IT Admin) sees only the bank's name and the account's
-last 4 digits (XXXXXX4521), never the copy. The claim summary PDF follows the same rule for whoever
-downloads it.
+Who sees them on a claim (15/12/2026): only Finance (process_payments) sees everything, the copy
+included, to make the payment. Anyone else who can open a claim (the employee, approvers, IT Admin)
+sees only the bank's name and XXXX with the account's last 4 digits, never the copy. The claim
+summary PDF follows the same rule for whoever downloads it. The employee still sees their own
+details in full where they enter them (the Submit step, My profile — /me/bank-details).
 
 Which details a claim is paid to: the person's latest, until Finance records the payment; from
 then on, the ones they had at that moment. Each change is kept with when it was made (`versions`,
@@ -262,7 +263,7 @@ async def claim_details(claim, db: AsyncSession) -> dict | None:
 
 def masked_number(account_number: str | None) -> str:
     digits = account_number or ""
-    return f"XXXXXX{digits[-4:]}" if digits else ""
+    return f"XXXX{digits[-4:]}" if digits else ""
 
 
 def shown(details: dict | None, *, full: bool) -> dict | None:
@@ -285,9 +286,10 @@ def shown(details: dict | None, *, full: bool) -> dict | None:
 
 
 async def sees_full_details(claims: dict, owner_user_id: int, db: AsyncSession) -> bool:
-    """The claim's owner and Finance (process_payments) see the full details and the copy."""
-    if int(claims.get("sub", 0)) == owner_user_id:
-        return True
+    """Only Finance (process_payments) sees a claim's full bank details and the cheque / passbook
+    copy; everyone else — the claim's owner included — sees the bank and XXXX + the last 4 digits.
+    (`owner_user_id` is kept for the callers; the owner sees their own on My profile.)"""
+    del owner_user_id
     return await holds_permission(claims, "process_payments", db)
 
 

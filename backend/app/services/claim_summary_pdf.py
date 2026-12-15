@@ -2,15 +2,18 @@
 letterhead Finance supplied (SIMON India logo left, Travora SI logo right, A4):
 
 1. the claim summary, laid out like Finance's Travel Expense Statement / Payment Voucher (from
-   11/12/2026): the company, name, designation, grade, department, cost centre, EPR no. (employee
-   code), head quarters, date, purpose, advance, total days and night halts; the statement — a row
+   11/12/2026): name, designation, grade, department, cost centre, EPR no. (employee
+   code), head quarters, date, purpose, the trip's destination and dates, advance, total days and
+   night halts; the statement — a row
    per bill (date, what it's for, vendor and invoice no.) and per trip without a bill, its amount
    split into Travel fare / Bhatta / Hotel / Taxi-Tips / Telephone / Others, with totals; the
    declaration, payment mode and UTR; and "For accounts use only": each account head's debit, the
-   credits (reduced on approval, TDS, advance), net payable, and boxes to sign. The bank details
-   and A/C no. are the employee's bank account (bank_details_service) — in full in the employee's
-   and Finance's copy, the bank and the last 4 digits in anyone else's. What Travora doesn't hold
-   (account / budget codes, voucher no.) is left blank, as on paper.
+   credits (reduced on approval, TDS, advance), net payable, and boxes to sign — Prepared by the
+   employee, Authorised by their department head (or, without one, their reporting manager),
+   Checked by the HRBP who approved it ("Pending HRBP" until then). The bank details (with the
+   account number) and A/C no. are the employee's bank account (bank_details_service) — in full in
+   Finance's copy only, the bank and XXXX + the last 4 digits in anyone else's. What Travora doesn't
+   hold (account / budget codes, voucher no.) is left blank, as on paper.
    A claim with policy exceptions gets them called out above the statement — each one's expense,
    amount against the limit, the employee's reason and the decision — and the statement rows they
    are on are shaded and marked;
@@ -50,8 +53,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import storage as file_storage
 from app.core.timezone import format_date, format_datetime, now_ist
-from app.models.auth import User
+from app.models.auth import Role, User
 from app.models.claim_workflow import (
+    ClaimApprovalStage,
+    ClaimApprovalStageStatus,
+    ExceptionApproval,
     ExceptionItemDecision,
     ExceptionRequest,
     ExceptionRequestItem,
@@ -137,9 +143,7 @@ STATEMENT_TITLES = {
     ReimbursementCategory.RELOCATION: "RELOCATION EXPENSES",
 }
 
-# The company block and declaration, as on Finance's Travel Expense Statement format.
-COMPANY_NAME = "SIMON INDIA LIMITED"
-COMPANY_ADDRESS = "Global Business Park, Tower A, 8th Floor, M.G. Road, Sector 26, Gurugram, Haryana 122002"
+# The declaration, as on Finance's Travel Expense Statement format.
 DECLARATION = "I hereby declare that all expenses including bhatta are spent for official use."
 FORM_LINE = (150, 160, 172)
 
@@ -494,6 +498,15 @@ class Person:
 
 
 @dataclass
+class Signatories:
+    """The names in the voucher's signature boxes (blank when there's no one, or no one yet)."""
+
+    prepared_by: str = ""
+    authorised_by: str = ""
+    checked_by: str = ""
+
+
+@dataclass
 class ClaimSheet:
     reference: str
     kind: str
@@ -513,10 +526,14 @@ class ClaimSheet:
     # Its policy exceptions, in the order they're numbered on the statement.
     exceptions: list[ClaimException] = field(default_factory=list)
     # The employee's bank account, for the statement's "Bank details" box (the account holder,
-    # then the bank and IFSC) and the voucher's "A/C no." — or just the bank and XXXXXX4521 in a
+    # then the bank and IFSC) and the voucher's "A/C no." — or just the bank and XXXX4521 in a
     # copy for someone who doesn't see them in full; blank when none are saved.
     bank_details: str = ""
     account_number: str = ""
+    # Where the trip went and when (its own box under Deptt/Section): "Delhi to Jaipur" and the
+    # dates on a travel claim, the move on a relocation claim; blank on a general claim.
+    trip: str = ""
+    signatories: Signatories = field(default_factory=Signatories)
 
 
 # ----------------------------------------------------------------------------- the drawing
@@ -615,6 +632,11 @@ class _Letterhead(FPDF):
             self.set_xy(x + 1.3, y + 4.1 + i * step)
             self.cell(w - 2.6, step, line)
 
+def _box_height(lines: int, size: float) -> float:
+    """How tall a form box must be for `lines` lines of its value at this size."""
+    return 4.4 + lines * size * 0.45 + 0.4
+
+
 def _statement_page(pdf: _Letterhead, sheet: ClaimSheet, rows: list[StatementRow]) -> None:
     """Page 1, laid out like Finance's Travel Expense Statement / Payment Voucher: who and what
     for, the claim's policy exceptions (when it has any), the expense statement (a row per bill,
@@ -624,13 +646,8 @@ def _statement_page(pdf: _Letterhead, sheet: ClaimSheet, rows: list[StatementRow
     x0, y = MARGIN, BODY_TOP
     person = sheet.person
 
-    # The company (left) and which claim this is (right).
-    pdf.set_xy(x0, y)
-    pdf.style(9, "B")
-    pdf.cell(110, 4.5, COMPANY_NAME)
-    pdf.set_xy(x0, y + 4.6)
-    pdf.style(7, "", MUTED)
-    pdf.multi_cell(112, 3.3, _t(COMPANY_ADDRESS), align="L")
+    # Which claim this is (right). The company's name and address were taken off at the user's
+    # request (15/12/2026): the letterhead's logos are enough.
     pdf.set_xy(x0, y)
     pdf.style(7.5, "B", BRAND)
     pdf.cell(CONTENT_W, 4.5, "CLAIM SUMMARY", align="R")
@@ -658,18 +675,23 @@ def _statement_page(pdf: _Letterhead, sheet: ClaimSheet, rows: list[StatementRow
     pdf.form_box(x0 + 126, top, 35, 13, "Head quarters", person.head_quarters)
     pdf.form_box(x0 + 161, top, 25, 13, "Date", sheet.date)
 
-    # Who.
+    # Who, and where the trip went.
     r = top + 13
+    bank_size, trip_size = 6.2, 7.0
+    bank_lines = len(pdf.wrap(sheet.bank_details, 64 - 2.6, bank_size)) if sheet.bank_details else 0
+    trip_lines = len(pdf.wrap(sheet.trip, 30 - 2.6, trip_size)) if sheet.trip else 0
+    second = min(max(10.0, _box_height(bank_lines, bank_size), _box_height(trip_lines, trip_size)), 22.0)
     pdf.form_box(x0, r, 64, 10, "Name", person.name)
-    pdf.form_box(x0, r + 10, 64, 10, "Bank details", sheet.bank_details, size=6.2)
+    pdf.form_box(x0, r + 10, 64, second, "Bank details", sheet.bank_details, size=bank_size)
     pdf.form_box(x0 + 64, r, 32, 10, "Designation", person.designation)
-    pdf.form_box(x0 + 64, r + 10, 32, 10, "Grade", person.grade)
-    pdf.form_box(x0 + 96, r, 30, 20, "Deptt/Section", person.department)
-    pdf.form_box(x0 + 126, r, 23, 20, "Cost centre", person.cost_centre)
-    pdf.form_box(x0 + 149, r, 37, 20, "EPR no.", person.code)
+    pdf.form_box(x0 + 64, r + 10, 32, second, "Grade", person.grade)
+    pdf.form_box(x0 + 96, r, 30, 10, "Deptt/Section", person.department)
+    pdf.form_box(x0 + 96, r + 10, 30, second, "Destination & dates", sheet.trip, size=trip_size)
+    pdf.form_box(x0 + 126, r, 23, 10 + second, "Cost centre", person.cost_centre)
+    pdf.form_box(x0 + 149, r, 37, 10 + second, "EPR no.", person.code)
 
     # What for.
-    r += 20
+    r += 10 + second
     lines = pdf.wrap(sheet.purpose, 96 - 2.6, 8)
     height = min(max(12.0, 5.4 + len(lines) * 3.6), 34.0)
     pdf.form_box(x0, r, 96, height, "Purpose", sheet.purpose)
@@ -910,11 +932,23 @@ def _voucher(pdf: _Letterhead, sheet: ClaimSheet, rows: list[StatementRow]) -> N
     cell(0, yy, net_h, net, align="R", size=8.5, emphasis="B", span=len(widths))
     yy += net_h
     sign_w = sum(widths) / 5
-    for n, title in enumerate(("Prepared by", "Authorised by", "Checked by", "Amount received", "Cashier")):
+    who = sheet.signatories
+    boxes = (
+        ("Prepared by", who.prepared_by),
+        ("Authorised by", who.authorised_by),
+        ("Checked by", who.checked_by),
+        ("Amount received", ""),
+        ("Cashier", ""),
+    )
+    for n, (title, name) in enumerate(boxes):
         pdf.rect(ax + n * sign_w, yy, sign_w, sign_h)
         pdf.style(6.5, "B", MUTED)
         pdf.set_xy(ax + n * sign_w + 1.2, yy + 1)
         pdf.cell(sign_w - 2.4, 3, title)
+        if name:
+            pdf.style(7.5, "B", INK)
+            pdf.set_xy(ax + n * sign_w + 1.2, yy + 5)
+            pdf.cell(sign_w - 2.4, 4, _fit(pdf, _t(name), sign_w - 2.4))
     pdf.set_xy(x0, yy + sign_h)
 
 
@@ -1162,7 +1196,7 @@ def render_claim_summary_pdf(sheet: ClaimSheet) -> bytes:
 
 
 async def load_claim_sheet(claim: ClaimDraft, db: AsyncSession, *, full_bank_details: bool = False) -> ClaimSheet:
-    """The claim as the PDF shows it; `full_bank_details` for the employee's and Finance's copy."""
+    """The claim as the PDF shows it; `full_bank_details` for Finance's copy (the only one with the account in full)."""
     owner = await db.get(User, claim.employee_user_id)
     employee_code = claim.employee_id or (owner.employee_id if owner else None)
     employee = await db.get(Employee, employee_code) if employee_code else None
@@ -1230,19 +1264,20 @@ async def load_claim_sheet(claim: ClaimDraft, db: AsyncSession, *, full_bank_det
         head_quarters=(employee.office_location if employee else "") or "",
     )
 
-    # What it's for: on a travel claim the purpose of travel, the trip and its dates, project or
-    # not (and which project); on a general reimbursement its description and remarks; on a
-    # relocation claim the move, project or not.
+    # What it's for: on a travel claim the purpose of travel, project or not (and which project);
+    # on a general reimbursement its description and remarks; on a relocation claim, project or not.
+    # Where to and when has its own box: the trip and its dates, or the move.
     category = claim.reimbursement_category
     purpose: list[str] = []
+    trip_lines: list[str] = []
     total_days = night_halts = None
     if category == ReimbursementCategory.TRAVEL:
         purpose.append(await _option_name(TravelOptionType.TRIP_PURPOSE, claim.trip_purpose, db) or "-")
-        trip = " to ".join(city for city in (claim.from_city, claim.destination_city) if city)
+        trip_lines.append(" to ".join(city for city in (claim.from_city, claim.destination_city) if city))
         dates = format_date(claim.departure_date)
         if claim.return_date and claim.return_date != claim.departure_date:
             dates = f"{dates} to {format_date(claim.return_date)}"
-        purpose.append(", ".join(part for part in (trip, dates) if part))
+        trip_lines.append(dates)
         project = await _project_name(claim.travel_type, claim.project_code, db)
         purpose.append(project_text(claim.travel_type, project))
         if claim.departure_date:
@@ -1256,7 +1291,8 @@ async def load_claim_sheet(claim: ClaimDraft, db: AsyncSession, *, full_bank_det
         relocation = await db.get(RelocationRequest, claim.relocation_request_id)
         if relocation is not None:
             moved = relocation.details or {}
-            purpose.append(f"Relocation: {relocation.origin_city} to {relocation.destination_city}")
+            purpose.append("Relocation")
+            trip_lines.append(f"{relocation.origin_city} to {relocation.destination_city}")
             project = await _project_name(moved.get("travel_type"), moved.get("project_code"), db)
             purpose.append(project_text(moved.get("travel_type"), project))
     vehicle_trips = [
@@ -1272,6 +1308,7 @@ async def load_claim_sheet(claim: ClaimDraft, db: AsyncSession, *, full_bank_det
     ]
     exceptions = await _claim_exceptions(claim, [line.category for bill in bills for line in bill.lines], db)
     bank_details, account_number = await _bank_boxes(claim, db, full=full_bank_details)
+    signatories = await _signatories(claim, name, employee_code, db)
 
     return ClaimSheet(
         reference=claim.claim_reference or f"Claim {claim.id}",
@@ -1290,6 +1327,8 @@ async def load_claim_sheet(claim: ClaimDraft, db: AsyncSession, *, full_bank_det
         exceptions=exceptions,
         bank_details=bank_details,
         account_number=account_number,
+        trip="\n".join(line for line in trip_lines if line),
+        signatories=signatories,
     )
 
 
@@ -1301,15 +1340,89 @@ async def _bank_boxes(claim, db: AsyncSession, *, full: bool) -> tuple[str, str]
 
 
 def bank_boxes(shown: dict | None) -> tuple[str, str]:
-    """(Bank details, A/C no.) from bank_details_service.shown: the holder on the first line, the
-    bank and IFSC on the second; only the bank and the masked number when not shown in full."""
+    """(Bank details, A/C no.) from bank_details_service.shown: the holder, the bank and IFSC, and
+    the account number, a line each; only the bank and the masked number when not shown in full."""
     if not shown:
         return "", ""
     if "account_number" not in shown:
-        return shown["bank_name"], shown["account_number_masked"]
+        masked = shown["account_number_masked"]
+        return f"{shown['bank_name']}\nA/C no. {masked}", masked
     return (
-        f"{shown['account_holder_name']}\n{shown['bank_name']}  ·  IFSC {shown['ifsc']}",
+        f"{shown['account_holder_name']}\n{shown['bank_name']}  ·  IFSC {shown['ifsc']}\n"
+        f"A/C no. {shown['account_number']}",
         shown["account_number"],
+    )
+
+
+PENDING_HRBP = "Pending HRBP"
+_STILL_IN_APPROVAL = {
+    ClaimStatus.PENDING_EXCEPTION.value,
+    ClaimStatus.SUBMITTED.value,
+    ClaimStatus.IN_APPROVAL.value,
+    ClaimStatus.SENT_BACK.value,
+    ClaimStatus.ON_HOLD.value,
+}
+
+
+async def _signatories(claim, employee_name: str, employee_code: str | None, db: AsyncSession) -> Signatories:
+    """Who the voucher names. Prepared by: the employee. Authorised by: the head of their
+    department (Approval Matrix -> Department heads), or their reporting manager when the
+    department has none (or they are its head). Checked by: the HRBP who approved the claim — on
+    its route, or on its exceptions' route when that replaced it; "Pending HRBP" until one has (any
+    HRBP can take that step), blank on a rejected claim or one finished without an HRBP."""
+    from app.services.workflow_service import _department_head_user
+
+    authorised = ""
+    head = await _department_head_user(employee_code, db) if employee_code else None
+    if head is not None and head.employee_id != employee_code:
+        authorised = head.full_name or head.email or ""
+    elif employee_code:
+        employee = await db.get(Employee, employee_code)
+        manager_code = employee.reporting_manager_id if employee is not None else None
+        if manager_code and manager_code != employee_code:
+            manager = await db.scalar(select(User).where(User.employee_id == manager_code))
+            authorised = manager.full_name if manager is not None and manager.full_name else ""
+            if not authorised:
+                record = await db.get(Employee, manager_code)
+                authorised = (record.full_name if record is not None else "") or ""
+
+    hrbp = Role.HRBP_HR.value
+    checker = await db.scalar(
+        select(User.full_name)
+        .join(ClaimApprovalStage, ClaimApprovalStage.decided_by_user_id == User.id)
+        .where(
+            ClaimApprovalStage.claim_id == claim.id,
+            ClaimApprovalStage.required_role == hrbp,
+            ClaimApprovalStage.status == ClaimApprovalStageStatus.APPROVED.value,
+            User.role == hrbp,
+        )
+        .order_by(ClaimApprovalStage.decided_at.desc())
+        .limit(1)
+    )
+    if not checker:
+        checker = await db.scalar(
+            select(User.full_name)
+            .join(ExceptionApproval, ExceptionApproval.acted_by_user_id == User.id)
+            .join(ExceptionRequest, ExceptionRequest.id == ExceptionApproval.exception_request_id)
+            .where(
+                ExceptionRequest.claim_id == claim.id,
+                ExceptionRequest.status != ExceptionRequestStatus.CANCELLED.value,
+                ExceptionApproval.required_role == hrbp,
+                ExceptionApproval.status == ExceptionRequestStatus.APPROVED.value,
+                User.role == hrbp,
+            )
+            .order_by(ExceptionApproval.acted_at.desc())
+            .limit(1)
+        )
+    if not checker:
+        # Still on its way: the HRBP hasn't checked it yet. Rejected, or finished without an HRBP's
+        # approval (an IT Admin override, a route with no HRBP step): nobody to name.
+        status = getattr(claim.status, "value", claim.status)
+        checker = PENDING_HRBP if status in _STILL_IN_APPROVAL else ""
+    return Signatories(
+        prepared_by="" if employee_name == "-" else employee_name,
+        authorised_by=authorised,
+        checked_by=checker,
     )
 
 
@@ -1506,8 +1619,8 @@ def settlement_for(claim) -> Settlement:
 async def build_claim_summary_pdf(
     claim: ClaimDraft, db: AsyncSession, *, full_bank_details: bool = False
 ) -> tuple[bytes, str]:
-    """The claim summary PDF and the name to download it as. `full_bank_details`: the employee's
-    or Finance's copy, with the bank account in full."""
+    """The claim summary PDF and the name to download it as. `full_bank_details`: Finance's
+    copy, with the bank account in full."""
     sheet = await load_claim_sheet(claim, db, full_bank_details=full_bank_details)
     content = await asyncio.to_thread(render_claim_summary_pdf, sheet)
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", sheet.reference).strip("-") or f"claim-{claim.id}"

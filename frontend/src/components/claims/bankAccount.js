@@ -22,7 +22,7 @@ const squash = (value) => String(value || '').replace(/\s+/g, ' ').trim();
 
 export const maskAccount = (value) => {
   const digits = cleanAccount(value);
-  return digits ? `XXXXXX${digits.slice(-4)}` : '';
+  return digits ? `XXXX${digits.slice(-4)}` : '';
 };
 
 /** The bank an IFSC's first 4 letters belong to, for the commonest banks; '' otherwise. */

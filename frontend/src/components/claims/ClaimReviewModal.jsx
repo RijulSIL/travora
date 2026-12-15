@@ -337,7 +337,7 @@ export default function ClaimReviewModal({ claimId, onClose }) {
                 />
               ) : null}
 
-              {/* Which account it's paid into: in full for Finance and the employee, bank + last 4 digits otherwise. */}
+              {/* Which account it's paid into: in full for Finance only, bank + XXXX and the last 4 digits otherwise. */}
               {activeTab === 'summary' && claim.status !== 'DRAFT' ? <ClaimBankAccount claimId={claim.id} /> : null}
 
               {activeTab === 'invoices' ? (

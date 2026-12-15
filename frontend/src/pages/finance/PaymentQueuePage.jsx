@@ -89,7 +89,8 @@ function PayWindow({ row, canProcessPayments, onClose, onPaid }) {
         </>
       }
     >
-      <ClaimBankAccount claimId={row.claim_id} compact />
+      {/* Every account detail and the cancelled cheque / passbook copy, to check before paying. */}
+      <ClaimBankAccount claimId={row.claim_id} compact showProof />
       <Figure label="Claimed">{money(row.amount)}</Figure>
       <Figure label="Approved" strong>
         {money(approvedAmount)}

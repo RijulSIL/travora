@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { ClaimListRow, claimStanding } from '../components/claims/ClaimListRow';
+import ClaimSummaryButton from '../components/claims/ClaimSummaryButton';
 import ConfirmDialog from '../components/ui/ConfirmDialog';
 import EmptyState from '../components/ui/EmptyState';
 import Skeleton from '../components/ui/Skeleton';
@@ -17,6 +18,8 @@ const TABS = [
   { key: 'paid', label: 'Paid' },
   { key: 'draft', label: 'Drafts' },
 ];
+const SUMMARY_BUTTON =
+  'inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 text-[11.5px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60';
 // Claims that need the employee come first, then drafts, then those moving, then finished ones.
 const GROUP_ORDER = { action: 0, draft: 1, progress: 2, paid: 3, done: 4 };
 
@@ -188,19 +191,27 @@ export default function MyClaims() {
             {shown.map(({ claim, standing }) => {
               const ref = claim.claim_reference || `Claim #${claim.id}`;
               const target = claim.status === 'DRAFT' ? claimEditPath(claim) : `/claims/${claim.id}`;
-              let actions = null;
+              // Every submitted claim: its summary PDF (statement, voucher and bills), one click away.
+              const summary =
+                claim.status === 'DRAFT' ? null : (
+                  <ClaimSummaryButton claimId={claim.id} reference={claim.claim_reference} label="Summary" className={SUMMARY_BUTTON} />
+                );
+              let actions = summary;
               if (claim.status === 'SENT_BACK') {
                 actions = (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      navigate(claimEditPath(claim));
-                    }}
-                    className="inline-flex h-7 items-center whitespace-nowrap rounded-lg bg-rose-700 px-2.5 text-[11.5px] font-bold text-white hover:bg-rose-800"
-                  >
-                    Fix &amp; resubmit
-                  </button>
+                  <>
+                    {summary}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate(claimEditPath(claim));
+                      }}
+                      className="inline-flex h-7 items-center whitespace-nowrap rounded-lg bg-rose-700 px-2.5 text-[11.5px] font-bold text-white hover:bg-rose-800"
+                    >
+                      Fix &amp; resubmit
+                    </button>
+                  </>
                 );
               } else if (claim.status === 'DRAFT') {
                 actions = (

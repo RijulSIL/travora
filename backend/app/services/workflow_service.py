@@ -2252,6 +2252,11 @@ async def assert_user_can_view_claim_workflow(claim_id: int, user_id: int, db: A
     if viewer_ok:
         return claim
     stages = await _load_stages(claim_id, db)
+    # Whoever already decided a step of its route (a manager who isn't the reporting manager, a
+    # department head, ...) can still open the claim — its Review window and summary PDF — once
+    # it has moved on, as an exception approver can.
+    if any(getattr(stage, "decided_by_user_id", None) == user_id for stage in stages):
+        return claim
     pending = _active_pending_stage(claim, stages)
     if pending:
         cfg = await get_workflow_config(db, category=claim.reimbursement_category.value)

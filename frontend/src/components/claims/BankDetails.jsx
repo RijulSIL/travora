@@ -335,7 +335,62 @@ export default function MyBankDetails({ onReadyChange, openWhenMissing = true })
  * in full (with the cheque / passbook copy and copy buttons for paying); approvers and IT Admin see
  * only the bank and the last 4 digits.
  */
-export function ClaimBankAccount({ claimId, compact = false }) {
+/**
+ * The cancelled cheque / passbook copy shown in place (Finance's Pay window), so the account can be
+ * checked against it before paying: a photo or PDF inline; anything a browser can't show (an iPhone
+ * HEIC photo) as a button that opens it.
+ */
+function ProofPreview({ claimId }) {
+  const [state, setState] = useState({ loading: true, url: null, type: '', missing: false, error: false });
+
+  useEffect(() => {
+    let live = true;
+    let url = null;
+    reimbursementApi
+      .claimBankProofBlob(claimId)
+      .then((res) => {
+        url = URL.createObjectURL(res.data);
+        if (live) setState({ loading: false, url, type: res.data?.type || '', missing: false, error: false });
+      })
+      .catch((err) => live && setState({ loading: false, url: null, type: '', missing: err?.response?.status === 404, error: true }));
+    return () => {
+      live = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [claimId]);
+
+  const { loading, url, type, missing, error } = state;
+  if (loading) return <div className="mt-2 h-40 animate-pulse rounded-lg bg-slate-100" />;
+  if (error) {
+    return (
+      <p className="mt-2 text-xs font-semibold text-amber-800">
+        {missing ? 'No cheque or passbook copy is saved for this claim.' : 'Couldn’t load the cheque or passbook copy.'}
+      </p>
+    );
+  }
+  const image = type.startsWith('image/') && !/hei[cf]/i.test(type);
+  const pdf = type === 'application/pdf';
+  return (
+    <div className="mt-2">
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <span className="text-[11px] font-bold uppercase tracking-[0.05em] text-slate-500">Cancelled cheque / passbook</span>
+        <button type="button" className={BTN_GHOST} onClick={() => window.open(url, '_blank', 'noopener')}>
+          Open
+        </button>
+      </div>
+      {image ? <img src={url} alt="Cancelled cheque or passbook copy" className="max-h-72 w-full rounded-lg border border-slate-200 bg-white object-contain" /> : null}
+      {pdf ? <iframe src={url} title="Cancelled cheque or passbook copy" className="h-72 w-full rounded-lg border border-slate-200 bg-white" /> : null}
+      {!image && !pdf ? <p className="text-xs text-slate-500">This copy can’t be shown here: use Open.</p> : null}
+    </div>
+  );
+}
+
+/**
+ * The account a claim is paid into: in full (with the cheque / passbook copy) for Finance only,
+ * the bank and XXXX + last 4 digits for anyone else. `showProof`: the copy shown in place (the Pay
+ * window) instead of behind a View button.
+ */
+export function ClaimBankAccount({ claimId, compact = false, showProof = false }) {
   const [state, setState] = useState({ loading: true, details: null, full: false, paid: false, error: false });
 
   useEffect(() => {
@@ -399,12 +454,15 @@ export function ClaimBankAccount({ claimId, compact = false }) {
           <span className="font-mono">{details.ifsc}</span>
           <CopyButton value={details.ifsc} what="IFSC" />
         </Row>
-        <Row label="Cheque / passbook">
-          <button type="button" className={BTN_GHOST} onClick={() => openBlob(() => reimbursementApi.claimBankProofBlob(claimId), 'copy')}>
-            View
-          </button>
-        </Row>
+        {showProof ? null : (
+          <Row label="Cheque / passbook">
+            <button type="button" className={BTN_GHOST} onClick={() => openBlob(() => reimbursementApi.claimBankProofBlob(claimId), 'copy')}>
+              View
+            </button>
+          </Row>
+        )}
       </dl>
+      {showProof ? <ProofPreview claimId={claimId} /> : null}
     </div>
   );
 }

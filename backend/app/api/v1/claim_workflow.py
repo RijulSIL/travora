@@ -190,8 +190,8 @@ async def claim_summary_pdf(
 ) -> Response:
     """The claim summary PDF (Review window → Invoices): the expense statement and payment voucher
     (with any policy exceptions), then every bill as uploaded, on the company letterhead — for
-    anyone who can view the claim. Its bank boxes are full for the employee and Finance, the bank
-    and last 4 digits for anyone else (bank_details_service)."""
+    anyone who can view the claim. Its bank boxes are full for Finance only, the bank and XXXX +
+    the last 4 digits for anyone else (bank_details_service)."""
     from app.services.bank_details_service import sees_full_details
 
     claim = await assert_user_can_view_claim_workflow(claim_id, int(claims["sub"]), db)
@@ -207,8 +207,8 @@ async def claim_bank_details(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """The bank account a claim is paid to (its owner's latest, or the one it was paid into once
-    paid), for anyone who can view the claim: in full for the employee and Finance, only the bank
-    and the last 4 digits for anyone else."""
+    paid), for anyone who can view the claim: in full for Finance only, the bank and XXXX + the
+    last 4 digits for anyone else (the employee included)."""
     from app.services import bank_details_service as bank
 
     claim = await assert_user_can_view_claim_workflow(claim_id, int(claims["sub"]), db)
@@ -227,13 +227,13 @@ async def claim_bank_proof(
     claims: dict = Depends(get_current_claims),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """The cancelled cheque / passbook copy behind a claim's bank details — the employee's and
-    Finance's only."""
+    """The cancelled cheque / passbook copy behind a claim's bank details — Finance's only (the
+    employee has theirs on My profile)."""
     from app.services import bank_details_service as bank
 
     claim = await assert_user_can_view_claim_workflow(claim_id, int(claims["sub"]), db)
     if not await bank.sees_full_details(claims, claim.employee_user_id, db):
-        raise HTTPException(status_code=403, detail="Only Finance and the employee can see the cheque or passbook copy")
+        raise HTTPException(status_code=403, detail="Only Finance can see the cheque or passbook copy")
     found = await bank.read_bank_proof(await bank.claim_details(claim, db))
     if found is None:
         raise HTTPException(status_code=404, detail="No cheque or passbook copy is saved for this claim")
