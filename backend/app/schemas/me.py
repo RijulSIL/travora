@@ -96,6 +96,8 @@ class MeOut(BaseModel):
     employee_id: str | None = None
     impact_level_code: str | None = None
     impact_level_name: str | None = None
+    # Their own job title (not the policy level's name).
+    designation: str | None = None
     department: str | None = None
     office_location: str | None = None
     reporting_manager_id: str | None = None

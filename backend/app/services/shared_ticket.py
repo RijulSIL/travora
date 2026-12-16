@@ -78,13 +78,20 @@ def legs_on_ticket(read: dict, main: dict, others: list[dict]) -> dict:
     if per_leg:
         amount = main_journey["amount"]
         also_out = [{"seq": s["seq"], "label": s.get("label"), "amount": j["amount"]} for s, j in also]
-    else:
+        split = "per_leg"
+    elif total:
         amount = total
-        also_out = [{"seq": s["seq"], "label": s.get("label"), "amount": "0.00" if total else ""} for s, _ in also]
+        also_out = [{"seq": s["seq"], "label": s.get("label"), "amount": "0.00"} for s, _ in also]
+        split = "total"
+    else:
+        # No fare read at all: the legs are still ticked, each fare is typed in.
+        amount = ""
+        also_out = [{"seq": s["seq"], "label": s.get("label"), "amount": ""} for s, _ in also]
+        split = None
     return {
         "amount": amount,
         "also": also_out,
-        "fare_split": "per_leg" if per_leg else "total",
+        "fare_split": split,
         "matched_main": main_journey is not None,
     }
 

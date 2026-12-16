@@ -115,8 +115,6 @@ async def agent_reschedule_ticket(
     token: str,
     task_id: int,
     file: Annotated[UploadFile, File(...)],
-    # RESCHEDULED (same airline / railway / operator) or REBOOKED (cancelled and booked again).
-    outcome: Annotated[str | None, Form()] = None,
     charges: Annotated[str | None, Form()] = None,
     pnr_or_booking_ref: Annotated[str | None, Form()] = None,
     provider: Annotated[str | None, Form()] = None,
@@ -136,7 +134,7 @@ async def agent_reschedule_ticket(
         "ticket_amount": ticket_amount,
     }
     task = await agent_reschedule(
-        token=token, task_id=task_id, outcome=outcome, charges=charges, file=file, payload=payload, note=note, db=db
+        token=token, task_id=task_id, charges=charges, file=file, payload=payload, note=note, db=db
     )
     return {"ok": True, "task": task}
 

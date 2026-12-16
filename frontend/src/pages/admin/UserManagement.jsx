@@ -52,6 +52,7 @@ const EMPTY_CREATE = {
   impact_level_id: '',
   reporting_manager_id: '',
   department: '',
+  designation: '',
   is_manager: false,
 };
 
@@ -262,7 +263,7 @@ export default function UserManagement() {
     const q = query.trim().toLowerCase();
     return all.filter(
       (u) =>
-        (!q || [u.full_name, u.email, u.employee_id].some((v) => String(v || '').toLowerCase().includes(q))) &&
+        (!q || [u.full_name, u.email, u.employee_id, u.designation].some((v) => String(v || '').toLowerCase().includes(q))) &&
         (!roleFilter || u.role === roleFilter) &&
         (!deptFilter || u.department === deptFilter) &&
         (!levelFilter || String(u.impact_level_id) === levelFilter) &&
@@ -324,6 +325,7 @@ export default function UserManagement() {
       role: selected.role || 'EMPLOYEE',
       impact_level_id: selected.impact_level_id || '',
       department: selected.department || '',
+      designation: selected.designation || '',
       office_location: selected.office_location || '',
       reporting_manager_id: selected.reporting_manager_id || '',
       is_manager: Boolean(selected.is_manager),
@@ -402,6 +404,8 @@ export default function UserManagement() {
         employee_id: editForm.employee_id.trim() || null,
         impact_level_id: editForm.impact_level_id ? Number(editForm.impact_level_id) : null,
         department: editForm.department.trim() || null,
+        // Blank clears it.
+        designation: editForm.designation.trim(),
         office_location: editForm.office_location.trim() || null,
         // Blank clears the manager.
         reporting_manager_id: editForm.reporting_manager_id || '',
@@ -432,6 +436,7 @@ export default function UserManagement() {
       impact_level_id: createForm.impact_level_id ? Number(createForm.impact_level_id) : null,
       reporting_manager_id: createForm.reporting_manager_id || null,
       department: createForm.department.trim() || null,
+      designation: createForm.designation.trim() || null,
       is_manager: createForm.role === 'CEO' ? true : createForm.is_manager,
     };
     try {
@@ -597,11 +602,12 @@ export default function UserManagement() {
             <span className="mt-1 block text-[11px] text-slate-400">CEO is always level L1.</span>
           </label>
           <label className="block">
-            <span className={LABEL}>Impact level</span>
+            <span className={LABEL}>Policy level</span>
             <select className={FIELD} value={createForm.impact_level_id} onChange={(e) => setCreateForm({ ...createForm, impact_level_id: e.target.value })}>
               <option value="">Not set</option>
               {levelOptions(createForm.impact_level_id)}
             </select>
+            <span className="mt-1 block text-[11px] text-slate-400">Sets their travel limits. Their job title goes in Designation.</span>
           </label>
           <ManagerSetting
             name={createForm.full_name.trim()}
@@ -617,6 +623,17 @@ export default function UserManagement() {
             </select>
           </label>
           <Group>Work details</Group>
+          <label className="col-span-full block">
+            <span className={LABEL}>Designation</span>
+            <input
+              className={FIELD}
+              maxLength={255}
+              placeholder="e.g. Senior Piping Engineer"
+              value={createForm.designation}
+              onChange={(e) => setCreateForm({ ...createForm, designation: e.target.value })}
+            />
+            <span className="mt-1 block text-[11px] text-slate-400">Their own job title — saved with their employee profile (needs an employee ID).</span>
+          </label>
           <label className="block">
             <span className={LABEL}>Department</span>
             <select className={FIELD} value={createForm.department} onChange={(e) => setCreateForm({ ...createForm, department: e.target.value })}>
@@ -739,11 +756,12 @@ export default function UserManagement() {
             </div>
           ) : null}
           <label className="block">
-            <span className={LABEL}>Impact level</span>
+            <span className={LABEL}>Policy level</span>
             <select className={FIELD} disabled={noProfile} value={editForm.impact_level_id} onChange={(e) => setEditForm({ ...editForm, impact_level_id: e.target.value })}>
               <option value="">Not set</option>
               {levelOptions(editForm.impact_level_id)}
             </select>
+            <span className="mt-1 block text-[11px] text-slate-400">Sets their travel limits. Their job title goes in Designation.</span>
           </label>
           <label className="col-span-full block">
             <span className={LABEL}>Reporting manager</span>
@@ -753,6 +771,17 @@ export default function UserManagement() {
             </select>
           </label>
           <Group>Work details</Group>
+          <label className="col-span-full block">
+            <span className={LABEL}>Designation</span>
+            <input
+              className={FIELD}
+              disabled={noProfile}
+              maxLength={255}
+              placeholder="e.g. Senior Piping Engineer"
+              value={editForm.designation}
+              onChange={(e) => setEditForm({ ...editForm, designation: e.target.value })}
+            />
+          </label>
           <label className="block">
             <span className={LABEL}>Department</span>
             <select className={FIELD} disabled={noProfile} value={editForm.department} onChange={(e) => setEditForm({ ...editForm, department: e.target.value })}>
@@ -841,7 +870,8 @@ export default function UserManagement() {
             <Fact label="Employee ID">
               <span className="font-mono">{selected.employee_id || '—'}</span>
             </Fact>
-            <Fact label="Impact level">
+            <Fact label="Designation">{selected.designation || '—'}</Fact>
+            <Fact label="Policy level">
               {level ? (
                 <>
                   {level.level_code} · {level.level_name}
@@ -1136,6 +1166,7 @@ export default function UserManagement() {
                             <span className="font-mono">{u.employee_id}</span>
                           </>
                         ) : null}
+                        {u.designation ? ` · ${u.designation}` : ''}
                         {u.department ? ` · ${u.department}` : ''}
                         {u.office_location ? ` · ${u.office_location}` : ''}
                       </span>

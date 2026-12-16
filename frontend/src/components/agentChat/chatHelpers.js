@@ -77,3 +77,97 @@ export function awaitingChoice(messages, bookedLegs) {
     (m) => m.kind === 'OPTIONS' && latest.has(m.id) && (m.chosen_index === null || m.chosen_index === undefined) && !bookedLegs?.has(m.leg_sequence),
   );
 }
+
+/** '06:10' / '6:10 pm' / '18:35' → minutes after midnight, or null (as the server reads times). */
+export function clockMinutes(clock) {
+  const match = /^\s*(\d{1,2})[:.](\d{2})\s*([AaPp][Mm])?\s*$/.exec(String(clock || ''));
+  if (!match) return null;
+  let hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const half = (match[3] || '').toUpperCase();
+  if (half === 'PM' && hours < 12) hours += 12;
+  if (half === 'AM' && hours === 12) hours = 0;
+  if (hours > 23 || minutes > 59) return null;
+  return hours * 60 + minutes;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const dayNumber = (iso) => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  return match ? Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) / DAY_MS : null;
+};
+
+/**
+ * "HH:MM" from an option's departure to its arrival, as the server works it out: with both dates
+ * the days between count; without them an arrival earlier than the departure is the next day.
+ * '' when the times aren't both there, or it comes out at zero, negative or 4 days or more.
+ */
+export function durationBetween(option) {
+  const dep = clockMinutes(option?.depart_time);
+  const arr = clockMinutes(option?.arrive_time);
+  if (dep === null || arr === null) return '';
+  let minutes = arr - dep;
+  const from = dayNumber(option?.depart_date);
+  const to = dayNumber(option?.arrive_date);
+  if (from !== null && to !== null) minutes += (to - from) * 24 * 60;
+  else if (minutes < 0) minutes += 24 * 60;
+  if (!(minutes > 0 && minutes < 4 * 24 * 60)) return '';
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
+/**
+ * What's wrong in one row of options the agent is about to send, by field: {duration: '…'}. The
+ * same rules the server applies (agent_conversation_service.clean_options), so the box at fault
+ * can be marked before anything is sent.
+ */
+export function optionRowProblems(row, { train = false } = {}) {
+  const problems = {};
+  const text = (field) => String(row?.[field] ?? '').trim();
+  if (!text('name') && !text('number')) problems.name = `Give the ${train ? 'train' : 'airline'} or its number`;
+  ['depart_time', 'arrive_time'].forEach((field) => {
+    if (text(field) && clockMinutes(text(field)) === null) problems[field] = 'Give the time as HH:MM, e.g. 06:10';
+  });
+  if (text('duration') && !/^\d{1,2}:\d{2}$/.test(text('duration'))) {
+    problems.duration = 'Give the duration as HH:MM, e.g. 01:15 — or leave it empty and it’s worked out from the times';
+  }
+  if (text('fare_inr')) {
+    const fare = Number(text('fare_inr').replace(/[,₹]/g, ''));
+    if (Number.isNaN(fare)) problems.fare_inr = 'The fare must be an amount';
+    else if (fare <= 0) problems.fare_inr = 'The fare must be more than zero';
+  }
+  return problems;
+}
+
+/** The box a server refusal like "Option 2: give the duration as HH:MM" is about: {option: 2, field} or null. */
+export function problemFromServer(detail) {
+  const match = /^Option (\d+): (.*)$/.exec(String(detail || ''));
+  if (!match) return null;
+  const said = match[2].toLowerCase();
+  const field = said.includes('duration')
+    ? 'duration'
+    : said.includes('time')
+      ? 'depart_time'
+      : said.includes('date')
+        ? 'depart_date'
+        : said.includes('fare')
+          ? 'fare_inr'
+          : said.includes('name') || said.includes('number')
+            ? 'name'
+            : null;
+  return field ? { option: Number(match[1]), field } : null;
+}
+
+/**
+ * The ids of the newest choice for each leg — the one the agent books ("latest choice wins"); an
+ * earlier choice for the same leg shows as replaced. A choice's leg is that of the list it chose from.
+ */
+export function latestChoiceIds(messages) {
+  const byId = new Map((messages || []).map((m) => [m.id, m]));
+  const latest = new Map();
+  (messages || []).forEach((m) => {
+    if (m.kind !== 'CHOICE') return;
+    const leg = byId.get(m.reply_to_id)?.leg_sequence ?? m.leg_sequence ?? m.leg_label ?? null;
+    latest.set(leg, m.id);
+  });
+  return new Set(latest.values());
+}

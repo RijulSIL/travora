@@ -50,18 +50,33 @@ Rules:
   destination is ONE journey (from where it starts to where it finally ends), not two.
 - A journey's amount: only when the document prints a separate fare for that journey. When it
   shows one fare for all of them, leave every journey's amount empty (the total goes in "amount").
-- amount: the total fare paid for the whole ticket (including taxes and fees), as printed. Never work it out yourself.
+- amount: the total fare paid for the whole ticket (including taxes and fees), as printed — the grand
+  total when there is one. Never work it out yourself.
+- The rupee sign is sometimes drawn as a box or another odd character when the PDF's font lacks it:
+  the number next to it is still the fare. Give it, with currency "INR" if the booking is Indian.
 - Use empty strings for anything you can't see. Never guess a PNR or an amount.
 """
 
 
+_RUPEE_WORDS = {"INR", "RS", "RS.", "₹", "RUPEE", "RUPEES"}
+# Signs of a fare in another currency. Anything else around the number (a ₹ the PDF's font drew as
+# a box "■", "/-", "Rs", "INR") is taken as rupees.
+_FOREIGN_SIGN = re.compile(r"[$€£¥₩₽฿₫₱]|\b(?!INR\b)[A-Z]{3}\b")
+_RUPEE_MARK = re.compile(r"(?i)\b(?:inr|rs\b\.?|rupees?)|₹|/-\s*$")
+# Leading symbols other than a minus sign ("■", "~"), and trailing symbols.
+_EDGE_JUNK = re.compile(r"^[^\w\-.]+|[^\w.]+$")
+
+
 def ticket_amount_from_reply(amount: Any, currency: Any) -> str:
     """The fare as a plain rupee amount ("1850.00"), or "" when the ticket didn't show one we can use:
-    missing, not a positive number, or in another currency (the desk types those in)."""
+    missing, not one positive number, or in another currency (the desk types those in)."""
     cur = str(currency or "").strip().upper()
-    if cur and cur not in ("INR", "RS", "RS.", "₹", "RUPEES"):
+    if cur and cur not in _RUPEE_WORDS and _FOREIGN_SIGN.search(cur):
         return ""
-    text = re.sub(r"(?i)^\s*(inr|rs\.?|₹)\s*", "", str(amount or "")).replace(",", "").strip()
+    raw = str(amount or "").strip()
+    if _FOREIGN_SIGN.search(raw.upper()):
+        return ""
+    text = _EDGE_JUNK.sub("", _RUPEE_MARK.sub(" ", raw).strip()).replace(",", "")
     try:
         value = Decimal(text)
     except InvalidOperation:

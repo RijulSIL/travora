@@ -69,18 +69,38 @@ function Shell({ children }) {
 // How often an open Messages tab checks for replies.
 const THREAD_POLL_MS = 30000;
 
-/** Above a leg's upload form: the ticket the company chose for it ("Book this one"). */
+/** Above a leg's upload form: the ticket the company chose for it — the one to book. */
 function ChosenTicket({ agreed }) {
-  const o = optionParts(agreed.option);
+  const o = agreed.option || {};
+  const name = [o.name, o.number].filter(Boolean).join(' ') || optionParts(o).name;
+  const kind = [o.travel_class, o.fare_type].filter(Boolean).join(' · ');
+  const stations = [o.from_station, o.to_station].filter(Boolean).join(' → ');
+  const nextDay = Boolean(o.depart_date && o.arrive_date && o.arrive_date > o.depart_date);
   return (
-    <p className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-[13px] leading-relaxed text-emerald-950">
-      <CheckCircle2 size={15} className="mt-0.5 flex-none text-emerald-600" />
-      <span>
-        {agreed.chosen_by} chose option {agreed.option_index + 1}: <b>{o.name}</b>
-        {o.details ? ` · ${o.details}` : ''}
-        {o.fare ? ` · ${o.fare}` : ''}. Book this one.
-      </span>
-    </p>
+    <div className="overflow-hidden rounded-xl border border-emerald-200">
+      <p className="flex flex-wrap items-center gap-x-2 bg-emerald-50 px-4 py-2 text-xs text-emerald-900">
+        <CheckCircle2 size={14} className="text-emerald-600" />
+        <b>Book this one</b>
+        <span className="text-emerald-700">
+          · {agreed.chosen_by} chose option {agreed.option_index + 1}
+        </span>
+      </p>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto]">
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-ink">{name}</p>
+          {kind ? <p className="text-xs text-slate-500">{kind}</p> : null}
+        </div>
+        <div className="col-span-2 row-start-2 min-w-0 sm:col-span-1 sm:row-start-auto">
+          <p className="text-sm font-bold tabular-nums text-ink">
+            {o.depart_time || '—'} → {o.arrive_time || '—'}
+            {nextDay ? <span className="ml-0.5 align-top text-[10px] font-bold text-amber-700">+1</span> : null}
+            {o.depart_date ? <span className="ml-2 text-xs font-semibold text-slate-500">{formatDate(o.depart_date)}</span> : null}
+          </p>
+          {stations ? <p className="text-xs text-slate-500">{stations}</p> : null}
+        </div>
+        <p className="text-right text-base font-extrabold tabular-nums text-ink">{optionParts(o).fare || '—'}</p>
+      </div>
+    </div>
   );
 }
 
@@ -132,6 +152,7 @@ export default function AgentBookingPage() {
   const [showTrip, setShowTrip] = useState(false);
   const [thread, setThread] = useState(null); // {messages, admins_reachable}
   const [sending, setSending] = useState(false);
+  // The options window: false, or {seq} — the leg it opens on (null: the first without options yet).
   const [offering, setOffering] = useState(false);
   const [state, setState] = useState('loading'); // 'loading' | 'ready' | 'invalid'
   const [trip, setTrip] = useState(null);
@@ -258,10 +279,8 @@ export default function AgentBookingPage() {
       setThread(data);
       setOffering(false);
       showToast('Options sent — you’ll be emailed which one they choose', 'success');
-    } catch (err) {
-      showToast(errorText(err, 'Couldn’t send the options'), 'error');
-      throw err;
     } finally {
+      // A refusal is shown in the options window itself, on the box to fix — no pop-up as well.
       setSending(false);
     }
   }
@@ -664,7 +683,11 @@ export default function AgentBookingPage() {
                     toBook.length ? (
                       <button
                         type="button"
-                        onClick={() => setOffering(true)}
+                        onClick={() =>
+                          setOffering({
+                            seq: toBook.find((seg) => !(thread?.messages || []).some((m) => m.kind === 'OPTIONS' && m.leg_sequence === seg.seq))?.seq ?? null,
+                          })
+                        }
                         className="inline-flex h-11 flex-none items-center gap-1.5 rounded-xl border border-brand/30 bg-white px-3 text-sm font-bold text-brand hover:bg-brand/5"
                       >
                         <Ticket size={15} /> <span className="hidden sm:inline">Send options</span>
@@ -690,6 +713,7 @@ export default function AgentBookingPage() {
                     travel_date: seg.travel_date,
                     mode: seg.mode,
                   }))}
+                  initialSeq={offering.seq}
                   onSend={sendOptions}
                   onRead={readOptions}
                   onReadSheet={readSheet}
@@ -768,7 +792,7 @@ export default function AgentBookingPage() {
                       offered={(thread?.messages || []).filter((m) => m.kind === 'OPTIONS' && m.leg_sequence === seg.seq)}
                       onSendOptions={() => {
                         setTab('messages');
-                        setOffering(true);
+                        setOffering({ seq: seg.seq });
                       }}
                     />
                   ),

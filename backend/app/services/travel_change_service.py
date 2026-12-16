@@ -51,7 +51,7 @@ from app.models.travel_change import (
 from app.models.travel_request import TravelRequest, TravelRequestStatus
 from app.services import workflow_service as ws
 from app.services.audit_service import log_event
-from app.services.notification_service import create_notification
+from app.services.notification_service import create_notification, send_turn_email_now
 from app.services.working_time import sla_deadline
 
 logger = logging.getLogger(__name__)
@@ -342,10 +342,11 @@ def plan_change(req: TravelRequest, legs_in: list, today: date) -> dict:
                 and _same_city(old["to_city"], p["to_city"])
                 and old["travel_date"] == new_leg["travel_date"]
                 and not (
+                    # Only the time or flight changes (same day and route): still a change — or a
+                    # choice given for a leg that had none (older requests).
                     p["booked_by"] == COMPANY
                     and p["pick"] is not None
-                    and old.get("pick") is not None
-                    and _pick_key(p["pick"]) != _pick_key(old["pick"])
+                    and (old.get("pick") is None or _pick_key(p["pick"]) != _pick_key(old["pick"]))
                 )
             ):
                 kind = KEEP
@@ -792,14 +793,14 @@ async def _notify_stage_approver(
     if note:
         body += f" {note}"
     for uid in recipients:
-        await create_notification(
-            user_id=uid,
-            title=f"Approval required: {change.reference}",
-            body=body,
-            link=APPROVALS_LINK,
-            category=NotificationCategory.APPROVAL_REQUIRED.value,
-            db=db,
-        )
+        notice = {
+            "user_id": uid,
+            "title": f"Approval required: {change.reference}",
+            "body": body,
+            "link": APPROVALS_LINK,
+            "category": NotificationCategory.APPROVAL_REQUIRED.value,
+        }
+        await create_notification(**notice, db=db, send_email=send_turn_email_now(**notice))
 
 
 async def init_change_approval_chain(change: TravelRequestChange, req: TravelRequest, db: AsyncSession) -> None:

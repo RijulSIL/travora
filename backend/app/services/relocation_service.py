@@ -30,7 +30,7 @@ from app.models.relocation import (
 )
 from app.services import workflow_service as ws
 from app.services.audit_service import log_event
-from app.services.notification_service import create_notification
+from app.services.notification_service import create_notification, send_turn_email_now
 from app.services.working_time import sla_deadline
 
 # The trip purpose every relocation claim carries — seeded by migration f4c1a7e2b905. Relocation
@@ -208,14 +208,14 @@ async def _notify_stage_approvers(row: RelocationRequest, stage_def: dict, owner
     if note:
         body += f" {note}"
     for user_id in dict.fromkeys(recipients):
-        await create_notification(
-            user_id=user_id,
-            title=f"Relocation approval required: {relocation_ref(row)}",
-            body=body,
-            link="/claims/pending?tab=relocation",
-            category=NotificationCategory.APPROVAL_REQUIRED.value,
-            db=db,
-        )
+        notice = {
+            "user_id": user_id,
+            "title": f"Relocation approval required: {relocation_ref(row)}",
+            "body": body,
+            "link": "/claims/pending?tab=relocation",
+            "category": NotificationCategory.APPROVAL_REQUIRED.value,
+        }
+        await create_notification(**notice, db=db, send_email=send_turn_email_now(**notice))
 
 
 async def _approve_fully(row: RelocationRequest, now, db: AsyncSession) -> None:

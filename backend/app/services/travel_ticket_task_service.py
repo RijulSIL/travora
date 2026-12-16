@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -55,7 +56,6 @@ COMPANY, SELF = "COMPANY", "SELF"
 OPEN = TicketTaskStatus.OPEN.value
 DONE = TicketTaskStatus.DONE.value
 VOID = TicketTaskStatus.VOID.value
-RESCHEDULE_OUTCOMES = (OUTCOME_RESCHEDULED, OUTCOME_REBOOKED)
 MAX_CHARGES = Decimal("10000000")
 _FARE_CATEGORIES = {"FLIGHT": "Air Travel", "TRAIN": "Train Travel", "BUS": "Bus Travel"}
 _PROVIDER_WORDS = {"FLIGHT": "airline", "TRAIN": "railway", "BUS": "bus operator"}
@@ -197,14 +197,17 @@ def parse_charges(value: object) -> Decimal:
     return amount.quantize(Decimal("0.01"))
 
 
-def clean_outcome(value: object) -> str:
-    outcome = str(value or "").strip().upper()
-    if outcome not in RESCHEDULE_OUTCOMES:
-        raise HTTPException(
-            status_code=422,
-            detail="Say whether the ticket was rescheduled or cancelled and booked again",
-        )
-    return outcome
+def _pnr_key(value: object) -> str:
+    return re.sub(r"[\s\-/]", "", str(value or "")).upper()
+
+
+def outcome_from_pnr(old_pnr: object, new_pnr: object) -> str:
+    """How a ticket was rescheduled, from its booking reference — nobody is asked: the same PNR is
+    the booking moved (RESCHEDULED); a new one, the old ticket cancelled and another booked
+    (REBOOKED — always so for a train, whose e-ticket can't move to another date). An old ticket
+    with no PNR on record counts as moved."""
+    old, new = _pnr_key(old_pnr), _pnr_key(new_pnr)
+    return OUTCOME_REBOOKED if old and new and old != new else OUTCOME_RESCHEDULED
 
 
 def _clean_note(value: object) -> str | None:
@@ -293,6 +296,14 @@ async def _tell(req: TravelRequest, task: TravelTicketTask, title: str, body: st
         )
 
 
+async def _email_admins(task_id: int, db: AsyncSession) -> None:
+    """Every admin is emailed each cancelled or rescheduled ticket, with its charges (after the
+    commit; a failure is logged, never raised)."""
+    from app.services.admin_travel_email import email_admins_ticket_change
+
+    await email_admins_ticket_change(task_id, db)
+
+
 def _by_whom(task: TravelTicketTask) -> str:
     if task.booker == SELF:
         return "The traveller"
@@ -361,6 +372,7 @@ async def cancel_ticket(
         traveller=task.booker != SELF,
     )
     await db.commit()
+    await _email_admins(task.id, db)
     await db.refresh(task)
     return task
 
@@ -386,7 +398,6 @@ async def reschedule_company_ticket(
     *,
     req: TravelRequest,
     task: TravelTicketTask,
-    outcome: object,
     charges: object,
     file: UploadFile,
     payload: dict,
@@ -405,10 +416,10 @@ async def reschedule_company_ticket(
         raise HTTPException(status_code=409, detail="This ticket is to be cancelled, not rescheduled")
     if task.booker != COMPANY:
         raise HTTPException(status_code=409, detail="The traveller reschedules this ticket themselves")
-    result = clean_outcome(outcome)
     amount = parse_charges(charges)
     _ticket_payload(payload)
     old_ticket = (task.old_leg or {}).get("ticket") or {}
+    result = outcome_from_pnr(old_ticket.get("pnr"), payload.get("pnr_or_booking_ref"))
     _finish(task, outcome=result, charges=amount, user_id=uploader_user_id if not agent_email else None,
             agent_email=agent_email, note=_clean_note(note))
     if agent_email:
@@ -443,7 +454,8 @@ async def reschedule_company_ticket(
         # The traveller is told by the upload (with the new ticket attached to their email).
         db, traveller=False,
     )
-    return await upload_ticket_for_request(
+    task_id = task.id
+    result = await upload_ticket_for_request(
         request_id=req.id,
         uploader_user_id=uploader_user_id,
         file=file,
@@ -455,6 +467,8 @@ async def reschedule_company_ticket(
         agent_email=agent_email,
         rescheduled=True,
     )
+    await _email_admins(task_id, db)
+    return result
 
 
 # ---------------------------------------------------------------- the traveller's own tickets
@@ -518,7 +532,7 @@ async def cancel_own_ticket(*, request_id: int, user_id: int, task_id: int, char
     return {"task": task_out(task, req.employee_user_id), "invoices": invoices}
 
 
-async def reschedule_own_ticket(*, request_id: int, user_id: int, task_id: int, outcome: object,
+async def reschedule_own_ticket(*, request_id: int, user_id: int, task_id: int,
                                 charges: object, ticket: dict, receipt: UploadFile | None, claim: bool,
                                 db: AsyncSession) -> dict:
     """The traveller's new ticket for a leg they booked themselves (uploaded and read first with
@@ -538,7 +552,6 @@ async def reschedule_own_ticket(*, request_id: int, user_id: int, task_id: int, 
     req = await _own_trip(request_id, user_id, db)
     task = await _own_task(req, task_id, db, kind=TASK_RESCHEDULE)
     segment = _new_segment(req, task)
-    result = clean_outcome(outcome)
     amount = parse_charges(charges)
     ref = str((ticket or {}).get("ref") or "")
     source = pending_ticket_path(user_id, ref)
@@ -554,6 +567,7 @@ async def reschedule_own_ticket(*, request_id: int, user_id: int, task_id: int, 
         )
         raise HTTPException(status_code=422, detail=f"Fill in the {missing} of the new ticket")
     fare = parse_ticket_amount((ticket or {}).get("amount"))
+    result = outcome_from_pnr(((task.old_leg or {}).get("ticket") or {}).get("pnr"), pnr)
     has_receipt = receipt is not None and bool(getattr(receipt, "filename", None))
     if amount > 0 and not has_receipt:
         raise HTTPException(status_code=422, detail="Attach the receipt for the charges")
@@ -624,6 +638,7 @@ async def reschedule_own_ticket(*, request_id: int, user_id: int, task_id: int, 
         db, traveller=False,
     )
     await db.commit()
+    await _email_admins(task.id, db)
     if fully_booked and not was_booked:
         await _notify_stakeholders_once_booked(req, db)
         if req.booked_by != SELF:
@@ -777,11 +792,11 @@ async def agent_cancel(*, token: str, task_id: int, charges: object, note: objec
     return task_out(task)
 
 
-async def agent_reschedule(*, token: str, task_id: int, outcome: object, charges: object, file: UploadFile,
+async def agent_reschedule(*, token: str, task_id: int, charges: object, file: UploadFile,
                            payload: dict, note: object, db: AsyncSession) -> dict:
     req, link, task, address = await _agent_task(token, task_id, db, TASK_RESCHEDULE)
     await reschedule_company_ticket(
-        req=req, task=task, outcome=outcome, charges=charges, file=file, payload=payload,
+        req=req, task=task, charges=charges, file=file, payload=payload,
         uploader_user_id=link.sent_by_user_id, agent_mode=link.mode, agent_email=address, note=note, db=db,
     )
     await db.refresh(task)
@@ -814,12 +829,12 @@ async def desk_cancel(*, request_id: int, task_id: int, user_id: int, charges: o
     return task_out(task, req.employee_user_id)
 
 
-async def desk_reschedule(*, request_id: int, task_id: int, user_id: int, outcome: object, charges: object,
+async def desk_reschedule(*, request_id: int, task_id: int, user_id: int, charges: object,
                           file: UploadFile, payload: dict, note: object, db: AsyncSession):
     """The Travel Desk uploads the new ticket for a rescheduled company leg (a bus ticket, or for the
     agent). Returns (request, ticket, trip) as the desk's own upload does."""
     req, task = await _desk_task(request_id, task_id, db, TASK_RESCHEDULE)
     return await reschedule_company_ticket(
-        req=req, task=task, outcome=outcome, charges=charges, file=file, payload=payload,
+        req=req, task=task, charges=charges, file=file, payload=payload,
         uploader_user_id=user_id, note=note, db=db,
     )

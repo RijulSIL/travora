@@ -35,7 +35,9 @@ export function rowsFromHtml(html) {
     .replace(/<(style|script)[\s\S]*?<\/\1>/gi, '');
   const rows = [];
   for (const [tr] of body.matchAll(/<tr[\s>][\s\S]*?<\/tr>/gi)) {
-    const cells = [...tr.matchAll(/<t[dh][\s>]([\s\S]*?)<\/t[dh]>/gi)].map(([, inner]) =>
+    // The whole opening tag goes, attributes and all: email tables put valign="top" data-ogsb="…"
+    // and the like on every cell (a quoted value may even hold a ">").
+    const cells = [...tr.matchAll(/<t[dh](?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>([\s\S]*?)<\/t[dh]>/gi)].map(([, inner]) =>
       cleanCell(decodeEntities(inner.replace(/<\/(p|div|li)>|<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, ''))),
     );
     if (cells.length) rows.push(cells);

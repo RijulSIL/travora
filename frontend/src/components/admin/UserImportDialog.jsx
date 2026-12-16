@@ -5,12 +5,12 @@ import { BTN_GHOST, BTN_MAIN, BTN_SM } from '../policy/PolicyAdminParts';
 import { adminApi } from '../../services/adminApi';
 import { formatRole } from '../../utils/formatters';
 
-const COLUMNS = ['employee_id', 'full_name', 'email', 'role', 'is_manager', 'department', 'office_location', 'impact_level_id', 'reporting_manager_id'];
-// The server rejects the whole file without these headers (is_manager, impact_level_id and reporting_manager_id are optional).
+const COLUMNS = ['employee_id', 'full_name', 'email', 'role', 'is_manager', 'designation', 'department', 'office_location', 'impact_level_id', 'reporting_manager_id'];
+// The server rejects the whole file without these headers (is_manager, designation, impact_level_id and reporting_manager_id are optional).
 const REQUIRED_HEADERS = ['employee_id', 'full_name', 'email', 'role', 'department', 'office_location'];
 const TEMPLATE =
-  'employee_id,full_name,email,role,is_manager,department,office_location,impact_level_id,reporting_manager_id\n' +
-  'EMP001,Sample User,sample@company.com,EMPLOYEE,no,Engineering,Bengaluru,L5B,MGR001\n';
+  'employee_id,full_name,email,role,is_manager,designation,department,office_location,impact_level_id,reporting_manager_id\n' +
+  'EMP001,Sample User,sample@company.com,EMPLOYEE,no,Piping Engineer,Engineering,Bengaluru,L5B,MGR001\n';
 const yes = (value) => ['yes', 'y', 'true', '1'].includes(String(value || '').trim().toLowerCase());
 const BLANK_LABEL = { full_name: 'name', department: 'department', office_location: 'office', impact_level_id: 'level' };
 
@@ -662,7 +662,7 @@ export default function UserImportDialog({ users, roles, managerIds = [], levels
           </div>
           <span className="text-[11.5px] text-slate-500">
             Role is one of {roles.filter((r) => r !== 'REPORTING_MANAGER').join(', ')}. is_manager is yes or no (blank is no; the CEO is always a
-            manager). impact_level_id is the level&apos;s code (e.g. L5B) or its ID number. reporting_manager_id is the manager&apos;s employee ID
+            manager). designation is their own job title. impact_level_id is the policy level&apos;s code (e.g. L5B) or its ID number. reporting_manager_id is the manager&apos;s employee ID
             (e.g. 002): someone with Manager on, or set to yes in the same file.
           </span>
         </div>

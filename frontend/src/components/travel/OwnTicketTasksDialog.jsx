@@ -74,7 +74,7 @@ export default function OwnTicketTasksDialog({ request, onClose, onChanged }) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="own-ticket-tasks-title"
-        className="flex max-h-[92vh] w-full max-w-[600px] flex-col overflow-hidden rounded-[18px] bg-white shadow-2xl"
+        className="flex max-h-[92vh] w-full max-w-[720px] flex-col overflow-hidden rounded-[18px] bg-white shadow-2xl"
       >
         <div className="flex shrink-0 items-start gap-3 border-b border-slate-100 px-4 pb-4 pt-[18px] sm:px-[22px]">
           <span className="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-amber-50 text-amber-700">
@@ -85,8 +85,7 @@ export default function OwnTicketTasksDialog({ request, onClose, onChanged }) {
               Update your tickets · {ref}
             </h2>
             <p className="mt-1 text-[12.5px] leading-relaxed text-slate-500">
-              Your change was approved. Cancel or rebook the tickets you booked yourself, and enter what it cost (0 if nothing). Attach the receipt
-              for any charges so you can claim them.
+              Your change was approved. Cancel or rebook the tickets you booked yourself, and enter what it cost (0 if nothing).
             </p>
           </div>
           <button
@@ -101,7 +100,7 @@ export default function OwnTicketTasksDialog({ request, onClose, onChanged }) {
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50/70 px-4 py-4 sm:px-[22px]">
           {tasks.length ? (
-            <TicketTasksSection tasks={tasks} title="Your tickets to update" self onRead={read} onSubmit={submit} busyId={busyId} />
+            <TicketTasksSection tasks={tasks} title="Your tickets to update" self solid onRead={read} onSubmit={submit} busyId={busyId} />
           ) : (
             <p className="text-sm text-slate-500">Nothing left to update on this trip.</p>
           )}

@@ -778,7 +778,6 @@ async def desk_reschedule_ticket(
     request_id: int,
     task_id: int,
     file: Annotated[UploadFile, File(...)],
-    outcome: Annotated[str | None, Form()] = None,
     charges: Annotated[str | None, Form()] = None,
     pnr_or_booking_ref: Annotated[str | None, Form()] = None,
     provider: Annotated[str | None, Form()] = None,
@@ -799,7 +798,7 @@ async def desk_reschedule_ticket(
         "ticket_amount": ticket_amount,
     }
     req, ticket, trip = await desk_reschedule(
-        request_id=request_id, task_id=task_id, user_id=int(claims["sub"]), outcome=outcome, charges=charges,
+        request_id=request_id, task_id=task_id, user_id=int(claims["sub"]), charges=charges,
         file=file, payload=payload, note=note, db=db,
     )
     return {
@@ -861,7 +860,6 @@ async def cancel_own_ticket(
 async def reschedule_own_ticket(
     request_id: int,
     task_id: int,
-    outcome: Annotated[str | None, Form()] = None,
     charges: Annotated[str | None, Form()] = None,
     # The new ticket as /read-ticket saved it, with the details you checked.
     ticket_ref: Annotated[str | None, Form()] = None,
@@ -879,7 +877,7 @@ async def reschedule_own_ticket(
     from app.services.travel_ticket_task_service import reschedule_own_ticket as reschedule
 
     out = await reschedule(
-        request_id=request_id, user_id=int(claims["sub"]), task_id=task_id, outcome=outcome, charges=charges,
+        request_id=request_id, user_id=int(claims["sub"]), task_id=task_id, charges=charges,
         ticket={"ref": ticket_ref, "filename": ticket_filename, "pnr": pnr, "provider": provider, "amount": amount},
         receipt=receipt, claim=claim, db=db,
     )

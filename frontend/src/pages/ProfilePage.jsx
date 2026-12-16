@@ -769,6 +769,7 @@ export default function ProfilePage() {
           <Avatar name={name} className={accent} size="h-[60px] w-[60px] text-2xl" />
           <div className="min-w-0">
             <p className="truncate text-xl font-extrabold text-ink">{name}</p>
+            {profile?.designation ? <p className="truncate text-[13.5px] font-semibold text-slate-700">{profile.designation}</p> : null}
             <p className="truncate text-[13px] text-slate-500">{email}</p>
             <div className="mt-2 flex flex-wrap gap-1.5">
               <span className={`inline-flex items-center rounded-full px-[9px] py-0.5 text-[11.5px] font-bold ${roleChip(role)}`}>{roleLabel}</span>
@@ -776,10 +777,10 @@ export default function ProfilePage() {
                 <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-[9px] py-0.5 text-[11.5px] font-bold text-emerald-700">Manager</span>
               ) : null}
               {profile?.impact_level_code ? (
-                <Pill tone="brand">
-                  {profile.impact_level_code}
-                  {profile.impact_level_name ? ` · ${profile.impact_level_name}` : ''}
-                </Pill>
+                // The travel policy's level (it sets the limits), not their job title.
+                <span title={profile.impact_level_name || undefined}>
+                  <Pill tone="brand">Policy level {profile.impact_level_code}</Pill>
+                </span>
               ) : null}
             </div>
           </div>

@@ -6,7 +6,18 @@ import { formatDate, formatTime, formatWeekdayDate } from '../../utils/formatter
 import useBodyScrollLock from '../../hooks/useBodyScrollLock';
 import DateInput from '../ui/DateInput';
 import { optionsFromClipboard, optionsFromRows, rowsFromHtml } from '../../utils/parseOptionsTable';
-import { PERIODS, collapsedRows, latestOfferIds, orderedOptions, periodCounts, periodOf } from './chatHelpers';
+import {
+  PERIODS,
+  collapsedRows,
+  durationBetween,
+  latestChoiceIds,
+  latestOfferIds,
+  optionRowProblems,
+  orderedOptions,
+  periodCounts,
+  periodOf,
+  problemFromServer,
+} from './chatHelpers';
 
 /**
  * The booking conversation between the admins and one travel agent (backend:
@@ -98,8 +109,8 @@ function stationsLine(o, legDate) {
 }
 
 /**
- * An agent's ticket options for one leg, as a list to choose from. Cheapest first (or the agent's
- * order), filtered by when it leaves, shortened to the first few with "Show N more" — the chosen
+ * An agent's ticket options for one leg, as a list to choose from. In the agent's order (or by
+ * fare, cheapest first), filtered by when it leaves, shortened to the first few with "Show N more" — the chosen
  * one, the traveller's preference and the selected one always show. Each keeps the agent's number.
  *
  * With `canChoose` (an admin, leg not booked yet) each row is a radio, and the bar under the list
@@ -114,7 +125,8 @@ function OptionsCard({ message, onChoose, canChoose, choosingKey, travellerName,
   const chosen = message.chosen_index ?? null;
   const preferred = message.traveller_pref_index ?? null;
   const [folded, setFolded] = useState(startFolded);
-  const [cheapest, setCheapest] = useState(true);
+  // The agent's order, so the numbers run 1, 2, 3 as in their table; sorting by fare is a switch.
+  const [cheapest, setCheapest] = useState(false);
   const [period, setPeriod] = useState(null);
   const [showAll, setShowAll] = useState(false);
   const [picked, setPicked] = useState(chosen ?? preferred);
@@ -187,8 +199,14 @@ function OptionsCard({ message, onChoose, canChoose, choosingKey, travellerName,
               )
             : null}
           <span className="flex-1" />
-          <button type="button" onClick={() => setCheapest(!cheapest)} className="rounded-md px-1.5 py-1 text-xs font-bold text-brand hover:bg-brand/5">
-            {cheapest ? 'Cheapest first' : 'In the agent’s order'}
+          {cheapest ? <span className="text-xs text-slate-500">Sorted by fare — the numbers are the agent’s</span> : null}
+          <button
+            type="button"
+            aria-pressed={cheapest}
+            onClick={() => setCheapest(!cheapest)}
+            className="rounded-md px-1.5 py-1 text-xs font-bold text-brand hover:bg-brand/5"
+          >
+            {cheapest ? 'Back to the agent’s order' : 'Sort by fare'}
           </button>
         </div>
       ) : null}
@@ -312,6 +330,58 @@ function OptionsCard({ message, onChoose, canChoose, choosingKey, travellerName,
 }
 
 /**
+ * An admin's choice from a list of options, as a small ticket in the middle of the chat: who chose
+ * which option for which leg, then the ticket — flight, times, stations, class and the fare.
+ * `replaced`: a later choice for the same leg took its place (the agent books the latest), so it's
+ * greyed out.
+ */
+function ChoiceCard({ message, option, who, replaced }) {
+  const name = [option.name, option.number].filter(Boolean).join(' ') || 'Option';
+  const nextDay = Boolean(option.depart_date && option.arrive_date && option.arrive_date > option.depart_date);
+  const stations = [option.from_station, option.to_station].filter(Boolean).join(' → ');
+  const kind = [option.travel_class, option.fare_type].filter(Boolean).join(' · ');
+  return (
+    <div
+      className={`mx-auto w-full max-w-[580px] overflow-hidden rounded-2xl border bg-white ${
+        replaced ? 'border-slate-200 opacity-70' : 'border-emerald-200 shadow-sm'
+      }`}
+    >
+      <div className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 px-4 py-2 text-xs ${replaced ? 'bg-slate-50 text-slate-600' : 'bg-emerald-50 text-emerald-900'}`}>
+        <CheckCircle2 size={14} className={replaced ? 'text-slate-400' : 'text-emerald-600'} />
+        <span>
+          <b>{who}</b> chose option {message.option_index + 1}
+        </span>
+        <span className="flex-1" />
+        {replaced ? <span className="rounded-full bg-slate-200 px-2 py-px text-[11px] font-bold text-slate-600">Replaced</span> : null}
+        <time className="tabular-nums opacity-80">{formatTime(message.created_at)}</time>
+      </div>
+      {message.leg_label ? (
+        <p className="px-4 pt-2.5 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+          {message.leg_label}
+          {replaced ? <span className="ml-1.5 font-semibold normal-case tracking-normal">· a later choice took its place</span> : null}
+        </p>
+      ) : null}
+      <div
+        className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 pb-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto] ${message.leg_label ? 'pt-1.5' : 'pt-3'}`}
+      >
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-ink">{name}</p>
+          {kind ? <p className="text-xs text-slate-500">{kind}</p> : null}
+        </div>
+        <div className="col-span-2 row-start-2 min-w-0 sm:col-span-1 sm:row-start-auto">
+          <p className="text-sm font-bold tabular-nums text-ink">
+            {option.depart_time || '—'} → {option.arrive_time || '—'}
+            {nextDay ? <span className="ml-0.5 align-top text-[10px] font-bold text-amber-700">+1</span> : null}
+          </p>
+          {stations ? <p className="text-xs text-slate-500">{stations}</p> : null}
+        </div>
+        <p className={`text-right text-base font-extrabold tabular-nums ${replaced ? 'text-slate-500 line-through' : 'text-ink'}`}>{fareText(option.fare_inr) || '—'}</p>
+      </div>
+    </div>
+  );
+}
+
+/**
  * The messages, oldest first, as a chat: the viewer's own on the right, the other side's on the
  * left, a divider for each day. An admin's choice is one line in the middle. `onChoose(messageId,
  * index)`: the admin's choice on a list of options (only when `canChoose` and that leg isn't
@@ -332,6 +402,7 @@ export function MessageThread({
   onAsk,
 }) {
   const latest = useMemo(() => latestOfferIds(messages), [messages]);
+  const standing = useMemo(() => latestChoiceIds(messages), [messages]);
   if (!messages.length) {
     return (
       <div className="flex h-full min-h-[200px] flex-col items-center justify-center gap-2 px-6 text-center">
@@ -352,7 +423,7 @@ export function MessageThread({
         const agent = m.sender === 'AGENT';
         const who = m.mine ? 'You' : m.sender_name;
         const offer = m.kind === 'OPTIONS';
-        const picked = m.kind === 'CHOICE' && m.chosen_option ? optionParts(m.chosen_option) : null;
+        const picked = m.kind === 'CHOICE' && m.chosen_option ? m.chosen_option : null;
         const hasBubble = Boolean(m.body || offer || m.files?.length || m.from_traveller);
         const below = renderBelow ? renderBelow(m) : null;
         return (
@@ -363,18 +434,7 @@ export function MessageThread({
               </li>
             ) : null}
             <li className={`flex flex-col gap-1 ${m.mine && !picked ? 'items-end' : 'items-start'}`}>
-              {picked ? (
-                <p className="mx-auto flex max-w-[640px] items-start gap-1.5 rounded-2xl bg-emerald-50 px-3.5 py-2 text-[13px] leading-relaxed text-emerald-950 ring-1 ring-emerald-200">
-                  <CheckCircle2 size={15} className="mt-0.5 flex-none text-emerald-600" />
-                  <span>
-                    <b>{who}</b> chose option {m.option_index + 1}
-                    {m.leg_label ? ` for ${m.leg_label}` : ''}: <b>{picked.name}</b>
-                    {picked.details ? ` · ${picked.details}` : ''}
-                    {picked.fare ? ` · ${picked.fare}` : ''}
-                    <span className="ml-1.5 text-xs text-emerald-700">{formatTime(m.created_at)}</span>
-                  </span>
-                </p>
-              ) : null}
+              {picked ? <ChoiceCard message={m} option={picked} who={who} replaced={!standing.has(m.id)} /> : null}
               {hasBubble ? (
                 <>
                   {!picked ? (
@@ -582,6 +642,10 @@ const isBlankRow = (row, leg) =>
     return v && !(f === 'from_station' && v === leg?.from_city) && !(f === 'to_station' && v === leg?.to_city) && !(f.endsWith('_date') && v === leg?.travel_date);
   });
 const CELL = 'w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-ink focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20';
+// A box the agent has to fix before the options can go.
+const CELL_BAD = 'w-full rounded-md border border-red-400 bg-red-50 px-2 py-1.5 text-xs text-ink ring-2 ring-red-200 focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-300';
+/** A read or pasted row with its duration worked out from the times when it has none. */
+const withDuration = (row) => (String(row.duration ?? '').trim() ? row : { ...row, duration: durationBetween(row) });
 const isTyping = (el) => el instanceof HTMLElement && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName));
 
 /**
@@ -600,8 +664,9 @@ const isTyping = (el) => el instanceof HTMLElement && (el.isContentEditable || [
  * header and the Send button stay put, and the page behind is locked. Esc or a click outside only
  * closes it while it's still empty, so pasted rows are never lost by accident.
  */
-export function OptionsComposer({ legs, onSend, onRead, onReadSheet, onCancel, busy }) {
-  const [seq, setSeq] = useState(legs[0]?.seq ?? null);
+export function OptionsComposer({ legs, initialSeq = null, onSend, onRead, onReadSheet, onCancel, busy }) {
+  // Opened from a leg's own "Send options": that leg.
+  const [seq, setSeq] = useState(legs.some((l) => l.seq === initialSeq) ? initialSeq : (legs[0]?.seq ?? null));
   const leg = legs.find((l) => l.seq === Number(seq)) || legs[0];
   const blank = () => ({
     ...Object.fromEntries(OPTION_FIELDS.map((f) => [f, ''])),
@@ -618,6 +683,8 @@ export function OptionsComposer({ legs, onSend, onRead, onReadSheet, onCancel, b
   // replaces exactly those rows.
   const [lastPaste, setLastPaste] = useState(null); // {text, start, count}
   const [dragging, setDragging] = useState(false);
+  // The boxes to fix, by row: {0: {duration: 'Give the duration as HH:MM…'}}.
+  const [invalid, setInvalid] = useState({});
   const upload = useRef(null);
   const intake = useRef(null);
   const train = leg?.mode === 'TRAIN';
@@ -629,15 +696,41 @@ export function OptionsComposer({ legs, onSend, onRead, onReadSheet, onCancel, b
   useBodyScrollLock(true);
   useEffect(() => intake.current?.focus(), []);
 
-  const patch = (i, values) => setRows(rows.map((r, j) => (j === i ? { ...r, ...values } : r)));
+  /**
+   * Changes row i. While its duration is empty or still the one worked out from the times, it
+   * follows the times; one the agent typed stays. A changed box is no longer marked.
+   */
+  function patch(i, values) {
+    setRows(
+      rows.map((r, j) => {
+        if (j !== i) return r;
+        const next = { ...r, ...values };
+        const auto = !String(r.duration ?? '').trim() || r.duration === durationBetween(r);
+        if (!('duration' in values) && auto) next.duration = durationBetween(next);
+        return next;
+      }),
+    );
+    if (invalid[i]) {
+      const left = { ...invalid[i] };
+      Object.keys(values).forEach((f) => delete left[f]);
+      if (!('duration' in values) && left.duration) delete left.duration;
+      if ('number' in values) delete left.name;
+      setInvalid({ ...invalid, [i]: left });
+    }
+  }
+
+  /** The class for one box: red when it has to be fixed. */
+  const cls = (i, field, extra = '') => `${invalid[i]?.[field] ? CELL_BAD : CELL} ${extra}`.trim();
+  const bad = (i, field) => ({ 'aria-invalid': Boolean(invalid[i]?.[field]) || undefined, title: invalid[i]?.[field] || undefined, id: `option-${i}-${field}` });
 
   /** Adds read rows (replacing rows[replace.start .. +count] when given); returns where they went. */
   function addRows(found, replace = null) {
     const base = replace ? [...rows.slice(0, replace.start), ...rows.slice(replace.start + replace.count)] : rows;
     const kept = base.filter((r) => !isBlankRow(r, leg));
     const room = MAX_OPTIONS - kept.length;
-    const added = found.slice(0, room);
+    const added = found.slice(0, room).map(withDuration);
     setRows([...kept, ...added]);
+    setInvalid({});
     return { start: kept.length, count: added.length, cut: found.length > room };
   }
 
@@ -734,12 +827,34 @@ export function OptionsComposer({ legs, onSend, onRead, onReadSheet, onCancel, b
     e.preventDefault();
     const filled = rows.filter((r) => !isBlankRow(r, leg));
     if (!filled.length) return setNote({ ok: false, text: 'Paste the options table, or type at least one option in.' });
-    const unnamed = filled.findIndex((r) => !String(r.name).trim() && !String(r.number).trim());
-    if (unnamed >= 0) return setNote({ ok: false, text: `Row ${rows.indexOf(filled[unnamed]) + 1}: give the ${train ? 'train' : 'airline'} or its number.` });
+    // Check every row as the server will, and mark the boxes to fix instead of sending.
+    const found = {};
+    filled.forEach((r) => {
+      const problems = optionRowProblems(r, { train });
+      if (Object.keys(problems).length) found[rows.indexOf(r)] = problems;
+    });
+    const firstRow = Object.keys(found).map(Number).sort((a, b) => a - b)[0];
+    if (firstRow !== undefined) {
+      setInvalid(found);
+      const [field, message] = Object.entries(found[firstRow])[0];
+      const more = Object.values(found).reduce((n, p) => n + Object.keys(p).length, 0) - 1;
+      setNote({ ok: false, text: `Row ${firstRow + 1}: ${message}.${more ? ` ${more} more ${more === 1 ? 'box is' : 'boxes are'} marked in red.` : ''}` });
+      document.getElementById(`option-${firstRow}-${field}`)?.focus();
+      return;
+    }
     try {
       await onSend(Number(seq), filled, body.trim());
     } catch (err) {
-      setNote({ ok: false, text: errorText(err, 'Couldn’t send the options. Check the rows and try again.') });
+      const detail = errorText(err, 'Couldn’t send the options. Check the rows and try again.');
+      const problem = problemFromServer(detail);
+      const row = problem ? rows.indexOf(filled[problem.option - 1]) : -1;
+      if (row >= 0) {
+        setInvalid({ [row]: { [problem.field]: detail.replace(/^Option \d+: /, '') } });
+        setNote({ ok: false, text: `Row ${row + 1}: ${detail.replace(/^Option \d+: /, '')}` });
+        document.getElementById(`option-${row}-${problem.field}`)?.focus();
+      } else {
+        setNote({ ok: false, text: detail });
+      }
     }
   }
 
@@ -923,24 +1038,27 @@ export function OptionsComposer({ legs, onSend, onRead, onReadSheet, onCancel, b
                     {rows.map((r, i) => (
                       <tr key={i} className="align-top">
                         <td className="px-2 py-2 pt-3.5 text-center font-semibold text-slate-400">{i + 1}</td>
-                        <td className="px-1.5 py-2"><input value={r.name} maxLength={80} onChange={(e) => patch(i, { name: e.target.value })} className={CELL} placeholder={train ? 'Lucknow Mail' : 'Air India'} aria-label={`Row ${i + 1} ${train ? 'train' : 'airline'}`} /></td>
-                        <td className="px-1.5 py-2"><input value={r.number} maxLength={32} onChange={(e) => patch(i, { number: e.target.value })} className={CELL} placeholder={train ? '12229' : '2499'} aria-label={`Row ${i + 1} number`} /></td>
+                        <td className="px-1.5 py-2"><input {...bad(i, 'name')} value={r.name} maxLength={80} onChange={(e) => patch(i, { name: e.target.value })} className={cls(i, 'name')} placeholder={train ? 'Lucknow Mail' : 'Air India'} aria-label={`Row ${i + 1} ${train ? 'train' : 'airline'}`} /></td>
+                        <td className="px-1.5 py-2"><input value={r.number} maxLength={32} onChange={(e) => patch(i, { number: e.target.value })} className={cls(i, 'name')} placeholder={train ? '12229' : '2499'} aria-label={`Row ${i + 1} number`} /></td>
                         <td className="px-1.5 py-2"><input value={r.from_station} maxLength={80} onChange={(e) => patch(i, { from_station: e.target.value })} className={CELL} placeholder="Delhi (T3)" aria-label={`Row ${i + 1} from`} /></td>
                         <td className="space-y-1 px-1.5 py-2">
-                          <DateInput value={r.depart_date} onChange={(e) => patch(i, { depart_date: e.target.value })} className={CELL} aria-label={`Row ${i + 1} departure date`} />
-                          <input type="time" value={r.depart_time} onChange={(e) => patch(i, { depart_time: e.target.value })} className={CELL} aria-label={`Row ${i + 1} departure time`} />
+                          <DateInput value={r.depart_date} onChange={(e) => patch(i, { depart_date: e.target.value })} className={cls(i, 'depart_date')} aria-label={`Row ${i + 1} departure date`} />
+                          <input {...bad(i, 'depart_time')} type="time" value={r.depart_time} onChange={(e) => patch(i, { depart_time: e.target.value })} className={cls(i, 'depart_time')} aria-label={`Row ${i + 1} departure time`} />
                         </td>
                         <td className="px-1.5 py-2"><input value={r.to_station} maxLength={80} onChange={(e) => patch(i, { to_station: e.target.value })} className={CELL} placeholder="Lucknow (T3)" aria-label={`Row ${i + 1} to`} /></td>
                         <td className="space-y-1 px-1.5 py-2">
-                          <DateInput value={r.arrive_date} onChange={(e) => patch(i, { arrive_date: e.target.value })} className={CELL} aria-label={`Row ${i + 1} arrival date`} />
-                          <input type="time" value={r.arrive_time} onChange={(e) => patch(i, { arrive_time: e.target.value })} className={CELL} aria-label={`Row ${i + 1} arrival time`} />
+                          <DateInput value={r.arrive_date} onChange={(e) => patch(i, { arrive_date: e.target.value })} className={cls(i, 'arrive_date')} aria-label={`Row ${i + 1} arrival date`} />
+                          <input {...bad(i, 'arrive_time')} type="time" value={r.arrive_time} onChange={(e) => patch(i, { arrive_time: e.target.value })} className={cls(i, 'arrive_time')} aria-label={`Row ${i + 1} arrival time`} />
                         </td>
                         <td className="px-1.5 py-2"><input value={r.fare_type} maxLength={60} onChange={(e) => patch(i, { fare_type: e.target.value })} className={CELL} placeholder="Corporate Fare" aria-label={`Row ${i + 1} fare type`} /></td>
-                        <td className="px-1.5 py-2"><input value={r.duration} maxLength={5} onChange={(e) => patch(i, { duration: e.target.value })} className={CELL} placeholder="auto" aria-label={`Row ${i + 1} duration`} /></td>
+                        <td className="px-1.5 py-2"><input {...bad(i, 'duration')} value={r.duration} maxLength={5} onChange={(e) => patch(i, { duration: e.target.value })} className={cls(i, 'duration', 'tabular-nums')} placeholder="HH:MM" aria-label={`Row ${i + 1} duration`} /></td>
                         <td className="px-1.5 py-2"><input value={r.travel_class} maxLength={40} onChange={(e) => patch(i, { travel_class: e.target.value })} className={CELL} placeholder={train ? '3A' : 'Economy'} aria-label={`Row ${i + 1} class`} /></td>
-                        <td className="px-1.5 py-2"><input inputMode="decimal" value={r.fare_inr} onChange={(e) => patch(i, { fare_inr: e.target.value.replace(/[^\d.,]/g, '') })} className={`${CELL} text-right tabular-nums`} placeholder="10309.00" aria-label={`Row ${i + 1} fare`} /></td>
+                        <td className="px-1.5 py-2"><input inputMode="decimal" value={r.fare_inr} onChange={(e) => patch(i, { fare_inr: e.target.value.replace(/[^\d.,]/g, '') })} className={cls(i, 'fare_inr', 'text-right tabular-nums')} {...bad(i, 'fare_inr')} placeholder="10309.00" aria-label={`Row ${i + 1} fare`} /></td>
                         <td className="px-1 py-2">
-                          <button type="button" onClick={() => setRows(rows.filter((_, j) => j !== i))} className="mt-0.5 rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600" aria-label={`Remove row ${i + 1}`}>
+                          <button type="button" onClick={() => {
+                              setRows(rows.filter((_, j) => j !== i));
+                              setInvalid({});
+                            }} className="mt-0.5 rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600" aria-label={`Remove row ${i + 1}`}>
                             <Trash2 size={13} />
                           </button>
                         </td>

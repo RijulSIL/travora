@@ -38,7 +38,7 @@ from app.services.claim_submission_rules import (
     total_claimed_from_report,
 )
 from app.services.finance_reporting_service import post_ledger_entry_to_erp
-from app.services.notification_service import create_notification
+from app.services.notification_service import create_notification, send_turn_email_now
 from app.services.reference_numbers import ensure_claim_reference
 from app.services.working_time import sla_deadline
 
@@ -830,14 +830,14 @@ async def _notify_stage_approver(
     if note:
         body += f" {note}"
     for user_id in recipients:
-        await create_notification(
-            user_id=user_id,
-            title=f"Approval required: {claim_ref}",
-            body=body,
-            link=f"/claims/{claim.id}/review",
-            category=NotificationCategory.APPROVAL_REQUIRED.value,
-            db=db,
-        )
+        notice = {
+            "user_id": user_id,
+            "title": f"Approval required: {claim_ref}",
+            "body": body,
+            "link": f"/claims/{claim.id}/review",
+            "category": NotificationCategory.APPROVAL_REQUIRED.value,
+        }
+        await create_notification(**notice, db=db, send_email=send_turn_email_now(**notice))
 
 
 async def _notify_exception_approver(
@@ -866,16 +866,16 @@ async def _notify_exception_approver(
     if note:
         body += f" {note}"
     for user_id in recipients:
-        await create_notification(
-            user_id=user_id,
-            title=f"Exception Approval Required: {claim_ref}",
-            body=body,
+        notice = {
+            "user_id": user_id,
+            "title": f"Exception Approval Required: {claim_ref}",
+            "body": body,
             # The exceptions queue is where approvers act on these — there's no per-claim
             # exceptions page (the old /claims/{id}/exceptions link had no route).
-            link="/hr/exceptions",
-            category=NotificationCategory.EXCEPTION.value,
-            db=db,
-        )
+            "link": "/hr/exceptions",
+            "category": NotificationCategory.EXCEPTION.value,
+        }
+        await create_notification(**notice, db=db, send_email=send_turn_email_now(**notice))
 
 
 async def _notify_employee_update(
@@ -3324,14 +3324,14 @@ async def _notify_travel_exception_approver(
         change = await db.get(TravelRequestChange, req.travel_change_id)
         ref = change.reference if change else ref
     for user_id in recipients:
-        await create_notification(
-            user_id=user_id,
-            title=f"Exception Approval Required: {ref}",
-            body=body,
-            link="/hr/exceptions",
-            category=NotificationCategory.EXCEPTION.value,
-            db=db,
-        )
+        notice = {
+            "user_id": user_id,
+            "title": f"Exception Approval Required: {ref}",
+            "body": body,
+            "link": "/hr/exceptions",
+            "category": NotificationCategory.EXCEPTION.value,
+        }
+        await create_notification(**notice, db=db, send_email=send_turn_email_now(**notice))
 
 
 # Travel requests have no finance stage and no conditional/parallel stage support (unlike
@@ -3482,14 +3482,14 @@ async def _notify_travel_stage_approver(
     if note:
         body += f" {note}"
     for user_id in recipients:
-        await create_notification(
-            user_id=user_id,
-            title=f"Approval required: {ref}",
-            body=body,
-            link="/claims/pending?tab=travel",
-            category=NotificationCategory.APPROVAL_REQUIRED.value,
-            db=db,
-        )
+        notice = {
+            "user_id": user_id,
+            "title": f"Approval required: {ref}",
+            "body": body,
+            "link": "/claims/pending?tab=travel",
+            "category": NotificationCategory.APPROVAL_REQUIRED.value,
+        }
+        await create_notification(**notice, db=db, send_email=send_turn_email_now(**notice))
 
 
 async def starting_travel_stage_defs(item, db: AsyncSession) -> list[dict]:

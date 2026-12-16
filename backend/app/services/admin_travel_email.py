@@ -942,3 +942,220 @@ async def email_admins_change_approved(
     except Exception as e:  # noqa: BLE001 — never in the way of the change
         logger.exception("Failed to email admins about %s: %s", getattr(change, "reference", "a change"), e)
         return 0
+
+
+# ---------------------------------------------------------------- a ticket cancelled / rescheduled after a change
+
+TICKET_OUTCOME_TITLES = {
+    "CANCELLED": "Ticket cancelled",
+    "RESCHEDULED": "Ticket rescheduled",
+    "REBOOKED": "Ticket cancelled and booked again",
+}
+
+
+def _ticket_line(ticket: dict | None, provider_word: str = "With") -> list[tuple[str, str]]:
+    """(label, value) rows for one ticket: PNR, who it's with, fare. Rows without a value left out."""
+    ticket = ticket or {}
+    rows = []
+    if ticket.get("pnr"):
+        rows.append(("PNR", str(ticket["pnr"])))
+    if ticket.get("provider"):
+        rows.append((provider_word, str(ticket["provider"])))
+    if ticket.get("amount") not in (None, ""):
+        rows.append(("Fare", _money(ticket["amount"])))
+    return rows
+
+
+def build_ticket_change_email(
+    *,
+    reference: str,
+    traveller: str,
+    change_reference: str | None,
+    outcome: str,
+    old_label: str,
+    old_ticket: dict | None,
+    new_label: str | None,
+    new_ticket: dict | None,
+    charges,
+    by_whom: str,
+    note: str | None,
+    trip_charges,
+    attached: list[str],
+    left_out: list[str],
+) -> tuple[str, str, str]:
+    """(subject, text, html) for the admins: one old ticket of an approved trip change was cancelled,
+    or rescheduled onto the leg's new route or date, with its charges and the new ticket."""
+    title = TICKET_OUTCOME_TITLES.get(outcome, "Ticket changed")
+    charges_text = _money(charges or 0)
+    subject = f"{title}: {traveller} — {reference} · charges {charges_text}"
+
+    facts = [("Traveller", traveller), ("Trip", reference)]
+    if change_reference:
+        facts.append(("Change", change_reference))
+    facts += [("Done by", by_whom), ("Charges", charges_text)]
+    if trip_charges is not None and Decimal(str(trip_charges)) != Decimal(str(charges or 0)):
+        facts.append(("Trip's charges so far", _money(trip_charges)))
+
+    old_rows = [("Leg", old_label)] + _ticket_line(old_ticket)
+    new_rows = []
+    if new_ticket is not None:
+        new_rows = ([("Leg", new_label)] if new_label else []) + _ticket_line(new_ticket)
+
+    if outcome == "CANCELLED":
+        what = f"{by_whom} cancelled the ticket for {old_label}."
+    elif outcome == "RESCHEDULED":
+        what = f"{by_whom} rescheduled the ticket for {old_label} to {new_label or 'the new date'}."
+    else:
+        what = f"{by_whom} cancelled the ticket for {old_label} and booked {new_label or 'the new date'} again."
+
+    text_lines = [
+        f"{reference}: {what}",
+        f"Charges: {charges_text}",
+        "",
+        *[f"{label}: {value}" for label, value in facts if label not in ("Charges",)],
+        "",
+        "Old ticket:",
+        *[f"- {label}: {value}" for label, value in old_rows],
+    ]
+    if new_rows:
+        text_lines += ["", "New ticket:", *[f"- {label}: {value}" for label, value in new_rows]]
+    if note:
+        text_lines += ["", f"Note: {note}"]
+    if attached:
+        text_lines += ["", "Attached: " + ", ".join(attached)]
+    if left_out:
+        text_lines += ["Not attached: " + ", ".join(left_out)]
+    text = "\n".join(text_lines)
+
+    def rows_html(rows: list[tuple[str, str]]) -> str:
+        return "".join(_fact(label, escape(value), i > 0) for i, (label, value) in enumerate(rows))
+
+    def box(rows: list[tuple[str, str]]) -> str:
+        return f'<tr><td style="padding:2px 16px;"><table role="presentation" width="100%" cellpadding="0" ' \
+               f'cellspacing="0" border="0">{rows_html(rows)}</table></td></tr>'
+
+    body = _facts_block([(label, escape(value)) for label, value in facts])
+    body += _section("Old ticket" + (" (cancelled)" if outcome != "RESCHEDULED" else ""), box(old_rows))
+    if new_rows:
+        body += _section("New ticket", box(new_rows))
+    if note:
+        body += _notes_block("Note", note)
+    files = [f"Attached: {name}" for name in attached] + [f"Not attached: {name}" for name in left_out]
+    if files:
+        body += _section("Files", _line_rows(files))
+    html = _shell(
+        subject=subject,
+        preheader=f"{what} Charges {charges_text}.",
+        badge=f"{title} · {reference}",
+        heading=title,
+        intro=escape(what) + f" Charges: <b>{escape(charges_text)}</b>.",
+        body=body,
+        footer="Sent to admins whenever a ticket is cancelled or rescheduled after a trip change.",
+    )
+    return subject, text, html
+
+
+async def email_admins_ticket_change(task_id: int, db: AsyncSession) -> int:
+    """Emails every admin that a ticket task (travel_ticket_task_service) was done: the old ticket
+    cancelled or rescheduled, its charges, the new ticket, and who did it, with the charges' receipt
+    and the new ticket attached. Every booker (agent, Travel Desk or the traveller). Never raises."""
+    from sqlalchemy import func
+
+    from app.models.travel_booking import TravelTrip
+    from app.models.travel_change import TravelTicketTask
+    from app.models.travel_request import TravelRequest, TravelRequestTicket
+
+    try:
+        task = await db.get(TravelTicketTask, task_id)
+        if task is None or task.status != "DONE":
+            return 0
+        if not await admin_email_addresses(db):
+            return 0
+        req = await db.get(TravelRequest, task.travel_request_id)
+        if req is None:
+            return 0
+        reference = travel_ref(req)
+        owner = await db.get(User, req.employee_user_id)
+        traveller = (owner.full_name or owner.email) if owner else "An employee"
+        mode_word = {"FLIGHT": "flight", "TRAIN": "train", "BUS": "bus"}.get((task.mode or "").upper(), "travel")
+        if task.booker == "SELF":
+            by_whom = f"{traveller} (booked it themselves)"
+        elif task.done_by_agent_email:
+            by_whom = f"The {mode_word} agent ({task.done_by_agent_email})"
+        else:
+            desk_user = await db.get(User, task.done_by_user_id) if task.done_by_user_id else None
+            who = (desk_user.full_name or desk_user.email) if desk_user else None
+            by_whom = f"The Travel Desk ({who})" if who else "The Travel Desk"
+
+        old = task.old_leg or {}
+        new_ticket = None
+        ticket_row = None
+        if task.outcome != "CANCELLED":
+            trip = await db.get(TravelTrip, task.travel_trip_id) if task.travel_trip_id else None
+            ticket_row = (
+                await db.execute(
+                    select(TravelRequestTicket)
+                    .where(
+                        TravelRequestTicket.travel_request_id == req.id,
+                        TravelRequestTicket.leg_sequence == task.leg_sequence,
+                    )
+                    .order_by(TravelRequestTicket.uploaded_at.desc(), TravelRequestTicket.id.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            new_ticket = {
+                "pnr": getattr(ticket_row, "pnr_or_booking_ref", None) or getattr(trip, "reference_id", None),
+                "provider": getattr(trip, "provider", None),
+                "amount": getattr(ticket_row, "ticket_amount", None) or getattr(trip, "amount", None),
+            }
+        trip_charges = (
+            await db.execute(
+                select(func.coalesce(func.sum(TravelTicketTask.charges), 0)).where(
+                    TravelTicketTask.travel_request_id == req.id, TravelTicketTask.status == "DONE"
+                )
+            )
+        ).scalar_one()
+
+        attachments: list[dict] = []
+        attached: list[str] = []
+        left_out: list[str] = []
+        taken: set[str] = set()
+        budget = MAX_ATTACHMENT_BYTES
+        files = []
+        if task.receipt_path:
+            files.append((task.receipt_path, task.receipt_filename or "receipt", "Charges receipt"))
+        if ticket_row is not None and ticket_row.storage_path:
+            files.append((ticket_row.storage_path, ticket_row.original_filename or "ticket", "New ticket"))
+        for path, filename, prefix in files:
+            content = await file_storage.read(path)
+            if content is None:
+                left_out.append(f"{filename} (missing on the server)")
+                continue
+            if len(content) > budget:
+                left_out.append(f"{filename} (too large to attach)")
+                continue
+            name = _attachment_name(reference, prefix, filename, taken)
+            attachments.append({"filename": name, "content": content})
+            attached.append(name)
+            budget -= len(content)
+
+        subject, text, html = build_ticket_change_email(
+            reference=reference,
+            traveller=traveller,
+            change_reference=old.get("change_reference"),
+            outcome=task.outcome or "",
+            old_label=old.get("label") or "the leg",
+            old_ticket=old.get("ticket"),
+            new_label=(task.new_leg or {}).get("label"),
+            new_ticket=new_ticket,
+            charges=task.charges,
+            by_whom=by_whom,
+            note=task.note,
+            trip_charges=trip_charges,
+            attached=attached,
+            left_out=left_out,
+        )
+        return await _send_to_admins(db, subject, text, html, attachments or None)
+    except Exception as e:  # noqa: BLE001 — the ticket change is saved either way
+        logger.exception("Failed to email admins about ticket task %s: %s", task_id, e)
+        return 0

@@ -117,6 +117,9 @@ class AdminUserOut(BaseModel):
     is_active: bool
     employee_id: str | None = None
     department: str | None = None
+    # Their own job title (e.g. "Lead Piping Engineer"), set per person — not the policy level's
+    # name, which many people share.
+    designation: str | None = None
     impact_level_id: int | None = None
     office_location: str | None = None
     reporting_manager_id: str | None = None
@@ -142,6 +145,7 @@ class AdminUserCreateIn(BaseModel):
     impact_level_id: int | None = None
     reporting_manager_id: str | None = None
     department: str | None = None
+    designation: str | None = None
     is_manager: bool = False
 
 
@@ -150,6 +154,8 @@ class AdminUserUpdateIn(BaseModel):
     role: Role | None = None
     impact_level_id: int | None = None
     department: str | None = None
+    # Blank clears it.
+    designation: str | None = None
     office_location: str | None = None
     reporting_manager_id: str | None = None
     is_manager: bool | None = None

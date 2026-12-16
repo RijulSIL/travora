@@ -73,9 +73,8 @@ function greeting() {
 }
 
 export function HomeHeader({ firstName, summary, profile, onOpenLimits }) {
-  const level = profile?.impact_level_code
-    ? `${profile.impact_level_code}${profile.impact_level_name ? ` · ${profile.impact_level_name}` : ''}`
-    : null;
+  // The travel policy's level (it sets the limits), not their job title — that's their designation.
+  const level = profile?.impact_level_code ? `Policy level ${profile.impact_level_code}` : null;
   return (
     <section className="flex flex-wrap items-end justify-between gap-3.5">
       <div className="min-w-0">

@@ -118,6 +118,7 @@ def _admin_user_out(user: User, employee: Employee | None) -> AdminUserOut:
         is_active=user.is_active,
         employee_id=user.employee_id,
         department=employee.department if employee else None,
+        designation=employee.designation if employee else None,
         impact_level_id=employee.impact_level_id if employee else None,
         office_location=employee.office_location if employee else None,
         reporting_manager_id=employee.reporting_manager_id if employee else None,
@@ -142,6 +143,12 @@ async def list_reporting_managers(db: AsyncSession = Depends(get_db)):
     )
     users = result.scalars().all()
     return [{"employee_id": u.employee_id, "full_name": u.full_name or u.email} for u in users if u.employee_id]
+
+
+def clean_designation(value: str | None) -> str | None:
+    """A person's own job title: spaces tidied, at most 255 characters; blank is none."""
+    text = " ".join(str(value or "").split())
+    return text[:255] or None
 
 
 async def _listed_department(value: str | None, current: str | None, db: AsyncSession) -> str | None:
@@ -661,6 +668,7 @@ async def resend_welcome_email(
         is_active=user.is_active,
         employee_id=user.employee_id,
         department=employee.department if employee else None,
+        designation=employee.designation if employee else None,
         impact_level_id=employee.impact_level_id if employee else None,
         office_location=employee.office_location if employee else None,
         reporting_manager_id=employee.reporting_manager_id if employee else None,
@@ -788,6 +796,7 @@ async def admin_create_user(
                 impact_level_id=payload.impact_level_id,
                 reporting_manager_id=payload.reporting_manager_id,
                 department=payload.department,
+                designation=clean_designation(payload.designation),
             )
             db.add(employee)
         else:
@@ -799,6 +808,8 @@ async def admin_create_user(
                 employee.reporting_manager_id = payload.reporting_manager_id
             if payload.department:
                 employee.department = payload.department
+            if clean_designation(payload.designation):
+                employee.designation = clean_designation(payload.designation)
             employee.is_active = True
         
         await db.flush()
@@ -916,6 +927,9 @@ async def admin_update_user(
                 employee.impact_level_id = payload.impact_level_id
             if payload.department is not None:
                 employee.department = await _listed_department(payload.department, employee.department, db)
+            if payload.designation is not None:
+                # Blank clears it.
+                employee.designation = clean_designation(payload.designation)
             if payload.office_location is not None:
                 employee.office_location = await _listed_office(
                     payload.office_location, employee.office_location, db
@@ -1324,6 +1338,8 @@ async def bulk_import_users(
         role_raw = (row.get("role") or "").strip().upper()
         department_raw = (row.get("department") or "").strip() or None
         office_location = (row.get("office_location") or "").strip() or None
+        # Optional column: their own job title.
+        designation = clean_designation(row.get("designation"))
         level_raw = (row.get("impact_level_id") or "").strip()
         if level_raw.isdigit():
             impact_level_id = int(level_raw) if int(level_raw) in level_ids else None
@@ -1370,6 +1386,7 @@ async def bulk_import_users(
                 employee_id=employee_id,
                 full_name=full_name or email,
                 department=department,
+                designation=designation,
                 office_location=office_location,
                 is_active=True,
                 impact_level_id=impact_level_id,
@@ -1382,6 +1399,7 @@ async def bulk_import_users(
             employee.full_name = full_name or employee.full_name
             employee.department = department or employee.department
             employee.office_location = office_location or employee.office_location
+            employee.designation = designation or employee.designation
             if impact_level_id:
                 employee.impact_level_id = impact_level_id
             employee.is_active = True

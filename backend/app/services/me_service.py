@@ -315,6 +315,7 @@ async def build_me_profile(user_id: int, db: AsyncSession) -> MeOut:
         employee_id=user.employee_id or None,
         impact_level_code=impact.level_code if impact else None,
         impact_level_name=impact.level_name if impact else None,
+        designation=emp.designation if emp else None,
         department=emp.department if emp else None,
         office_location=emp.office_location if emp else None,
         reporting_manager_id=emp.reporting_manager_id if emp else None,

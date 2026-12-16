@@ -4,7 +4,7 @@
  *
  * A task (task_out): { id, change_reference, leg_sequence, kind: CANCEL | RESCHEDULE, mode, booker:
  * COMPANY | SELF, status: OPEN | DONE | VOID, old_leg, old_ticket: {pnr, provider, amount}, new_leg,
- * outcome: CANCELLED | RESCHEDULED | REBOOKED, charges, done_at, done_by, has_receipt }.
+ * outcome: CANCELLED | RESCHEDULED | REBOOKED (worked out by the server from the PNR), charges, done_at, done_by, has_receipt }.
  */
 import { formatCurrency } from '../../utils/formatters';
 
@@ -18,7 +18,6 @@ export const providerWord = (mode) => PROVIDER_WORDS[mode] || 'provider';
 
 export const EMPTY_TASK_FIELDS = {
   charges: '',
-  outcome: RESCHEDULED,
   file: null,
   ref: null, // the traveller's new ticket, as the server saved it when it was read
   filename: '',
@@ -73,7 +72,6 @@ export function taskFormData(task, fields, { self = false } = {}) {
   const fd = new FormData();
   fd.append('charges', String(fields.charges).replace(/[,₹\s]/g, ''));
   if (task.kind === RESCHEDULE) {
-    fd.append('outcome', fields.outcome || RESCHEDULED);
     if (self) {
       fd.append('ticket_ref', fields.ref || '');
       fd.append('ticket_filename', fields.filename || '');

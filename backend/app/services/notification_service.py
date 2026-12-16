@@ -1,5 +1,7 @@
 import asyncio
 import smtplib
+from contextlib import contextmanager
+from contextvars import ContextVar
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -228,6 +230,55 @@ def build_notification_email(*, title: str, body: str | None, link: str | None, 
         + ([f"Open in Travora: {url}"] if url else [])
     )
     return f"[Travora] {title}", text, html
+
+
+# ---------------------------------------------------------------- an approver's "your turn" email, held
+
+# While an admin approves every remaining step at once (override_service), the "approval required"
+# emails each step would send as it opens are held here instead: the steps it then approves have
+# no use for them (one Bcc email tells all those approvers instead), and any left over — a step
+# after the approvers', such as Finance — are sent as usual (send_held_turn_emails).
+_HELD_TURN_EMAILS: ContextVar[list | None] = ContextVar("held_turn_emails", default=None)
+
+
+@contextmanager
+def holding_turn_emails():
+    """Holds the "your turn" emails sent inside it; yields the list they're held in."""
+    held: list[dict] = []
+    token = _HELD_TURN_EMAILS.set(held)
+    try:
+        yield held
+    finally:
+        _HELD_TURN_EMAILS.reset(token)
+
+
+def send_turn_email_now(*, user_id: int, title: str, body: str | None, link: str | None, category: str) -> bool:
+    """For an approver's "your turn" notice: whether to email it now (create_notification's
+    send_email). False while held, when it's kept for send_held_turn_emails. The in-app notice is
+    made either way."""
+    held = _HELD_TURN_EMAILS.get()
+    if held is None:
+        return True
+    held.append({"user_id": user_id, "title": title, "body": body, "link": link, "category": category})
+    return False
+
+
+async def send_held_turn_emails(entries: list[dict], db: AsyncSession) -> int:
+    """Sends held "your turn" emails as create_notification would have. Never raises."""
+    sent = 0
+    for entry in entries:
+        try:
+            user = await db.get(User, entry["user_id"])
+            if not (user and user.email):
+                continue
+            subject, text, html_content = build_notification_email(
+                title=entry["title"], body=entry["body"], link=entry["link"], category=entry["category"]
+            )
+            if await send_email_async(to_email=user.email, subject=subject, body_text=text, body_html=html_content):
+                sent += 1
+        except Exception as e:  # noqa: BLE001 — one failed email never stops the others
+            print(f"[SMTP DISPATCH WARNING] Could not send a held approval email: {e}")
+    return sent
 
 
 async def create_notification(

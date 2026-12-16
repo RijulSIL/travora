@@ -68,7 +68,8 @@ export function classifyChange(before, after) {
     const old = leg.seq != null ? bySeq.get(leg.seq) : null;
     let kind = ADD;
     if (old && old.mode === leg.mode && old.booked_by === leg.booked_by) {
-      const newChoice = leg.booked_by === 'COMPANY' && leg.pick && old.pick && pickKey(leg.pick) !== pickKey(old.pick);
+      // Only the time or flight changed still counts, as does a choice for a leg that had none.
+      const newChoice = leg.booked_by === 'COMPANY' && leg.pick && (!old.pick || pickKey(leg.pick) !== pickKey(old.pick));
       kind = sameRouteAndDay(old, leg) && !newChoice ? KEEP : CHANGE;
     }
     const fresh = {

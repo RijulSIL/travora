@@ -12,6 +12,7 @@ everyone is notified exactly as usual; the step's comment and the audit log reco
 and whoever the step was waiting on is told an admin acted for them. Nobody overrides their own item.
 """
 
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -36,11 +37,17 @@ from app.models.travel_request import TravelRequest, TravelRequestStatus
 from app.services import relocation_service
 from app.services import workflow_service as ws
 from app.services.audit_service import log_event
-from app.services.notification_service import create_notification
+from app.services.notification_service import (
+    create_notification,
+    holding_turn_emails,
+    send_held_turn_emails,
+)
 
 OVERRIDE_PERMISSION = "override_approvals"
 # travel_change: a traveller's change to an approved trip (travel_change_service).
 KINDS = ("claim", "travel", "relocation", "travel_change")
+logger = logging.getLogger(__name__)
+
 ACTIONS = ("approve", "reject", "send_back", "skip", "approve_all")
 MIN_REASON_CHARS = 10
 
@@ -716,16 +723,23 @@ async def override(kind: str, item_id: int, action: str, reason: str, actor_id: 
 
     # Who's being acted for, step by step (approve-all can pass several steps).
     acted_for: list[tuple[Waiting, list[int]]] = [(w, await _people_at_step(w, db))]
+    left_over: list[dict] = []  # approve-all: held approval emails still to send
     if action == "skip":
         await _skip(w, actor, reason, db)
     elif action == "approve_all":
-        await _decide(w, "approve", actor_id, reason, db)
-        for _ in range(12):  # a route has at most 6 steps; exception route then the normal one
-            nxt = await waiting_on(kind, item_id, db)
-            if nxt is None:
-                break
-            acted_for.append((nxt, await _people_at_step(nxt, db)))
-            await _decide(nxt, "approve", actor_id, reason, db)
+        # Each step's "approval required" email is held as it opens: the steps approved here don't
+        # need it (one Bcc email tells everyone below); what's left — a step after the approvers',
+        # such as Finance — still goes out.
+        with holding_turn_emails() as held:
+            await _decide(w, "approve", actor_id, reason, db)
+            for _ in range(12):  # a route has at most 6 steps; exception route then the normal one
+                nxt = await waiting_on(kind, item_id, db)
+                if nxt is None:
+                    break
+                held.clear()  # they were for `nxt`, approved now
+                acted_for.append((nxt, await _people_at_step(nxt, db)))
+                await _decide(nxt, "approve", actor_id, reason, db)
+            left_over = list(held)
     else:
         await _decide(w, action, actor_id, reason, db)
 
@@ -751,7 +765,64 @@ async def override(kind: str, item_id: int, action: str, reason: str, actor_id: 
                 link=step.link or "/claims/pending",
                 category=NotificationCategory.CLAIM_UPDATE.value,
                 db=db,
+                # Approve-all: in Travora for each of them; one email for all of them (below).
+                send_email=action != "approve_all",
             )
     await db.commit()
+    if action == "approve_all":
+        await _email_approvers_once(acted_for, actor_id, actor_name, reason, db)
+        await send_held_turn_emails(left_over, db)
     now_waiting = await waiting_on(kind, item_id, db)
     return now_waiting.out() if now_waiting else None
+
+
+BCC_BATCH = 90  # people per email, as the bulk welcome email (welcome_service)
+
+
+def approve_all_email(acted_for: list[tuple[Waiting, list[int]]], actor_name: str, reason: str) -> tuple[str, str, str]:
+    """(subject, text, html) of the one email every approver of the steps an admin approved at once
+    gets (in Bcc): the item, the steps, who did it and why."""
+    from app.services.notification_service import build_notification_email
+
+    first = acted_for[0][0]
+    steps = list(dict.fromkeys(step.step_label for step, _ in acted_for))
+    listed = steps[0] if len(steps) == 1 else ", ".join(steps[:-1]) + f" and {steps[-1]}"
+    return build_notification_email(
+        title=f"{first.reference} was approved by an admin",
+        body=(
+            f"{actor_name} approved every remaining step of {first.reference} as an admin override: {listed}. "
+            f"It no longer needs your approval. Reason: {reason}"
+        ),
+        link=first.link or "/claims/pending",
+        category=NotificationCategory.CLAIM_UPDATE.value,
+    )
+
+
+async def _email_approvers_once(
+    acted_for: list[tuple[Waiting, list[int]]], actor_id: int, actor_name: str, reason: str, db: AsyncSession
+) -> int:
+    """Approve-all: ONE email To Travora's own sending address, with every approver of every step it
+    approved in Bcc (each once; not the admin who did it). Returns how many emails went out; never
+    raises."""
+    from app.core.config import settings
+    from app.services.notification_service import send_email_async
+
+    try:
+        ids = [uid for _, people in acted_for for uid in people if uid != actor_id]
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            return 0
+        rows = (await db.execute(select(User.email).where(User.id.in_(ids)))).scalars().all()
+        addresses = list(dict.fromkeys(e.strip() for e in rows if e and e.strip()))
+        to_email = (settings.smtp_from_email or "").strip()
+        if not addresses or not to_email:
+            return 0
+        subject, text, html = approve_all_email(acted_for, actor_name, reason)
+        sent = 0
+        for i in range(0, len(addresses), BCC_BATCH):
+            if await send_email_async(to_email, subject, text, html, bcc=addresses[i : i + BCC_BATCH]):
+                sent += 1
+        return sent
+    except Exception as e:  # noqa: BLE001 — the approval is saved either way
+        logger.exception("Failed to email the approvers about an approve-all: %s", e)
+        return 0

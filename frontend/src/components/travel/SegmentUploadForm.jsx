@@ -1,4 +1,5 @@
-import { CheckCircle2, Clock, Plane, Train, Bus, FileText } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, Plane, Train, Bus, FileText, UploadCloud } from 'lucide-react';
+import { useState } from 'react';
 
 import { formatDate } from '../../utils/formatters';
 import { alsoSeqs, fareProblem, ticketTotal } from './sharedTicket';
@@ -72,14 +73,22 @@ function AlsoCovers({ otherLegs, fields, onChange, read }) {
         );
       })}
       {ticked.length ? (
-        <p className="text-[11px] text-slate-500">
-          {read?.fareSplit === 'total'
-            ? 'The ticket shows one fare for all its legs, so it went on this leg. Split it however you like (0 is fine on a leg) — '
-            : read?.fareSplit === 'per_leg'
-              ? 'Each leg’s fare was read from the ticket — '
-              : 'Split the fare across the legs (0 is fine on a leg) — '}
-          ticket total <b className="tabular-nums text-slate-700">{inr(ticketTotal(fields))}</b>.
-        </p>
+        ticketTotal(fields) > 0 ? (
+          <p className="text-[11px] text-slate-500">
+            {read?.fareSplit === 'total'
+              ? 'The ticket shows one fare for all its legs, so it went on this leg. Split it however you like (0 is fine on a leg) — '
+              : read?.fareSplit === 'per_leg'
+                ? 'Each leg’s fare was read from the ticket — '
+                : 'Split the fare across the legs (0 is fine on a leg) — '}
+            ticket total <b className="tabular-nums text-slate-700">{inr(ticketTotal(fields))}</b>.
+          </p>
+        ) : (
+          <p className="text-[11px] text-amber-700">
+            {read?.status === 'done'
+              ? 'No fare could be read from the ticket — enter each leg’s fare (0 is fine on a leg).'
+              : 'Enter each leg’s fare (0 is fine on a leg).'}
+          </p>
+        )
       ) : (
         <p className="text-[11px] text-slate-500">One ticket for several legs? Tick them and it’s saved on each.</p>
       )}
@@ -186,10 +195,238 @@ export function TravelerPick({ pick }) {
   );
 }
 
-// `solid`: a plain white card (the agent's page, where the page background shows through the
-// Travel Desk's light tint); the Travel Desk keeps its tinted look.
+// `solid`: the agent's page — its own card look (TicketUploadCard); the Travel Desk keeps this one.
 // `note`: shown under the leg's name (the agent's page: the ticket the company chose for it).
 // `otherLegs`: the other legs this uploader could put the same ticket on ([{seq, label, mode}]).
+/** What must still be filled in before the ticket can be saved (the server checks the same). */
+function missingFor(fields) {
+  return [
+    !fields.file && 'the ticket file',
+    !String(fields.pnr_or_booking_ref || '').trim() && 'the PNR',
+    !String(fields.provider || '').trim() && 'the provider',
+    fareProblem(fields),
+  ].filter(Boolean);
+}
+
+const listText = (items) => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0]);
+
+/**
+ * The agent's page look (`solid`): one card with the leg in a header strip, the ticket the company
+ * chose, a drop zone for the ticket file (drop it or choose it; it's read to fill the fields), the
+ * fields in one row, and Save at the bottom right with what's still missing beside it. Same
+ * fields, rules and auto-fill as the Travel Desk's form, which keeps its own look.
+ */
+/**
+ * The agent's page drop zone for a ticket file: drop it or choose it (`onFile(file)`), with what
+ * happened to it — reading, read (`readOk`), couldn't be read (`read.message`) — and the warning
+ * when it looks like another leg's ticket (`read.mismatch`). Used by the upload card and the
+ * reschedule card (TicketTaskForm). The chosen file lives in the form's state, not just the input,
+ * so the name shown and what Save sends always agree.
+ */
+export function TicketDropZone({
+  file,
+  read,
+  readOk = false,
+  onFile,
+  label = 'Ticket file',
+  prompt = 'Drop the ticket here, or choose a file',
+  promptHint = 'PDF or picture — what can be read from it is filled in for you',
+  chosenHint = null,
+  compact = false,
+}) {
+  const [dragging, setDragging] = useState(false);
+  const reading = read?.status === 'reading';
+  const take = (chosen) => {
+    if (chosen) onFile(chosen);
+  };
+  return (
+    <>
+      <label
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          take(e.dataTransfer.files?.[0]);
+        }}
+        className={`flex cursor-pointer items-center gap-3.5 rounded-xl border-2 border-dashed px-4 transition-colors ${compact ? 'py-2.5' : 'py-3.5'} ${
+          dragging ? 'border-brand bg-brand/5' : file ? 'border-emerald-200 bg-emerald-50/40' : 'border-slate-200 hover:border-brand/40 hover:bg-slate-50'
+        }`}
+      >
+        <input
+          type="file"
+          accept=".pdf,.png,.jpg,.jpeg,.heic"
+          className="sr-only"
+          aria-label={label}
+          onChange={(e) => {
+            const chosen = e.target.files?.[0] || null;
+            // Emptied so choosing a file again (even the same one) always reads it again.
+            e.target.value = '';
+            take(chosen);
+          }}
+        />
+        <span
+          className={`grid h-10 w-10 flex-none place-items-center rounded-full ${file ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}
+          aria-hidden="true"
+        >
+          {reading ? <Clock size={18} className="animate-spin" /> : file ? <FileText size={18} /> : <UploadCloud size={18} />}
+        </span>
+        <span className="min-w-0 flex-1">
+          {file ? (
+            <>
+              <span className="block truncate text-sm font-bold text-ink">{file.name}</span>
+              <span className={`block text-xs ${read?.status === 'failed' ? 'font-semibold text-amber-700' : 'text-slate-500'}`}>
+                {reading
+                  ? 'Reading the ticket…'
+                  : read?.status === 'failed'
+                    ? read.message || 'Couldn’t read it — type the details in below'
+                    : chosenHint
+                      ? chosenHint
+                      : readOk
+                        ? 'Read — check the details below'
+                        : 'Fill in the details below'}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="block text-sm font-bold text-ink">{prompt}</span>
+              <span className="block text-xs text-slate-500">{promptHint}</span>
+            </>
+          )}
+        </span>
+        <span className="hidden flex-none rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 sm:inline">
+          {file ? 'Change' : 'Choose file'}
+        </span>
+      </label>
+      {read?.mismatch ? (
+        <p role="alert" className="mt-2 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          <AlertTriangle size={14} className="mt-0.5 flex-none text-amber-600" />
+          <span>
+            <b>{read.mismatch}</b> Check you picked the right file. You can still save it.
+          </span>
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+/** "auto-filled" beside a field the ticket's read filled in. */
+export function AutoFilled({ on }) {
+  return on ? <span className="ml-1.5 whitespace-nowrap rounded-full bg-emerald-100 px-1.5 py-px text-[10px] font-bold text-emerald-700">auto-filled</span> : null;
+}
+
+export const SOLID_FIELD = 'h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-ink placeholder:text-slate-400 focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20';
+export const SOLID_LABEL = 'mb-1 flex items-center text-xs font-semibold text-slate-600';
+export const PROVIDER_FIELD = {
+  FLIGHT: ['Airline', 'e.g. IndiGo, Air India'],
+  TRAIN: ['Railway / operator', 'e.g. Indian Railways'],
+  BUS: ['Bus operator', 'e.g. Zingbus, VRL Travels'],
+};
+const FIELD = SOLID_FIELD;
+const LABEL = SOLID_LABEL;
+const PROVIDER = PROVIDER_FIELD;
+
+function TicketUploadCard({ seg, fields, onChange, onFile, read, onSubmit, busy, isOnlySegment, note, otherLegs }) {
+  const filled = read?.filled || [];
+  const sharedCount = alsoSeqs(fields).length;
+  const missing = missingFor(fields);
+  const [providerLabel, providerHint] = PROVIDER[seg.mode] || ['Provider', 'e.g. IndiGo, Indian Railways'];
+  const Auto = ({ field }) => <AutoFilled on={filled.includes(field)} />;
+  return (
+    <form onSubmit={onSubmit} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <div className="flex items-center gap-2 border-b border-slate-100 px-5 py-3">
+        <ModeIcon mode={seg.mode} className="text-slate-400" />
+        <span className="text-sm font-bold text-ink">{seg.label}</span>
+        <span className="flex-1" />
+        <span className="flex-none whitespace-nowrap rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200">Ready to book</span>
+      </div>
+
+      <div className="space-y-4 p-5">
+        {note}
+
+        <div>
+          <span className={LABEL}>Ticket file</span>
+          <TicketDropZone file={fields.file} read={read} readOk={filled.length > 0} onFile={onFile} />
+        </div>
+
+        {otherLegs.length ? <AlsoCovers otherLegs={otherLegs} fields={fields} onChange={onChange} read={read} /> : null}
+
+        <div className="grid gap-x-4 gap-y-3.5 sm:grid-cols-3">
+          <label className="block">
+            <span className={LABEL}>
+              PNR / booking reference
+              <Auto field="pnr_or_booking_ref" />
+            </span>
+            <input
+              className={`${FIELD} font-mono placeholder:font-sans`}
+              placeholder="e.g. 4521873690"
+              value={fields.pnr_or_booking_ref}
+              onChange={(e) => onChange({ pnr_or_booking_ref: e.target.value })}
+              required
+            />
+          </label>
+          <label className="block">
+            <span className={LABEL}>
+              {providerLabel}
+              <Auto field="provider" />
+            </span>
+            <input className={FIELD} placeholder={providerHint} value={fields.provider} onChange={(e) => onChange({ provider: e.target.value })} required />
+          </label>
+          <label className="block">
+            <span className={LABEL}>
+              {sharedCount ? 'Fare for this leg' : 'Fare paid'}
+              <Auto field="ticket_amount" />
+            </span>
+            <span className="relative block">
+              <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-slate-400">₹</span>
+              <input
+                type="number"
+                min={sharedCount ? '0' : '0.01'}
+                step="0.01"
+                inputMode="decimal"
+                className={`${FIELD} pl-7 tabular-nums`}
+                placeholder={sharedCount ? 'This leg’s share' : 'As printed on the ticket'}
+                value={fields.ticket_amount}
+                onChange={(e) => onChange({ ticket_amount: e.target.value })}
+                required
+              />
+            </span>
+          </label>
+          <label className="block sm:col-span-3">
+            <span className={LABEL}>
+              Note for the traveller <span className="ml-1 font-normal text-slate-400">(optional)</span>
+            </span>
+            <textarea
+              rows={2}
+              className={`${FIELD} h-auto resize-y py-2.5`}
+              placeholder="e.g. Web check-in opens 48 hours before departure"
+              value={fields.notes_for_employee}
+              onChange={(e) => onChange({ notes_for_employee: e.target.value })}
+            />
+          </label>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-100 bg-slate-50 px-5 py-3">
+        <p className="min-w-0 flex-1 text-xs text-slate-500">
+          {missing.length ? `Add ${listText(missing)} to save.` : isOnlySegment ? 'Saving sends the ticket to the traveller.' : 'Everything’s in — check it, then save.'}
+        </p>
+        <button
+          type="submit"
+          disabled={busy || missing.length > 0}
+          className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-brand px-5 text-sm font-bold text-white hover:bg-brand/90 disabled:cursor-not-allowed disabled:bg-slate-300"
+        >
+          <CheckCircle2 size={15} />
+          {busy ? 'Saving…' : isOnlySegment ? 'Save & send to the traveller' : sharedCount ? `Save ticket for ${sharedCount + 1} legs` : 'Save ticket'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 export default function SegmentUploadForm({
   seg,
   pick,
@@ -207,12 +444,23 @@ export default function SegmentUploadForm({
   const filled = read?.filled || [];
   const sharedCount = alsoSeqs(fields).length;
   // Everything marked * must be in before the ticket can be saved (the server checks the same).
-  const missing = [
-    !fields.file && 'the ticket file',
-    !String(fields.pnr_or_booking_ref || '').trim() && 'the PNR',
-    !String(fields.provider || '').trim() && 'the provider',
-    fareProblem(fields),
-  ].filter(Boolean);
+  const missing = missingFor(fields);
+  if (solid) {
+    return (
+      <TicketUploadCard
+        seg={seg}
+        fields={fields}
+        onChange={onChange}
+        onFile={onFile}
+        read={read}
+        onSubmit={onSubmit}
+        busy={busy}
+        isOnlySegment={isOnlySegment}
+        note={note}
+        otherLegs={otherLegs}
+      />
+    );
+  }
   const AutoTag = ({ field }) =>
     filled.includes(field) ? (
       <span className="ml-1.5 rounded-full bg-emerald-100 px-1.5 py-px text-[9px] font-bold normal-case tracking-normal text-emerald-700">auto-filled</span>
@@ -337,7 +585,7 @@ export default function SegmentUploadForm({
       </button>
       {missing.length ? (
         <p className="text-center text-[11px] text-slate-500">
-          Add {missing.length > 1 ? `${missing.slice(0, -1).join(', ')} and ${missing[missing.length - 1]}` : missing[0]} to save.
+          Add {listText(missing)} to save.
         </p>
       ) : null}
     </form>
