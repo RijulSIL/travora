@@ -149,8 +149,10 @@ export default function ClaimWizardShell({ title, sub, steps, current, onStepCli
                   type="button"
                   disabled={!done}
                   aria-current={on ? 'step' : undefined}
+                  aria-label={`Step ${n}: ${label}`}
+                  title={label}
                   onClick={() => done && onStepClick?.(n)}
-                  className={`inline-flex items-center gap-[7px] rounded-full border py-[5px] pl-1.5 pr-3 text-xs font-bold ${
+                  className={`inline-flex items-center gap-[7px] rounded-full border py-[5px] pl-1.5 text-xs font-bold ${on ? 'pr-3' : 'pr-1.5 sm:pr-3'} ${
                     on
                       ? 'border-brand bg-brand/10 text-brand'
                       : done
@@ -165,7 +167,8 @@ export default function ClaimWizardShell({ title, sub, steps, current, onStepCli
                   >
                     {done ? <Check size={11} strokeWidth={3} /> : n}
                   </span>
-                  {label}
+                  {/* On a phone only the step you're on is spelt out, so the pills fit on one line. */}
+                  <span className={on ? '' : 'hidden sm:inline'}>{label}</span>
                 </button>
               </li>
             );

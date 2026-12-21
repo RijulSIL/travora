@@ -1262,7 +1262,7 @@ async def notify_project_stakeholders_if_applicable(request: TravelRequest, db: 
         return
 
     from app.models.claim_workflow import NotificationTemplate
-    from app.services.notification_service import send_email_async
+    from app.services.notification_service import send_group_email
 
     employee = await db.get(User, request.employee_user_id)
     employee_name = (employee.full_name if employee else None) or (employee.email if employee else "An employee")
@@ -1293,11 +1293,12 @@ async def notify_project_stakeholders_if_applicable(request: TravelRequest, db: 
     subject = _render_template_text(subject_tpl, context)
     body = _render_template_text(body_tpl, context)
 
-    for recipient in recipients:
-        try:
-            await send_email_async(to_email=recipient.email, subject=f"[Travora] {subject}", body_text=body)
-        except Exception as e:
-            print(f"Failed to notify project stakeholder {recipient.email}: {e}")
+    # One email with everyone set up for the project in To.
+    addresses = [recipient.email for recipient in recipients]
+    try:
+        await send_group_email(addresses, f"[Travora] {subject}", body)
+    except Exception as e:
+        print(f"Failed to notify project stakeholders {', '.join(addresses)}: {e}")
 
 
 async def expense_limits_for_city(

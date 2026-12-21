@@ -1,5 +1,6 @@
 """Aggregate /me payload: profile, queue badges, and policy hints."""
 
+from collections import defaultdict
 from decimal import Decimal
 
 from fastapi import HTTPException
@@ -21,11 +22,32 @@ from app.services.onboarding_tour_service import available_tours, pending_tours
 from app.services.policy_engine import get_active_policy_version, get_expense_limits
 from app.services.travel_id_proof_service import needs_traveller_profile, saved_traveller_id
 from app.services.workflow_service import (
+    DEPARTMENT_HEAD,
     department_head_scope,
     get_approver_scope,
     get_workflow_config,
     list_pending_approvals,
 )
+
+# Exception steps decided by who the person is to the employee (their manager, function head or
+# department head), not by a job role: only the full check can tell.
+_PERSON_STEPS = {Role.REPORTING_MANAGER.value, "FUNCTION_HEAD", DEPARTMENT_HEAD}
+
+
+def could_hold_active_exception_step(approvals: list[ExceptionApproval], my_roles: set[Role]) -> bool:
+    """A quick no for the sidebar count: False when the exception's current step (the first one
+    pending or waiting, as _can_user_act_on_exception finds it) isn't open, or asks for a job role
+    this person neither holds nor is covering for. True means "maybe" — the full check decides."""
+    open_statuses = (ExceptionRequestStatus.PENDING.value, "AWAITING")
+    active = next((a for a in sorted(approvals, key=lambda a: a.id) if a.status in open_statuses), None)
+    if active is None or active.status != ExceptionRequestStatus.PENDING.value:
+        return False
+    if active.required_role in _PERSON_STEPS:
+        return True
+    try:
+        return Role(active.required_role) in my_roles
+    except ValueError:
+        return False
 
 
 def _fmt_inr(value: Decimal) -> str:
@@ -167,11 +189,25 @@ async def build_me_counts(user: User, db: AsyncSession, *, delegated_roles: set 
             select(ExceptionRequest).where(ExceptionRequest.status == ExceptionRequestStatus.PENDING.value)
         )
     ).scalars().all()
+    # Every pending exception's steps in one query, and a step asking for a job role this person
+    # can't act as is ruled out before the full check (which loads the claim or trip): this runs
+    # for everyone, every 30 seconds.
+    approvals_by_exc: dict[int, list[ExceptionApproval]] = defaultdict(list)
+    if all_pending_exc:
+        for approval in (
+            await db.execute(
+                select(ExceptionApproval).where(
+                    ExceptionApproval.exception_request_id.in_([exc.id for exc in all_pending_exc])
+                )
+            )
+        ).scalars():
+            approvals_by_exc[approval.exception_request_id].append(approval)
+    my_roles = {user.role, *delegated_roles}
     exc_pending = 0
     for exc in all_pending_exc:
-        approvals = (
-            await db.execute(select(ExceptionApproval).where(ExceptionApproval.exception_request_id == exc.id))
-        ).scalars().all()
+        approvals = approvals_by_exc[exc.id]
+        if not could_hold_active_exception_step(approvals, my_roles):
+            continue
         if await _can_user_act_on_exception(user, exc, approvals, db):
             exc_pending += 1
 

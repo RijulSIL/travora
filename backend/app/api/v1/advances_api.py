@@ -1,4 +1,3 @@
-import csv
 import io
 from datetime import datetime
 
@@ -6,6 +5,7 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.csv_safe import SafeWriter
 from app.core.database import get_db
 from app.core.rbac import require_permission
 from app.core.timezone import format_datetime
@@ -18,6 +18,7 @@ from app.services.workflow_service import (
     settle_advance,
     update_advance_grant,
 )
+
 
 async def _advances_on(db: AsyncSession = Depends(get_db)) -> None:
     """Every endpoint here is refused while advances are off (Admin -> Company Profile)."""
@@ -71,7 +72,7 @@ async def list_advances(
     rows = await list_all_advances(db, employee_user_id=employee_user_id)
     if (format or "").lower() == "csv":
         output = io.StringIO()
-        writer = csv.writer(output)
+        writer = SafeWriter(output)
         writer.writerow(
             [
                 "id",

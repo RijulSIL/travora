@@ -167,16 +167,8 @@ export function useOwnHome(profile) {
       const recent = claims.slice(0, RECENT);
       const sentBack = claims.filter((c) => c.status === 'SENT_BACK');
       const needChain = [...new Map([...recent, ...sentBack].filter((c) => c.status !== 'DRAFT').map((c) => [c.id, c])).values()];
-      const [chainEntries, noteEntries] = await Promise.all([
-        Promise.all(
-          needChain.map(async (c) => {
-            try {
-              return [c.id, (await reimbursementApi.approvalChain(c.id)).data];
-            } catch {
-              return [c.id, null];
-            }
-          }),
-        ),
+      const [chains, noteEntries] = await Promise.all([
+        reimbursementApi.approvalChains(needChain.map((c) => c.id)),
         // Who sent a claim back, and what they said (same lookup as My Claims).
         Promise.all(
           sentBack.map(async (c) => {
@@ -190,7 +182,6 @@ export function useOwnHome(profile) {
         ),
       ]);
       if (cancelled) return;
-      const chains = Object.fromEntries(chainEntries);
       const notes = Object.fromEntries(noteEntries);
 
       // Money

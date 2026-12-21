@@ -48,19 +48,8 @@ export default function MyClaims() {
         if (cancelled) return;
         const rows = res.data || [];
         setClaims(rows);
-        const [chainEntries, sentBackEntries] = await Promise.all([
-          Promise.all(
-            rows
-              .filter((c) => c.status && c.status !== 'DRAFT')
-              .map(async (c) => {
-                try {
-                  const ch = await reimbursementApi.approvalChain(c.id);
-                  return [c.id, ch.data];
-                } catch {
-                  return [c.id, null];
-                }
-              }),
-          ),
+        const [chainsById, sentBackEntries] = await Promise.all([
+          reimbursementApi.approvalChains(rows.filter((c) => c.status && c.status !== 'DRAFT').map((c) => c.id)),
           // Who sent a claim back, and what they said, for the row's note.
           Promise.all(
             rows
@@ -76,7 +65,7 @@ export default function MyClaims() {
           ),
         ]);
         if (cancelled) return;
-        setChains(Object.fromEntries(chainEntries));
+        setChains(chainsById);
         setSentBackNotes(Object.fromEntries(sentBackEntries));
       } catch (e) {
         setError(e?.response?.data?.detail || e.message || 'Failed to load claims');

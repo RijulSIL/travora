@@ -522,13 +522,14 @@ export default function TeamSpend() {
             <CardHead title="By person" sub={`${plural(people.length, 'team member')} with claims${chips.length ? ' for these filters' : ''}`} />
             {people.length ? (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[560px] border-collapse text-[12.5px]">
+                {/* On a phone: person and approved spend only (the row already says how many are in approval). */}
+                <table className="w-full border-collapse text-[12.5px] sm:min-w-[560px]">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50 text-left text-[11px] font-bold text-slate-500">
                       <th className="px-4 py-[9px]">Person</th>
                       <th className="px-4 py-[9px] text-right">Approved spend</th>
-                      <th className="px-4 py-[9px] text-right">Still in approval</th>
-                      <th className="w-[28%] px-4 py-[9px]">Share of approved spend</th>
+                      <th className="hidden px-4 py-[9px] text-right sm:table-cell">Still in approval</th>
+                      <th className="hidden w-[28%] px-4 py-[9px] sm:table-cell">Share of approved spend</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -546,8 +547,8 @@ export default function TeamSpend() {
                           </div>
                         </td>
                         <td className="px-4 py-[11px] text-right font-mono font-semibold tabular-nums text-ink">{inr(p.approvedValue)}</td>
-                        <td className="px-4 py-[11px] text-right font-mono tabular-nums">{p.inApprovalValue ? inr(p.inApprovalValue) : '—'}</td>
-                        <td className="px-4 py-[11px]">
+                        <td className="hidden px-4 py-[11px] text-right font-mono tabular-nums sm:table-cell">{p.inApprovalValue ? inr(p.inApprovalValue) : '—'}</td>
+                        <td className="hidden px-4 py-[11px] sm:table-cell">
                           <div
                             className="flex cursor-pointer items-center gap-2"
                             {...tooltip.bind(

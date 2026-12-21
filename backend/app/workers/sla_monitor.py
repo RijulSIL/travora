@@ -7,7 +7,9 @@ stages, relocation request stages, and exception approval steps (claim and trave
   approver who missed it and telling the next approver why it reached them. The LAST approver
   in a chain is never skipped (for claims that's Finance): they get an "SLA breached" email and
   keep being reminded instead;
-* reminds the current approver once every working day at 10 am until they act.
+* reminds the current approver once every working day at 10 am until they act — in ONE email and
+  one in-app notice listing everything waiting on them (approval_digest_email), not one per
+  request. Someone with a single request waiting gets the usual one-request reminder.
 
 A step set to "No SLA" in the Approval Matrix (sla_hours null → no deadline) is left alone: the
 approver takes as long as they need — it's never passed on and gets no reminders.
@@ -38,7 +40,7 @@ from app.models.reimbursement import ClaimDraft, ClaimStatus
 from app.models.travel_request import TravelRequest, TravelRequestApprovalStage, TravelRequestStatus
 from app.services import workflow_service as ws
 from app.services.audit_service import log_event
-from app.services.notification_service import create_notification
+from app.services.notification_service import create_notification, queue_email
 from app.services.working_time import add_working_hours, is_working_day, load_holidays
 
 # Approval reminders go out once a working day, in the 10 o'clock hour (the monitor runs every
@@ -57,9 +59,18 @@ class _Clock:
         self.now = now
         self.holidays = holidays
         self.reminder_hour_now = is_working_day(now.date(), holidays) and now.hour == REMINDER_HOUR
+        self.reminders: dict[int, list[dict]] = {}  # user id → today's due reminders (remind)
 
     def breached(self, deadline: datetime | None, breached_at: datetime | None) -> bool:
         return deadline is not None and breached_at is None and self.now >= deadline
+
+    def remind(self, user_ids: list[int], title: str, body: str, link: str, category: str, **item) -> None:
+        """Keeps a due reminder for _send_reminders, which sends each person theirs together.
+        item: ref, kind, step, deadline — the request's line in the daily list."""
+        for user_id in dict.fromkeys(user_ids):
+            self.reminders.setdefault(user_id, []).append(
+                {"title": title, "body": body, "link": link, "category": category, **item}
+            )
 
     def reminder_due(self, last_notified_at: datetime | None) -> bool:
         """At 10 am on a working day, for an approver not already emailed today about this step.
@@ -152,11 +163,12 @@ async def _claim_stages(db: AsyncSession, clock: _Clock) -> None:
         for r in pending:
             # "No SLA" (no deadline): they take as long as they need, so no reminders either.
             if r.sla_deadline_at is not None and clock.reminder_due(r.last_notified_at):
-                await _send(
+                clock.remind(
                     await approvers(r),
                     f"Reminder: {ref} is waiting for your approval",
                     f"{ref} ({r.stage_label}) is still waiting on you.{_deadline_sentence(r.sla_deadline_at)}",
-                    link, NotificationCategory.APPROVAL_REQUIRED.value, db,
+                    link, NotificationCategory.APPROVAL_REQUIRED.value,
+                    ref=ref, kind="Claim", step=r.stage_label, deadline=r.sla_deadline_at,
                 )
                 r.last_notified_at = clock.now
 
@@ -263,11 +275,12 @@ async def _travel_stages(db: AsyncSession, clock: _Clock) -> None:
             continue
 
         if row.sla_deadline_at is not None and clock.reminder_due(row.last_notified_at):  # none for "No SLA"
-            await _send(
+            clock.remind(
                 recipients, f"Reminder: {ref} is waiting for your approval",
                 f"Travel request {ref} ({row.stage_label}) is still waiting on you."
                 f"{_deadline_sentence(row.sla_deadline_at)}",
-                link, NotificationCategory.APPROVAL_REQUIRED.value, db,
+                link, NotificationCategory.APPROVAL_REQUIRED.value,
+                ref=ref, kind="Travel request", step=row.stage_label, deadline=row.sla_deadline_at,
             )
             row.last_notified_at = clock.now
 
@@ -339,10 +352,11 @@ async def _travel_change_stages(db: AsyncSession, clock: _Clock) -> None:
             continue
 
         if row.sla_deadline_at is not None and clock.reminder_due(row.last_notified_at):  # none for "No SLA"
-            await _send(
+            clock.remind(
                 recipients, f"Reminder: {ref} is waiting for your approval",
                 f"{ref} ({row.stage_label}) is still waiting on you.{_deadline_sentence(row.sla_deadline_at)}",
-                link, NotificationCategory.APPROVAL_REQUIRED.value, db,
+                link, NotificationCategory.APPROVAL_REQUIRED.value,
+                ref=ref, kind="Trip change", step=row.stage_label, deadline=row.sla_deadline_at,
             )
             row.last_notified_at = clock.now
 
@@ -414,11 +428,12 @@ async def _relocation_stages(db: AsyncSession, clock: _Clock) -> None:
             continue
 
         if row.sla_deadline_at is not None and clock.reminder_due(row.last_notified_at):  # none for "No SLA"
-            await _send(
+            clock.remind(
                 recipients, f"Reminder: {ref} is waiting for your approval",
                 f"Relocation request {ref} ({row.stage_label}) is still waiting on you."
                 f"{_deadline_sentence(row.sla_deadline_at)}",
-                link, NotificationCategory.APPROVAL_REQUIRED.value, db,
+                link, NotificationCategory.APPROVAL_REQUIRED.value,
+                ref=ref, kind="Relocation request", step=row.stage_label, deadline=row.sla_deadline_at,
             )
             row.last_notified_at = clock.now
 
@@ -502,12 +517,40 @@ async def _exception_steps(db: AsyncSession, clock: _Clock) -> None:
             continue
 
         if step.sla_deadline_at is not None and clock.reminder_due(step.last_notified_at):  # none for "No SLA"
-            await _send(
+            clock.remind(
                 await recipients_for(step.required_role), f"Reminder: {ref} has an exception waiting for you",
                 f"The {what} is still waiting on you.{_deadline_sentence(step.sla_deadline_at)}",
-                "/hr/exceptions", NotificationCategory.EXCEPTION.value, db,
+                "/hr/exceptions", NotificationCategory.EXCEPTION.value,
+                ref=ref, kind="Exception", step=role_label, deadline=step.sla_deadline_at,
             )
             step.last_notified_at = clock.now
+
+
+async def _send_reminders(clock: _Clock, db: AsyncSession) -> None:
+    """Today's reminders, each person's together: one in-app notice and one email listing every
+    request waiting on them. Someone with a single one gets that request's own reminder."""
+    from app.models.auth import User
+    from app.services.approval_digest_email import PENDING_APPROVALS_LINK, build_approval_digest_email
+
+    for user_id, items in clock.reminders.items():
+        # The same request can be due twice for one person (two of its steps open to them).
+        items = list({(i["ref"], i["kind"], i["step"]): i for i in items}.values())
+        if len(items) == 1:
+            only = items[0]
+            await create_notification(
+                user_id=user_id, title=only["title"], body=only["body"], link=only["link"],
+                category=only["category"], db=db,
+            )
+            continue
+        subject, text, html = build_approval_digest_email(items, clock.now)
+        heading = text.split("\n", 1)[0]
+        refs = ", ".join(i["ref"] for i in items[:3]) + (f" and {len(items) - 3} more" if len(items) > 3 else "")
+        await create_notification(
+            user_id=user_id, title=f"Reminder: {heading}", body=f"Still waiting on you: {refs}.",
+            link=PENDING_APPROVALS_LINK, category=NotificationCategory.APPROVAL_REQUIRED.value, db=db,
+            send_email=False,
+        )
+        queue_email(await db.get(User, user_id), subject, text, html)
 
 
 async def monitor_slas(db: AsyncSession) -> None:
@@ -517,12 +560,16 @@ async def monitor_slas(db: AsyncSession) -> None:
     await _travel_change_stages(db, clock)
     await _relocation_stages(db, clock)
     await _exception_steps(db, clock)
+    await _send_reminders(clock, db)
     await db.commit()
 
 
 if __name__ == "__main__":
     async def main():
+        from app.services.notification_service import send_waiting_emails
+
         async with AsyncSessionLocal() as db:
             await monitor_slas(db)
+        await send_waiting_emails()
 
     asyncio.run(main())

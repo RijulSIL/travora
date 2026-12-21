@@ -2,7 +2,7 @@ import enum
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, func
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -145,7 +145,7 @@ class ExceptionRequest(Base):
     # expense's amount is unchanged — otherwise the employee is asked for a fresh reason.
     expense_category_name: Mapped[str | None] = mapped_column(String(128))
     claimed_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default=ExceptionRequestStatus.PENDING.value)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default=ExceptionRequestStatus.PENDING.value, index=True)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime)
     decided_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     decision_comment: Mapped[str | None] = mapped_column(Text)
@@ -242,6 +242,8 @@ class NotificationTemplate(Base):
 
 class Notification(Base):
     __tablename__ = "notifications"
+    # The bell: one person's unread notifications.
+    __table_args__ = (Index("ix_notifications_user_read", "user_id", "is_read"),)
 
     sqlid: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)

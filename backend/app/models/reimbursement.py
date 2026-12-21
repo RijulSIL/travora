@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -143,6 +144,8 @@ class GstinValidationCache(Base):
 
 class ClaimDraft(Base):
     __tablename__ = "claim_drafts"
+    # Approval queues and the sidebar counts look claims up by status and current step.
+    __table_args__ = (Index("ix_claim_drafts_status_stage", "status", "current_approval_stage"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     employee_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)

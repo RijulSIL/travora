@@ -40,7 +40,7 @@ class RelocationRequest(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     employee_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     source: Mapped[str] = mapped_column(String(32), nullable=False)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default=RelocationRequestStatus.PENDING.value)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default=RelocationRequestStatus.PENDING.value, index=True)
     origin_city: Mapped[str] = mapped_column(String(128), nullable=False)
     destination_city: Mapped[str] = mapped_column(String(128), nullable=False)
     # Amount to be approved (REQUESTED) or already approved (PRIOR_APPROVAL); claims are

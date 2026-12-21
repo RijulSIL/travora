@@ -306,7 +306,7 @@ export default function LandingPage() {
           <div
             className="absolute inset-0"
             style={{
-              backgroundImage: 'url(/hero_travel_image.png)',
+              backgroundImage: 'url(/hero_travel_image.webp)',
               backgroundSize: 'cover',
               backgroundPosition: 'center 35%'
             }}

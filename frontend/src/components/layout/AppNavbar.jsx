@@ -78,7 +78,13 @@ export default function AppNavbar({ onOpenSidebar }) {
 
   useEffect(() => {
     refresh();
-    const id = setInterval(refresh, 60000);
+    // Every minute while the tab is on screen (a tab in the background doesn't ask), and right away
+    // on coming back to it.
+    const ifOnScreen = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    const id = setInterval(ifOnScreen, 60000);
+    document.addEventListener('visibilitychange', ifOnScreen);
     // After an approval, rejection or any other change, the bell catches up too (not a minute later).
     let soon = null;
     const onChange = () => {
@@ -89,6 +95,7 @@ export default function AppNavbar({ onOpenSidebar }) {
     return () => {
       clearInterval(id);
       clearTimeout(soon);
+      document.removeEventListener('visibilitychange', ifOnScreen);
       window.removeEventListener(DATA_CHANGED_EVENT, onChange);
     };
   }, []);

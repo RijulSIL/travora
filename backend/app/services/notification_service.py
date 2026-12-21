@@ -1,4 +1,5 @@
 import asyncio
+import html
 import smtplib
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -16,8 +17,14 @@ from app.models.auth import User
 from app.models.claim_workflow import Notification
 
 
+def _addresses(value: str | list[str] | None) -> list[str]:
+    """One address or several, trimmed, blanks and repeats dropped, in order."""
+    items = [value] if isinstance(value, str) else list(value or [])
+    return list(dict.fromkeys(a.strip() for a in items if a and a.strip()))
+
+
 def send_email_sync(
-    to_email: str,
+    to_email: str | list[str],
     subject: str,
     body_text: str,
     body_html: str | None = None,
@@ -27,9 +34,15 @@ def send_email_sync(
     """
     Synchronous SMTP dispatch block. Returns whether the email went out (the simulator counts).
     If smtp_host is unset/empty or matches placeholder, functions in SIMULATOR mode.
+    `to_email` can be several addresses: one email, everyone in To (people of the same role get
+    the same email together, not one each — send_group_email).
     `bcc` addresses get it too but are never written into the message, so no recipient sees them.
     """
-    bcc = [address for address in (bcc or []) if address and address != to_email]
+    to = _addresses(to_email)
+    if not to:
+        return False
+    to_email = ", ".join(to)
+    bcc = [address for address in _addresses(bcc) if address not in to]
     host = settings.smtp_host
     if not host or host == "smtp.example.com" or "example.com" in host.lower():
         print("\n==================================================")
@@ -59,13 +72,15 @@ def send_email_sync(
     if body_html:
         alt.attach(MIMEText(body_html, "html"))
     else:
-        # Default simple template if none provided
+        # Default simple template if none provided. The text can hold what people typed (cities,
+        # project codes), so it's escaped, never read as HTML.
+        safe_text = html.escape(body_text).replace("\n", "<br>")
         simple_html = f"""
         <html>
         <body style="font-family: Arial, sans-serif; color: #333333; line-height: 1.6;">
             <div style="max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 8px;">
                 <h2 style="color: #116149; border-bottom: 2px solid #e2e8f0; padding-bottom: 10px;">Travora Notification</h2>
-                <p>{body_text}</p>
+                <p>{safe_text}</p>
                 <div style="margin-top: 30px; padding-top: 15px; border-top: 1px solid #e2e8f0; font-size: 12px; color: #718096;">
                     This is an automated system email. Please do not reply to this address.
                 </div>
@@ -105,7 +120,7 @@ def send_email_sync(
             if user and password and "dummy" not in user:
                 server.login(user, password)
 
-            server.sendmail(settings.smtp_from_email, [to_email, *bcc], msg.as_string())
+            server.sendmail(settings.smtp_from_email, [*to, *bcc], msg.as_string())
             extra = f" (+{len(bcc)} Bcc)" if bcc else ""
             print(f"[SMTP SUCCESS] Email successfully dispatched to {to_email}{extra}")
         return True
@@ -115,7 +130,7 @@ def send_email_sync(
 
 
 async def send_email_async(
-    to_email: str,
+    to_email: str | list[str],
     subject: str,
     body_text: str,
     body_html: str | None = None,
@@ -128,6 +143,81 @@ async def send_email_async(
     if bcc:
         return await asyncio.to_thread(send_email_sync, to_email, subject, body_text, body_html, attachments, bcc)
     return await asyncio.to_thread(send_email_sync, to_email, subject, body_text, body_html, attachments)
+
+
+async def send_group_email(
+    addresses: list[str],
+    subject: str,
+    body_text: str,
+    body_html: str | None = None,
+    attachments: list[dict] | None = None,
+) -> int:
+    """The same email to a group (every admin, every HRBP, an approver pool): one email with all of
+    them in To, not one each. Returns how many it reached (0 when it didn't go out)."""
+    to = _addresses(addresses)
+    if not to:
+        return 0
+    sent = await send_email_async(
+        to_email=to[0] if len(to) == 1 else to,
+        subject=subject,
+        body_text=body_text,
+        body_html=body_html,
+        attachments=attachments,
+    )
+    return len(to) if sent else 0
+
+
+# ---------------------------------------------------------------- one email per role, not per person
+
+# A notification often goes to everyone in a role at once (an approval step open to any HRBP or
+# anyone in Finance, a reminder to that pool, every HRBP told about a booking). Their emails are
+# identical, so they're sent as one with all of them in To: identical emails to people of the
+# same role, made within GROUP_EMAIL_WAIT_SECONDS of each other (one loop over the pool), join up.
+# People in different roles, or getting different text, still get their own email.
+GROUP_EMAIL_WAIT_SECONDS = 1.5
+_GROUP_EMAILS: dict[tuple, list[str]] = {}
+_GROUP_TASKS: set[asyncio.Task] = set()  # kept so a waiting send isn't garbage-collected
+
+
+def _queue_role_email(role: str, address: str, subject: str, text: str, html: str) -> None:
+    key = (id(asyncio.get_running_loop()), role, subject, text, html)
+    waiting = _GROUP_EMAILS.get(key)
+    if waiting is not None:
+        if address not in waiting:
+            waiting.append(address)
+        return
+    _GROUP_EMAILS[key] = [address]
+    task = asyncio.create_task(_send_role_email_later(key))
+    _GROUP_TASKS.add(task)
+    task.add_done_callback(_GROUP_TASKS.discard)
+
+
+async def _send_role_email_later(key: tuple) -> None:
+    await asyncio.sleep(GROUP_EMAIL_WAIT_SECONDS)
+    addresses = _GROUP_EMAILS.pop(key, [])
+    _loop, _role, subject, text, html = key
+    try:
+        await send_group_email(addresses, subject, text, html)
+    except Exception as e:  # noqa: BLE001 — a mail failure never breaks what made the notice
+        print(f"[SMTP DISPATCH WARNING] Could not send a notification email: {e}")
+
+
+def queue_email(user: User | None, subject: str, text: str, html: str) -> None:
+    """Emails `user` a moment later — together with anyone of the same role getting the very same
+    email (as create_notification does). Nothing when they have no email address."""
+    if user is not None and (user.email or "").strip():
+        _queue_role_email(_role_key(user), user.email.strip(), subject, text, html)
+
+
+async def send_waiting_emails() -> None:
+    """Waits for any emails still being gathered (at shutdown, or the end of a one-off job), so
+    none is lost when the event loop stops."""
+    if _GROUP_TASKS:
+        await asyncio.gather(*list(_GROUP_TASKS), return_exceptions=True)
+
+
+def _role_key(user: User) -> str:
+    return getattr(user.role, "value", None) or str(user.role)
 
 
 # The status pill on a notification email, by keywords in its title (first match wins): (label,
@@ -264,19 +354,25 @@ def send_turn_email_now(*, user_id: int, title: str, body: str | None, link: str
 
 
 async def send_held_turn_emails(entries: list[dict], db: AsyncSession) -> int:
-    """Sends held "your turn" emails as create_notification would have. Never raises."""
-    sent = 0
+    """Sends held "your turn" emails as create_notification would have: people of the same role
+    getting the same email share one. Returns how many people it reached. Never raises."""
+    groups: dict[tuple, list[str]] = {}
     for entry in entries:
         try:
             user = await db.get(User, entry["user_id"])
             if not (user and user.email):
                 continue
-            subject, text, html_content = build_notification_email(
+            email = build_notification_email(
                 title=entry["title"], body=entry["body"], link=entry["link"], category=entry["category"]
             )
-            if await send_email_async(to_email=user.email, subject=subject, body_text=text, body_html=html_content):
-                sent += 1
+            groups.setdefault((_role_key(user), *email), []).append(user.email)
         except Exception as e:  # noqa: BLE001 — one failed email never stops the others
+            print(f"[SMTP DISPATCH WARNING] Could not send a held approval email: {e}")
+    sent = 0
+    for (_role, subject, text, html_content), addresses in groups.items():
+        try:
+            sent += await send_group_email(addresses, subject, text, html_content)
+        except Exception as e:  # noqa: BLE001
             print(f"[SMTP DISPATCH WARNING] Could not send a held approval email: {e}")
     return sent
 
@@ -309,10 +405,9 @@ async def create_notification(
             subject, text, html_content = build_notification_email(
                 title=title, body=body, link=link, category=category
             )
-            # Fire and forget asynchronous call
-            asyncio.create_task(
-                send_email_async(to_email=user.email, subject=subject, body_text=text, body_html=html_content)
-            )
+            # Sent a moment later, in one email with anyone else of the same role getting the
+            # same notice (_queue_role_email).
+            _queue_role_email(_role_key(user), user.email, subject, text, html_content)
     except Exception as email_err:
         print(f"[SMTP DISPATCH WARNING] Could not trigger email notification: {email_err}")
 

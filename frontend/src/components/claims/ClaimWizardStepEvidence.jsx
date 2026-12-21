@@ -1,9 +1,11 @@
-import { Camera, Car, FileText, Search, UploadCloud } from 'lucide-react';
+import { Camera, Car, FileText, Search, Trash2, UploadCloud } from 'lucide-react';
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import useBodyScrollLock from '../../hooks/useBodyScrollLock';
+import { reimbursementApi } from '../../services/reimbursementApi';
 import { showToast } from '../../store/toastStore';
+import ConfirmDialog from '../ui/ConfirmDialog';
 import { billDate, billMatches, billName } from '../../utils/bills';
 import { Card, Note, StepActions, foreignAmount, inr } from './ClaimWizardShell';
 import { BILL_ACCEPT } from './useBillUploads';
@@ -109,6 +111,8 @@ export default function ClaimWizardStepEvidence({
   onUploadFiles,
   // Called with the invoice as saved when it's reviewed here (status, amount may have changed).
   onInvoiceReviewed,
+  // Called with an invoice's id once it's deleted here; leave it out to offer no Delete.
+  onInvoiceDeleted,
   onBack,
   onNext,
   busy = false,
@@ -136,6 +140,9 @@ export default function ClaimWizardStepEvidence({
   const [touch] = useState(isTouchDevice);
   const upload = uploading || null;
   const [showVehicleErrors, setShowVehicleErrors] = useState(false);
+  // The bill being deleted (asked to confirm first), reviewed or not.
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
   const hasVehicleTrips = Boolean(onVehicleTripsChange && vehicleRates);
 
   useEffect(() => {
@@ -213,6 +220,25 @@ export default function ClaimWizardStepEvidence({
       return;
     }
     onNext();
+  };
+
+  // A bill on this claim's saved draft is taken off it first (the server won't delete a bill a
+  // draft holds); on a sent-back claim the server takes it off itself.
+  const onDraft = (invoice) => Boolean(invoice?.linked_claim_id) && invoice.linked_claim_status === 'DRAFT';
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      if (onDraft(deleteTarget)) await reimbursementApi.releaseInvoiceFromDraft(deleteTarget.id);
+      await reimbursementApi.deleteInvoice(deleteTarget.id);
+      onInvoiceDeleted(deleteTarget.id);
+      showToast('Invoice deleted', 'success');
+      setDeleteTarget(null);
+    } catch (err) {
+      showToast(err?.response?.data?.detail || 'Could not delete this invoice.', 'error');
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const onSaved = (invoice) => {
@@ -337,10 +363,17 @@ export default function ClaimWizardStepEvidence({
                     e.stopPropagation();
                     startRun([invoice.id], 'single');
                   };
+                  const askDelete = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDeleteTarget(invoice);
+                  };
                   return (
                     <label
                       key={invoice.id}
-                      className={`grid cursor-pointer grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-3 rounded-xl border px-3 py-2.5 ${
+                      className={`grid cursor-pointer ${
+                        onInvoiceDeleted ? 'grid-cols-[18px_minmax(0,1fr)_auto_auto]' : 'grid-cols-[18px_minmax(0,1fr)_auto]'
+                      } items-center gap-3 rounded-xl border px-3 py-2.5 ${
                         isOn ? (reviewed ? 'border-brand bg-brand/[0.04]' : 'border-amber-300 bg-amber-50/40') : 'border-slate-200 hover:bg-slate-50/70'
                       }`}
                     >
@@ -384,6 +417,18 @@ export default function ClaimWizardStepEvidence({
                         <div className="font-mono text-[13px] font-semibold tabular-nums text-ink">{inr(invoice.total_amount)}</div>
                         {foreign ? <div className="text-[11px] font-semibold text-slate-500">from {foreign}</div> : null}
                       </div>
+                      {onInvoiceDeleted ? (
+                        <button
+                          type="button"
+                          onClick={askDelete}
+                          disabled={Boolean(upload)}
+                          aria-label={`Delete ${billName(invoice)}`}
+                          title="Delete this invoice"
+                          className="-mr-1 grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600 focus-visible:bg-red-50 focus-visible:text-red-600 disabled:opacity-40"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      ) : null}
                     </label>
                   );
                 })}
@@ -422,6 +467,24 @@ export default function ClaimWizardStepEvidence({
         title={upload ? 'Wait for the bill to finish uploading' : undefined}
         onSaveDraft={onSaveDraft ? () => vehicleTripsReady() && onSaveDraft() : undefined}
         savingDraft={savingDraft}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete this invoice?"
+        description={
+          deleteTarget
+            ? `“${billName(deleteTarget)}” (${deleteTarget.original_filename}) will be permanently removed${
+                deleteTarget.linked_claim_id ? ' and taken off this claim' : ''
+              }. This can’t be undone.`
+            : ''
+        }
+        confirmLabel={deleting ? 'Deleting…' : 'Delete'}
+        busy={deleting}
+        onConfirm={confirmDelete}
+        onCancel={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
       />
 
       {run ? (

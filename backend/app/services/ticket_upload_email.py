@@ -320,6 +320,16 @@ async def _send(to: str, subject: str, text: str, html: str, attachments=None) -
         return False
 
 
+async def _send_hrbps(addresses: list[str], subject: str, text: str, html: str) -> int:
+    from app.services.notification_service import send_group_email
+
+    try:
+        return await send_group_email(addresses, f"[Travora] {subject}", text, html)
+    except Exception as e:  # noqa: BLE001 — a failed email never stops the others
+        logger.exception("Failed to email the HRBPs about a ticket: %s", e)
+        return 0
+
+
 async def email_ticket_uploaded(
     *,
     request_id: int,
@@ -384,8 +394,8 @@ async def email_ticket_uploaded(
                 legs_left=legs_left,
                 replaced=replaced,
             )
-            for address in await hrbp_email_addresses(db):
-                sends.append(("hrbps", _send(address, subject, text, html)))
+            # One email, every HRBP in To.
+            sends.append(("hrbps", _send_hrbps(await hrbp_email_addresses(db), subject, text, html)))
             if agent_email:
                 subject, text, html = build_agent_ticket_email(
                     reference=reference,

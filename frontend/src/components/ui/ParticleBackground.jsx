@@ -15,7 +15,11 @@ export default function ParticleBackground() {
     };
 
     setCanvasSize();
-    window.addEventListener("resize", setCanvasSize);
+
+    // Phones and anyone who asked for less motion get the dots drawn once and left still: a
+    // full-screen canvas redrawn 60 times a second costs battery on every page.
+    const still =
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches || window.matchMedia?.("(max-width: 767px)").matches;
 
     // Particle class
     class Particle {
@@ -58,23 +62,36 @@ export default function ParticleBackground() {
     }
 
     let animationFrameId;
+    let lastFrame = 0;
 
-    const animate = () => {
-      if (!ctx) return;
+    const drawAll = (move) => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-
       for (const particle of particles) {
-        particle.update();
+        if (move) particle.update();
         particle.draw();
       }
+    };
 
+    // The dots drift slowly, so 30 frames a second looks the same as 60 for half the work.
+    const animate = (now) => {
+      if (now - lastFrame >= 33) {
+        lastFrame = now;
+        drawAll(true);
+      }
       animationFrameId = requestAnimationFrame(animate);
     };
 
-    animate();
+    const onResize = () => {
+      setCanvasSize();
+      if (still) drawAll(false);
+    };
+    window.addEventListener("resize", onResize);
+
+    if (still) drawAll(false);
+    else animationFrameId = requestAnimationFrame(animate);
 
     return () => {
-      window.removeEventListener("resize", setCanvasSize);
+      window.removeEventListener("resize", onResize);
       cancelAnimationFrame(animationFrameId);
     };
   }, []);

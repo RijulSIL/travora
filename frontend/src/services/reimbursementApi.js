@@ -180,6 +180,22 @@ export const reimbursementApi = {
   claimTimeline: (claimId) => api.get(`claims/${claimId}/timeline`),
   pendingApprovals: () => api.get('claims/pending-approvals'),
   approvalChain: (claimId) => api.get(`claims/${claimId}/approval-chain`),
+  /** Many claims' approval chains at once, as { [claimId]: chain } — one request per 100 claims
+   * instead of one per claim. A claim that couldn't be loaded is simply missing. */
+  approvalChains: async (claimIds) => {
+    const ids = [...new Set(claimIds)];
+    const chunks = [];
+    for (let i = 0; i < ids.length; i += 100) chunks.push(ids.slice(i, i + 100));
+    const parts = await Promise.all(
+      chunks.map((chunk) =>
+        api
+          .get('claims/batch/approval-chains', { params: { ids: chunk.join(',') } })
+          .then((res) => res.data || {})
+          .catch(() => ({})),
+      ),
+    );
+    return Object.assign({}, ...parts);
+  },
   approveClaim: (claimId, payload) => api.post(`claims/${claimId}/approve`, payload ?? {}),
   sendBackClaim: (claimId, payload) => api.post(`claims/${claimId}/send-back`, payload),
   rejectClaim: (claimId, payload) => api.post(`claims/${claimId}/reject`, payload),

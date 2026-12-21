@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, GripVertical, Plus, Search, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Banknote, GripVertical, Lock, Plus, Search, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
 import { Pill } from '../../components/approvals/ApprovalQueueParts';
@@ -318,7 +318,9 @@ export default function WorkflowConfig() {
   const changeList = (fn) =>
     update((draft) => {
       const current = STAGE_FLOWS.includes(sel) ? structuredClone(stagesOf(sel)) : chainOf(sel);
-      writeList(draft, sel, fn(current));
+      const next = fn(current);
+      // On Claims the Finance step is the payment: it's shown as the closing card and always kept last.
+      writeList(draft, sel, sel === 'CLAIMS' ? [...next.filter((s) => s.route_role !== 'FINANCE'), ...next.filter((s) => s.route_role === 'FINANCE')] : next);
       return draft;
     });
 
@@ -480,11 +482,73 @@ export default function WorkflowConfig() {
       if (sel === 'CEO_REQUESTS' && CEO_ROUTE_EXCLUDED_ROLES.has(r)) return false;
       // Travel routes: admins are emailed about trips instead of approving them.
       if (NO_ADMIN_FLOWS.has(sel) && r === 'ADMIN') return false;
+      // Claims: Finance is the fixed payment card, not a role for another step (unless it's missing).
+      if (sel === 'CLAIMS' && r === 'FINANCE' && !noFinance) return false;
       return r === DEPARTMENT_HEAD ? headFlow !== null : !roleEligible || roleEligible.has(r);
     });
   const noFinance = sel === 'CLAIMS' && !list.some((s) => s.route_role === 'FINANCE');
   const noName = stageBased && list.some((s) => !String(s.label || '').trim());
   const headSteps = list.filter((s) => s.route_role === DEPARTMENT_HEAD).length;
+  // A step's time to act: hours (× sets No SLA), or No SLA (+ puts 48 hours back).
+  const slaField = (step, i) =>
+    step.sla_hours === null && !isPolicy ? (
+      // "No SLA": they take as long as they need — never passed on, no reminders.
+      <button
+        type="button"
+        aria-label={`Step ${i + 1} has no SLA. Add one`}
+        title={canEdit ? 'Add an SLA to this step' : undefined}
+        className={`${FIELD} col-start-2 flex items-center justify-between gap-1.5 border-dashed font-semibold text-slate-500 enabled:hover:border-brand/40 enabled:hover:text-ink sm:col-start-auto`}
+        disabled={!canEdit}
+        onClick={() =>
+          changeList((l) => {
+            l[i] = { ...l[i], sla_hours: 48 };
+            return l;
+          })
+        }
+      >
+        No SLA
+        {canEdit ? <Plus size={13} className="shrink-0 text-slate-400" /> : null}
+      </button>
+    ) : (
+      <div className="relative col-start-2 block sm:col-start-auto">
+        <input
+          type="number"
+          min="1"
+          aria-label={`Step ${i + 1} working hours to act`}
+          className={`${FIELD} ${canEdit && !isPolicy ? 'pr-[78px]' : 'pr-14'} text-right`}
+          disabled={!canEdit || isPolicy}
+          value={step.sla_hours ?? 48}
+          onChange={(e) =>
+            changeList((l) => {
+              const n = Number(e.target.value);
+              l[i] = { ...l[i], sla_hours: Number.isFinite(n) && n >= 1 ? Math.floor(n) : l[i].sla_hours };
+              return l;
+            })
+          }
+        />
+        <span
+          className={`pointer-events-none absolute top-1/2 -translate-y-1/2 text-[11px] font-semibold text-slate-400 ${canEdit && !isPolicy ? 'right-8' : 'right-2.5'}`}
+        >
+          work hrs
+        </span>
+        {canEdit && !isPolicy ? (
+          <button
+            type="button"
+            aria-label={`Remove the SLA from step ${i + 1}`}
+            title="No SLA: they take as long as they need"
+            className="absolute right-1 top-1/2 grid h-6 w-6 -translate-y-1/2 place-items-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+            onClick={() =>
+              changeList((l) => {
+                l[i] = { ...l[i], sla_hours: null };
+                return l;
+              })
+            }
+          >
+            <X size={12} />
+          </button>
+        ) : null}
+      </div>
+    );
 
   return (
     <section className={`flex flex-col gap-3.5 ${changes.length && canEdit ? 'pb-24' : ''}`}>
@@ -641,6 +705,7 @@ export default function WorkflowConfig() {
                 </div>
                 <ol className={`flex flex-col ${exceptionFlowOff ? 'opacity-50' : ''}`}>
                   {list.map((step, i) => {
+                    if (sel === 'CLAIMS' && step.route_role === 'FINANCE') return null; // shown as the payment card below
                     const head = step.route_role === DEPARTMENT_HEAD;
                     const dropLine = <span aria-hidden className="my-0.5 block h-[3px] rounded-full bg-brand" />;
                     return (
@@ -739,64 +804,7 @@ export default function WorkflowConfig() {
                               </option>
                             ))}
                           </select>
-                          {step.sla_hours === null && !isPolicy ? (
-                            // "No SLA": they take as long as they need — never passed on, no reminders.
-                            <button
-                              type="button"
-                              aria-label={`Step ${i + 1} has no SLA. Add one`}
-                              title={canEdit ? 'Add an SLA to this step' : undefined}
-                              className={`${FIELD} col-start-2 flex items-center justify-between gap-1.5 border-dashed font-semibold text-slate-500 enabled:hover:border-brand/40 enabled:hover:text-ink sm:col-start-auto`}
-                              disabled={!canEdit}
-                              onClick={() =>
-                                changeList((l) => {
-                                  l[i] = { ...l[i], sla_hours: 48 };
-                                  return l;
-                                })
-                              }
-                            >
-                              No SLA
-                              {canEdit ? <Plus size={13} className="shrink-0 text-slate-400" /> : null}
-                            </button>
-                          ) : (
-                            <div className="relative col-start-2 block sm:col-start-auto">
-                              <input
-                                type="number"
-                                min="1"
-                                aria-label={`Step ${i + 1} working hours to act`}
-                                className={`${FIELD} ${canEdit && !isPolicy ? 'pr-[78px]' : 'pr-14'} text-right`}
-                                disabled={!canEdit || isPolicy}
-                                value={step.sla_hours ?? 48}
-                                onChange={(e) =>
-                                  changeList((l) => {
-                                    const n = Number(e.target.value);
-                                    l[i] = { ...l[i], sla_hours: Number.isFinite(n) && n >= 1 ? Math.floor(n) : l[i].sla_hours };
-                                    return l;
-                                  })
-                                }
-                              />
-                              <span
-                                className={`pointer-events-none absolute top-1/2 -translate-y-1/2 text-[11px] font-semibold text-slate-400 ${canEdit && !isPolicy ? 'right-8' : 'right-2.5'}`}
-                              >
-                                work hrs
-                              </span>
-                              {canEdit && !isPolicy ? (
-                                <button
-                                  type="button"
-                                  aria-label={`Remove the SLA from step ${i + 1}`}
-                                  title="No SLA: they take as long as they need"
-                                  className="absolute right-1 top-1/2 grid h-6 w-6 -translate-y-1/2 place-items-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                                  onClick={() =>
-                                    changeList((l) => {
-                                      l[i] = { ...l[i], sla_hours: null };
-                                      return l;
-                                    })
-                                  }
-                                >
-                                  <X size={12} />
-                                </button>
-                              ) : null}
-                            </div>
-                          )}
+                          {slaField(step, i)}
                           {canEdit ? (
                             <span className="col-start-2 flex gap-1 sm:col-start-auto">
                               <button
@@ -817,7 +825,7 @@ export default function WorkflowConfig() {
                                 type="button"
                                 aria-label={`Move step ${i + 1} down`}
                                 className={`${BTN_SM} w-7 px-0`}
-                                disabled={i === list.length - 1}
+                                disabled={i === list.length - 1 || (sel === 'CLAIMS' && list[i + 1]?.route_role === 'FINANCE')}
                                 onClick={() =>
                                   changeList((l) => {
                                     [l[i], l[i + 1]] = [l[i + 1], l[i]];
@@ -847,6 +855,66 @@ export default function WorkflowConfig() {
                           ) : null}
                         </div>
                         {dragFrom !== null && i === list.length - 1 && dropAt === list.length && dragFrom !== list.length - 1 ? dropLine : null}
+                      </li>
+                    );
+                  })}
+                  {(sel === 'CLAIMS' ? list.map((s, i) => (s.route_role === 'FINANCE' ? i : -1)).filter((i) => i >= 0) : sel === CLAIM_EXCEPTION_FLOW || sel === 'CEO_REQUESTS' ? [null] : []).map((fi) => {
+                    // The payment card. On Claims it IS the route's Finance step (READY_FOR_PAYMENT): always
+                    // last, name and time editable, never removed or moved. On Claim exceptions and the CEO's
+                    // route it isn't a step admins set: the claim then opens at the Claims route's Finance step
+                    // (release_claim_to_finance / _ceo_claim_stage_defs) to be paid.
+                    const step = fi === null ? null : list[fi];
+                    return (
+                      <li
+                        key={`pay-${sel}-${cat}-${fi}`}
+                        className="flex flex-col"
+                        aria-label={step ? 'Finance payment step. It is always last.' : "Then Finance pays the claim. This happens on its own and isn't a step you set here."}
+                      >
+                        {list.length > (step ? 1 : 0) ? <span aria-hidden className="ml-[34px] h-3.5 w-0.5 bg-slate-200" /> : null}
+                        <div className="flex flex-col gap-2.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-2.5 py-[9px]">
+                          <div className="flex items-center gap-2.5">
+                            <span className="flex w-12 shrink-0 items-center gap-0.5">
+                              <span className="w-4" />
+                              <span className="grid h-7 w-7 place-items-center rounded-full bg-slate-200 text-slate-600">
+                                <Banknote size={14} />
+                              </span>
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                                <span className="text-sm font-bold text-ink">Then Finance pays it</span>
+                                <span className="flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-500">
+                                  <Lock size={11} />
+                                  {step ? 'Always last' : 'Automatic'}
+                                </span>
+                              </span>
+                              <span className="mt-0.5 block text-xs text-slate-500">
+                                {step
+                                  ? 'The claim goes to the Payment Queue and Finance pays it there. This step is always last and can’t be removed; you can rename it or change its time.'
+                                  : sel === 'CEO_REQUESTS'
+                                    ? "After the last step, the CEO's claims go to the Payment Queue (their trips go to the travel agent instead). The payment time is the Finance step's on the Claims route."
+                                    : "Goes to the Payment Queue once the last approver accepts every exception. The payment time is the Finance step's on the Claims route."}
+                              </span>
+                            </span>
+                          </div>
+                          {step ? (
+                            <div className="grid gap-2.5 sm:ml-[58px] sm:grid-cols-[minmax(0,1fr)_148px]">
+                              <input
+                                aria-label="Payment step name"
+                                className={FIELD}
+                                placeholder="Step name"
+                                disabled={!canEdit}
+                                value={step.label ?? ''}
+                                onChange={(e) =>
+                                  changeList((l) => {
+                                    l[fi] = { ...l[fi], label: e.target.value };
+                                    return l;
+                                  })
+                                }
+                              />
+                              <div>{slaField(step, fi)}</div>
+                            </div>
+                          ) : null}
+                        </div>
                       </li>
                     );
                   })}

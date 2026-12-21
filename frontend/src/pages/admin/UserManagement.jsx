@@ -1025,7 +1025,7 @@ export default function UserManagement() {
             <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
             <input className={`${FILTER} w-full pl-8`} placeholder="Search name, email or employee ID" value={query} onChange={(e) => setQuery(e.target.value)} />
           </label>
-          <select aria-label="Role" className={`${FILTER} min-w-0 flex-1 sm:w-auto sm:flex-none`} value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
+          <select aria-label="Role" className={`${FILTER} min-w-0 grow basis-[calc(50%-4px)] sm:w-auto sm:grow-0 sm:basis-auto`} value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
             <option value="">Any role</option>
             {ROLES.map((r) => (
               <option key={r} value={r}>
@@ -1033,12 +1033,12 @@ export default function UserManagement() {
               </option>
             ))}
           </select>
-          <select aria-label="Manager" className={`${FILTER} min-w-0 flex-1 sm:w-auto sm:flex-none`} value={managerFilter} onChange={(e) => setManagerFilter(e.target.value)}>
+          <select aria-label="Manager" className={`${FILTER} min-w-0 grow basis-[calc(50%-4px)] sm:w-auto sm:grow-0 sm:basis-auto`} value={managerFilter} onChange={(e) => setManagerFilter(e.target.value)}>
             <option value="">Managers and others</option>
             <option value="yes">Managers only</option>
             <option value="no">Not managers</option>
           </select>
-          <select aria-label="Department" className={`${FILTER} min-w-0 flex-1 sm:w-auto sm:flex-none`} value={deptFilter} onChange={(e) => setDeptFilter(e.target.value)}>
+          <select aria-label="Department" className={`${FILTER} min-w-0 grow basis-[calc(50%-4px)] sm:w-auto sm:grow-0 sm:basis-auto`} value={deptFilter} onChange={(e) => setDeptFilter(e.target.value)}>
             <option value="">Any department</option>
             {departments.map((d) => (
               <option key={d} value={d}>
@@ -1046,7 +1046,7 @@ export default function UserManagement() {
               </option>
             ))}
           </select>
-          <select aria-label="Impact level" className={`${FILTER} w-full sm:w-auto`} value={levelFilter} onChange={(e) => setLevelFilter(e.target.value)}>
+          <select aria-label="Policy level" className={`${FILTER} min-w-0 grow basis-[calc(50%-4px)] sm:w-auto sm:grow-0 sm:basis-auto`} value={levelFilter} onChange={(e) => setLevelFilter(e.target.value)}>
             <option value="">Any level</option>
             {levelsInForce.map((l) => (
               <option key={l.id} value={String(l.id)}>

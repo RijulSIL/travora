@@ -1,3 +1,4 @@
+import logging
 from datetime import date
 from decimal import Decimal
 
@@ -115,12 +116,9 @@ async def upload_invoice(
         # to the employee as-is — only unexpected failures become a 500.
         raise
     except Exception as e:
-        import traceback
-        print("="*50)
-        print(f"UPLOAD ERROR: {e}")
-        traceback.print_exc()
-        print("="*50)
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        # The details go to the server log, not to the browser (they can name internal paths).
+        logging.getLogger(__name__).exception("Invoice upload failed")
+        raise HTTPException(status_code=500, detail="The bill couldn't be uploaded. Please try again.") from e
 
 
 @router.get(

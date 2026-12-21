@@ -940,6 +940,10 @@ export default function TravelClaimWizard({ relocation = false }) {
           }
           onUploadFiles={uploadBills}
           onInvoiceReviewed={onInvoiceReviewed}
+          onInvoiceDeleted={(invoiceId) => {
+            setInvoices((prev) => prev.filter((item) => item.id !== invoiceId));
+            setSelectedInvoiceIds((prev) => prev.filter((item) => item !== invoiceId));
+          }}
           uploading={uploadingInvoice}
           busy={saving}
           onBack={() => setCurrentStep(1)}

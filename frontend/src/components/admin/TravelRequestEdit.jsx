@@ -17,8 +17,8 @@ import { ChangeList, EditHistory, REASON_MIN, ReasonAndProof, apiError } from '.
 
 /*
  * For whoever may edit requests (IT Admin by default, edit_requests): on an opened trip in All
- * Requests, change someone's travel request until it's fully booked (admin_edit_service on the
- * server). The request keeps its status and approval route, and nobody is emailed: the traveller
+ * Requests, change someone's travel request at any stage (fully booked too) until 30 days after its
+ * last travel date; not once rejected or cancelled (admin_edit_service on the server). The request keeps its status and approval route, and nobody is emailed: the traveller
  * gets a notification in Travora, and the travel agent's and the admins' links list the change.
  *
  * Who books each leg (the company or the traveller) can be switched either way while that leg isn't
@@ -34,7 +34,6 @@ import { ChangeList, EditHistory, REASON_MIN, ReasonAndProof, apiError } from '.
  * else sees "Edited by IT Admin with permission" and which fields changed.
  */
 
-const EDITABLE = ['PENDING', 'PENDING_EXCEPTION', 'APPROVED', 'PARTIALLY_BOOKED'];
 const TRIP_TYPES = [
   { value: 'ONE_WAY', label: 'One way' },
   { value: 'ROUND_TRIP', label: 'Round trip' },
@@ -115,8 +114,19 @@ export default function TravelRequestEdit({ row, onEdited }) {
   const canEdit = useAuthStore((s) => hasPermission(s.profile?.permissions, 'edit_requests'));
   const myId = useAuthStore((s) => s.profile?.user_id ?? s.user?.id);
   const [open, setOpen] = useState(false);
-  const shown = canEdit && row.kind === 'travel' && row.employeeUserId !== myId && EDITABLE.includes(row.status);
-  if (!shown) return null;
+  if (!canEdit || row.kind !== 'travel' || row.employeeUserId === myId) return null;
+  // The server says whether it can still be edited (any stage but rejected or cancelled, until 30
+  // days after its last travel date) and, if not, why.
+  const blocked = row.adminEditBlocked;
+  if (blocked) {
+    // Only the time limit is worth saying: a rejected or cancelled trip is plainly done with.
+    if (!String(blocked).startsWith('ended on')) return null;
+    return (
+      <p className="mt-3 flex items-center gap-1.5 rounded-[12px] border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[12px] text-slate-500">
+        <Lock size={12} className="shrink-0" /> Can&apos;t be edited any more: it {blocked}.
+      </p>
+    );
+  }
   return (
     <section aria-label="Edit travel request" className="mt-3 overflow-hidden rounded-[14px] border border-indigo-200 bg-white">
       <button
@@ -126,7 +136,7 @@ export default function TravelRequestEdit({ row, onEdited }) {
         className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-3 text-left hover:bg-indigo-50/50"
       >
         <span className="text-[12.5px] text-slate-600">
-          <b className="text-indigo-700">Edit travel request</b> · change it until it&apos;s booked; it keeps its approvals, and only a switch of who books it emails the admins
+          <b className="text-indigo-700">Edit travel request</b> · change it until 30 days after the trip ends; booked tickets stay as booked, it keeps its approvals, and only a switch of who books it emails the admins
         </span>
         <span className="text-[12px] font-bold text-indigo-700">{open ? 'Hide' : 'Edit…'}</span>
       </button>

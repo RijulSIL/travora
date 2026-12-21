@@ -75,16 +75,18 @@ async def download_my_id_proof(
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     """The ID copy saved on your own profile."""
+    from app.core import storage as file_storage
     from app.services.travel_id_proof_service import read_id_proof
 
     user = await db.get(User, int(claims["sub"]))
     content = await read_id_proof(user.id, user.id_proof_ref) if user else None
     if content is None:
         raise HTTPException(status_code=404, detail="No ID is saved on your profile")
-    return Response(
-        content=content,
+    return file_storage.file_response(
+        content,
         media_type=user.id_proof_content_type or "application/octet-stream",
-        headers={"Content-Disposition": f'inline; filename="{user.id_proof_filename or user.id_proof_ref}"'},
+        filename=user.id_proof_filename or user.id_proof_ref,
+        inline=True,
     )
 
 

@@ -384,18 +384,15 @@ async def admin_email_addresses(db: AsyncSession) -> list[str]:
 
 
 async def _send_to_admins(db: AsyncSession, subject: str, text: str, html: str, attachments=None) -> int:
-    from app.services.notification_service import send_email_async
+    """One email with every admin in To. Returns how many admins it reached."""
+    from app.services.notification_service import send_group_email
 
-    sent = 0
-    for address in await admin_email_addresses(db):
-        try:
-            if await send_email_async(
-                to_email=address, subject=f"[Travora] {subject}", body_text=text, body_html=html, attachments=attachments
-            ):
-                sent += 1
-        except Exception as e:  # noqa: BLE001 — one admin's mail failing never stops the others
-            logger.exception("Failed to email admin %s: %s", address, e)
-    return sent
+    addresses = await admin_email_addresses(db)
+    try:
+        return await send_group_email(addresses, f"[Travora] {subject}", text, html, attachments)
+    except Exception as e:  # noqa: BLE001 — a mail failure never undoes what it's about
+        logger.exception("Failed to email the admins (%s): %s", ", ".join(addresses), e)
+        return 0
 
 
 async def _approved_by(travel_request_id: int, db: AsyncSession) -> list[str]:

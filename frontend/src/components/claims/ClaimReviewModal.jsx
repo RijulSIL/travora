@@ -355,7 +355,7 @@ export default function ClaimReviewModal({ claimId, onClose }) {
                       />
                     </div>
                   ) : null}
-                  <ClaimInvoiceList invoices={linkedInvoices} />
+                  <ClaimInvoiceList invoices={linkedInvoices} employeeName={claim.employee_name} />
                   {claim.vehicle_trips?.length ? (
                     <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-3">
                       <VehicleTripsList trips={claim.vehicle_trips} />

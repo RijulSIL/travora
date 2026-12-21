@@ -83,7 +83,7 @@ async def build_expense_limits_workbook(policy_version_id: int, db: AsyncSession
     )
 
     output = io.BytesIO()
-    wb = xlsxwriter.Workbook(output, {"in_memory": True})
+    wb = xlsxwriter.Workbook(output, {"in_memory": True, "strings_to_formulas": False})
     title = wb.add_format({"bold": True, "font_size": 14})
     muted = wb.add_format({"font_color": "#64748B"})
     head = wb.add_format(

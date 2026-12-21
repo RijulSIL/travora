@@ -252,6 +252,35 @@ async def approval_chain(
     return await get_approval_chain(claim, db)
 
 
+MAX_BATCH_CHAINS = 100
+
+
+@router.get("/batch/approval-chains")
+async def approval_chains(
+    ids: str,
+    claims: dict = Depends(get_current_claims),
+    db: AsyncSession = Depends(get_db),
+) -> dict[int, dict]:
+    """Several claims' approval chains in one request (My Claims, Team Claims and Home list many
+    claims at once): `ids` is a comma-separated list, at most 100. Same check as the single
+    /{claim_id}/approval-chain; a claim the caller can't see is left out, not an error."""
+    try:
+        claim_ids = list(dict.fromkeys(int(part) for part in ids.split(",") if part.strip()))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="ids must be claim numbers separated by commas") from exc
+    if len(claim_ids) > MAX_BATCH_CHAINS:
+        raise HTTPException(status_code=422, detail=f"At most {MAX_BATCH_CHAINS} claims at a time")
+    viewer_id = int(claims["sub"])
+    chains: dict[int, dict] = {}
+    for claim_id in claim_ids:
+        try:
+            claim = await assert_user_can_view_claim_workflow(claim_id, viewer_id, db)
+        except HTTPException:
+            continue
+        chains[claim_id] = await get_approval_chain(claim, db)
+    return chains
+
+
 @router.get("/{claim_id}/timeline", response_model=list[ClaimTimelineEventOut])
 async def claim_timeline(
     claim_id: int,

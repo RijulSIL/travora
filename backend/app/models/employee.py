@@ -37,7 +37,7 @@ class AuditLog(Base):
     new_value: Mapped[dict | None] = mapped_column(JSON)
     previous_event_hash: Mapped[str | None] = mapped_column(String(64), index=True)
     event_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    timestamp: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    timestamp: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), index=True)
 
 
 class AuditChainHead(Base):

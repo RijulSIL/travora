@@ -72,7 +72,10 @@ async def monitor_advances(db: AsyncSession):
 
 if __name__ == "__main__":
     async def main():
+        from app.services.notification_service import send_waiting_emails
+
         async with AsyncSessionLocal() as db:
             await monitor_advances(db)
+        await send_waiting_emails()
             
     asyncio.run(main())

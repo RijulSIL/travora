@@ -1,5 +1,4 @@
 import calendar
-import csv
 import io
 import json
 import logging
@@ -15,6 +14,7 @@ from pydantic import ValidationError
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.csv_safe import SafeDictWriter
 from app.core.references import trip_ref
 from app.core.timezone import (
     EXCEL_DATE_FORMAT,
@@ -42,7 +42,7 @@ from app.models.travel_booking import TravelTrip
 from app.models.travel_request import TravelRequest, TravelRequestLeg
 from app.schemas.finance_reporting import FinanceFilterParams, ReportScheduleIn
 from app.services.audit_service import check_audit_chain, log_event
-from app.services.notification_service import send_email_async
+from app.services.notification_service import send_group_email
 
 logger = logging.getLogger(__name__)
 
@@ -612,7 +612,7 @@ def _rows_to_csv_bytes(rows: list[dict]) -> bytes:
     the scheduler can build an identical attachment without going through the HTTP layer."""
     output = io.StringIO()
     if rows:
-        writer = csv.DictWriter(output, fieldnames=list(rows[0].keys()))
+        writer = SafeDictWriter(output, fieldnames=list(rows[0].keys()))
         writer.writeheader()
         writer.writerows(readable_report_rows(rows))
     return output.getvalue().encode("utf-8")
@@ -654,13 +654,13 @@ async def run_scheduled_reports(db: AsyncSession) -> int:
             csv_bytes = _rows_to_csv_bytes(report.get("rows") or [])
             subject = f"Scheduled report: {schedule.report_type} ({schedule.frequency.value.title()})"
             body = f"Attached is your {schedule.frequency.value.lower()} '{schedule.report_type}' report from Travora."
-            for recipient in schedule.recipients:
-                await send_email_async(
-                    recipient,
-                    subject,
-                    body,
-                    attachments=[{"filename": f"{schedule.report_type}.csv", "content": csv_bytes}],
-                )
+            # One email with every recipient of the schedule in To.
+            await send_group_email(
+                list(schedule.recipients or []),
+                subject,
+                body,
+                attachments=[{"filename": f"{schedule.report_type}.csv", "content": csv_bytes}],
+            )
             schedule.last_run_at = now
         except Exception:
             logger.exception("Failed to run scheduled report %s", schedule.id)
@@ -955,7 +955,8 @@ async def generate_report(report_type: str, filters: FinanceFilterParams, db: As
 
 def generate_excel_report(report_type: str, data: list[dict]) -> bytes:
     output = io.BytesIO()
-    workbook = xlsxwriter.Workbook(output)
+    # Text that starts with "=" (a vendor name, a remark) stays text, never a live formula.
+    workbook = xlsxwriter.Workbook(output, {"strings_to_formulas": False})
     worksheet = workbook.add_worksheet(report_type[:31])
     
     if not data:

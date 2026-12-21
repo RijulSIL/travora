@@ -1,4 +1,3 @@
-import csv
 import io
 import json
 from datetime import date
@@ -7,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.csv_safe import SafeDictWriter, SafeWriter
 from app.core.database import get_db
 from app.core.rbac import get_current_claims, get_extra_permissions, require_any_permission, require_permission
 from app.core.timezone import format_datetime
@@ -139,7 +139,7 @@ async def gstr2b_export(
         )
         
     output = io.StringIO()
-    writer = csv.writer(output)
+    writer = SafeWriter(output)
     writer.writerow(["metric", "value"])
     for row in rows:
         writer.writerow([row["metric"], row["value"]])
@@ -262,7 +262,7 @@ async def audit_logs_export(
     )
     names = await audit_actor_names((row.actor_id for row in rows), db)
     output = io.StringIO()
-    writer = csv.writer(output)
+    writer = SafeWriter(output)
     writer.writerow(
         ["id", "timestamp", "entity_type", "entity_id", "action", "actor_id", "actor_name", "event_hash"]
     )
@@ -421,7 +421,7 @@ async def export_report(
     output = io.StringIO()
     if rows:
         fieldnames = list(rows[0].keys())
-        writer = csv.DictWriter(output, fieldnames=fieldnames)
+        writer = SafeDictWriter(output, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(readable_report_rows(rows))
     else:

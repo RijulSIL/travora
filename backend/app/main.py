@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.v1 import api_router
@@ -28,7 +29,19 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="Travora API", version="0.1.0", default_response_class=ISTJSONResponse)
 
 
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Headers that are safe on every API reply: browsers must not guess a file's type from its
+    bytes (uploads are served with a fixed type), and links out of the API send no referrer
+    (agent links carry their token in the URL)."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
 
+
+# Big JSON lists (All Requests, claims, reports) go out compressed; small replies aren't worth it.
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -177,6 +190,14 @@ async def on_startup() -> None:
     await ensure_admin_user()
     if not settings.login_otp_enabled:
         logger.warning("LOGIN_OTP_ENABLED is false: signing in skips the emailed OTP. For testing only.")
+    # The built-in defaults are public (they're in the code): anyone could sign tokens with the
+    # default key or sign in with the default admin password. Loud, but the app still starts.
+    if settings.secret_key == "change-me-in-production":
+        logger.warning("SECURITY: SECRET_KEY is the built-in default. Set your own long random SECRET_KEY in .env.")
+    if not settings.encryption_key:
+        logger.warning("SECURITY: ENCRYPTION_KEY is not set; bank details use a key made from SECRET_KEY.")
+    if settings.admin_password == "ChangeMe!123":
+        logger.warning("SECURITY: ADMIN_PASSWORD is the built-in default. Set a strong ADMIN_PASSWORD in .env.")
     if _claim_background_jobs():
         logger.info("Background jobs run in this worker")
         asyncio.create_task(_run_monitors())
@@ -186,6 +207,9 @@ async def on_startup() -> None:
 
 @app.on_event("shutdown")
 async def on_shutdown() -> None:
+    from app.services.notification_service import send_waiting_emails
+
+    await send_waiting_emails()  # emails still gathering their role group go out first
     # Close pool before the event loop stops (avoids aiomysql "Event loop is closed" on --reload).
     await engine.dispose()
 

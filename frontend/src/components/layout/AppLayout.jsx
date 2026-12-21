@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Outlet } from 'react-router-dom';
 
 import { PageTitleProvider } from '../../context/PageTitleContext';
 import useLiveNavCounts from '../../hooks/useLiveNavCounts';
-import WelcomeTour from '../tour/WelcomeTour';
 import TravellerMessagesPopup from '../travel/TravellerMessagesPopup';
 import AppNavbar from './AppNavbar';
 import AppSidebar from './AppSidebar';
+
+// Only shown once, to new people; loaded when it's needed rather than with every page.
+const WelcomeTour = lazy(() => import('../tour/WelcomeTour'));
 
 export default function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -38,7 +40,9 @@ export default function AppLayout() {
         </div>
       </div>
       {/* The welcome tours on Home; opens the phone menu for sidebar stops. */}
-      <WelcomeTour setMenuOpen={setMobileOpen} />
+      <Suspense fallback={null}>
+        <WelcomeTour setMenuOpen={setMobileOpen} />
+      </Suspense>
       {/* What the travel desk sent the traveller from the travel agent, waiting for their reply. */}
       <TravellerMessagesPopup />
     </PageTitleProvider>

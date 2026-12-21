@@ -459,11 +459,7 @@ async def download_ticket_file(
         raise HTTPException(status_code=404, detail="Ticket not found")
     await svc.assert_can_download_ticket(int(claims["sub"]), _role(claims), ticket, db)
     content, ctype = await svc.read_ticket_bytes(ticket)
-    return Response(
-        content=content,
-        media_type=ctype,
-        headers={"Content-Disposition": f'inline; filename="{ticket.original_filename}"'},
-    )
+    return file_storage.file_response(content, media_type=ctype, filename=ticket.original_filename, inline=True)
 
 
 @router.get(
@@ -488,11 +484,7 @@ async def download_supporting_document(
     content = await file_storage.read(doc.storage_path)
     if content is None:
         raise HTTPException(status_code=404, detail="Document file missing on server")
-    return Response(
-        content=content,
-        media_type=doc.content_type,
-        headers={"Content-Disposition": f'inline; filename="{doc.original_filename}"'},
-    )
+    return file_storage.file_response(content, media_type=doc.content_type, filename=doc.original_filename, inline=True)
 
 
 @router.get("/{request_id}/id-proof")
@@ -513,10 +505,11 @@ async def download_id_proof(
     content = await read_id_proof(req.employee_user_id, req.id_proof_ref)
     if content is None:
         raise HTTPException(status_code=404, detail="No ID is attached to this request")
-    return Response(
-        content=content,
+    return file_storage.file_response(
+        content,
         media_type=req.id_proof_content_type or "application/octet-stream",
-        headers={"Content-Disposition": f'inline; filename="{req.id_proof_filename or req.id_proof_ref}"'},
+        filename=req.id_proof_filename or req.id_proof_ref,
+        inline=True,
     )
 
 

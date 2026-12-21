@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 
 import MicrosoftAutoSignIn from '../components/auth/MicrosoftAutoSignIn';
@@ -6,7 +6,14 @@ import { currentRefreshToken, refreshSession } from '../services/api';
 import { completeMicrosoftSignIn, microsoftCallbackParams } from '../services/microsoftAuth';
 import { autoSignInAllowed } from '../services/visitSource';
 import { useAuthStore } from '../store/authStore';
-import LandingPage from './LandingPage';
+
+// Only guests see it; signed-in people go straight on to the app without loading it.
+const LandingPage = lazy(() => import('./LandingPage'));
+const landing = (
+  <Suspense fallback={null}>
+    <LandingPage />
+  </Suspense>
+);
 
 /**
  * Public `/`: sends authenticated users to the app dashboard. Guests get the landing page, except
@@ -75,8 +82,8 @@ export default function PublicIndex() {
   }
 
   if (autoSignInAllowed()) {
-    return <MicrosoftAutoSignIn returnTo="/dashboard" fallback={<LandingPage />} />;
+    return <MicrosoftAutoSignIn returnTo="/dashboard" fallback={landing} />;
   }
 
-  return <LandingPage />;
+  return landing;
 }

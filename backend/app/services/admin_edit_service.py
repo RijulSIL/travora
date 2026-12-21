@@ -1,9 +1,11 @@
 """IT admin edits of someone's travel request or claim — the "edit_requests" permission (IT Admin by
 default), asked for on 08/12/2026.
 
-A travel request can be edited until it's fully booked (pending, waiting on an exception, approved —
-with the travel agent or the employee — or partly booked); a claim until it's paid (submitted,
-waiting on exceptions, in approval, on hold, sent back, ready for payment). Never your own.
+A travel request can be edited whatever stage it's at — pending, waiting on an exception, approved
+(with the travel agent or the employee), partly or fully booked — until 30 days after its last
+travel date (asked for on 21/12/2026; it used to stop once fully booked). Rejected and cancelled
+trips can't be. A claim until it's paid (submitted, waiting on exceptions, in approval, on hold,
+sent back, ready for payment). Never your own.
 
 The edit changes the request and nothing else about where it stands: an approved trip stays
 approved, approvals already given stand, the approval route isn't set up again and no exception is
@@ -36,7 +38,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from types import SimpleNamespace
@@ -49,7 +51,7 @@ from sqlalchemy.orm import selectinload
 from app.core import storage as file_storage
 from app.core.config import settings
 from app.core.references import travel_ref, trip_ref
-from app.core.timezone import format_date
+from app.core.timezone import format_date, today_ist
 from app.models.admin_edit import RequestAdminEdit
 from app.models.auth import User
 from app.models.expense_category import ExpenseCategory
@@ -91,7 +93,10 @@ TRAVEL_EDITABLE_STATUSES = (
     TravelRequestStatus.PENDING_EXCEPTION.value,
     TravelRequestStatus.APPROVED.value,
     TravelRequestStatus.PARTIALLY_BOOKED.value,
+    TravelRequestStatus.BOOKED.value,  # booked legs stay as booked (plan_travel_edit)
 )
+# A trip can be edited until this many days after its last travel date.
+TRAVEL_EDIT_DAYS_AFTER_TRIP = 30
 CLAIM_EDITABLE_STATUSES = (
     ClaimStatus.SUBMITTED,
     ClaimStatus.PENDING_EXCEPTION,
@@ -101,7 +106,6 @@ CLAIM_EDITABLE_STATUSES = (
     ClaimStatus.READY_FOR_PAYMENT,
 )
 _NOT_EDITABLE_TRAVEL = {
-    TravelRequestStatus.BOOKED.value: "is fully booked",
     TravelRequestStatus.REJECTED.value: "was rejected",
     TravelRequestStatus.CANCELLED.value: "was cancelled",
 }
@@ -169,12 +173,33 @@ def check_not_own(owner_user_id: int, actor_id: int, what: str) -> None:
         )
 
 
+def trip_last_date(req: TravelRequest, legs: list[TravelRequestLeg] | None = None) -> date | None:
+    """The trip's last travel date: its latest leg's, or its return (else travel) date. `legs`: the
+    trip's leg rows when they aren't loaded on it (the All Requests list)."""
+    dates = [leg.travel_date for leg in (req.legs if legs is None else legs) if leg.travel_date]
+    if dates:
+        return max(dates)
+    return req.return_date or req.travel_date
+
+
+def travel_edit_blocked(
+    req: TravelRequest, legs: list[TravelRequestLeg] | None = None, today: date | None = None
+) -> str | None:
+    """Why IT admin can't edit this trip ("was rejected", "ended on …"), or None when they can."""
+    if req.status not in TRAVEL_EDITABLE_STATUSES:
+        return _NOT_EDITABLE_TRAVEL.get(req.status, f"is {str(req.status).replace('_', ' ').lower()}")
+    last = trip_last_date(req, legs)
+    if last is not None and (today or today_ist()) > last + timedelta(days=TRAVEL_EDIT_DAYS_AFTER_TRIP):
+        return f"ended on {format_date(last)}, more than {TRAVEL_EDIT_DAYS_AFTER_TRIP} days ago"
+    return None
+
+
 def check_travel_editable(req: TravelRequest | None, actor_id: int) -> TravelRequest:
     if req is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Travel request not found")
     check_not_own(req.employee_user_id, actor_id, "travel request")
-    if req.status not in TRAVEL_EDITABLE_STATUSES:
-        why = _NOT_EDITABLE_TRAVEL.get(req.status, f"is {str(req.status).replace('_', ' ').lower()}")
+    why = travel_edit_blocked(req)
+    if why:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"{travel_reference(req)} {why}, so it can't be edited any more.",

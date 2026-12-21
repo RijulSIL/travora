@@ -23,7 +23,7 @@ import { selectResolvedRole, useAuthStore } from '../../store/authStore';
 import { EXCEPTION_TYPE_LABELS, formatExceptionType, formatRole } from '../../utils/formatters';
 
 const STATUS_TABS = [
-  ['mine', 'Waiting on you'],
+  ['mine', 'Waiting for your review'],
   ['PENDING', 'In progress'],
   ['SENT_BACK', 'Sent back'],
   ['APPROVED', 'Approved'],
@@ -192,7 +192,7 @@ export default function ExceptionRequestsPage() {
         title="Exception requests"
         sub="Asks to go outside the travel policy. Each goes through its approvers in order."
         stats={[
-          { label: 'Your turn', value: yourTurnCount },
+          { label: 'Waiting for your review', value: yourTurnCount },
           { label: 'In progress', value: groups.PENDING.length, tone: 'amber' },
         ]}
       />
@@ -343,7 +343,7 @@ export default function ExceptionRequestsPage() {
                     <DecidedPill decision={decided[id]} />
                   ) : row.status === 'PENDING' ? (
                     yourTurn ? (
-                      <Pill tone="brand">Your turn</Pill>
+                      <Pill tone="brand">Review</Pill>
                     ) : (
                       <Pill tone="amber">With {current ? formatRole(current.required_role) : 'an approver'}</Pill>
                     )

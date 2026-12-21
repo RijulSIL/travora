@@ -396,7 +396,7 @@ function ClaimStory({ item, decided, setDecided, onDecided, now, preview }) {
             </button>
             {billsOpen ? (
               <div className="space-y-2.5 border-t border-slate-200 p-3">
-                <ClaimInvoiceList invoices={bills} />
+                <ClaimInvoiceList invoices={bills} employeeName={claim.employee_name} />
                 {claim.vehicle_trips?.length ? <VehicleTripsList trips={claim.vehicle_trips} /> : null}
               </div>
             ) : null}

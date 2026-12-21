@@ -1,4 +1,3 @@
-import { BarChart3, Users } from 'lucide-react';
 import { lazy, Suspense } from 'react';
 import { Navigate, Outlet, Route, Routes } from 'react-router-dom';
 
@@ -19,7 +18,6 @@ const AdminConversationPage = lazy(() => import('./pages/public/AdminConversatio
 const AccessDenied = lazy(() => import('./pages/AccessDenied'));
 const ProfilePage = lazy(() => import('./pages/ProfilePage'));
 const ClaimReview = lazy(() => import('./pages/ClaimReview'));
-const ComingSoon = lazy(() => import('./pages/ComingSoon'));
 const Home = lazy(() => import('./pages/Home'));
 const FinanceGstPage = lazy(() => import('./pages/finance/FinanceGstPage'));
 const ErpLedgerPage = lazy(() => import('./pages/finance/ErpLedgerPage'));
@@ -208,26 +206,6 @@ export default function App() {
               <Route path="admin/company-profile" element={<CompanyProfile />} />
             </Route>
 
-            <Route
-              path="team/claims"
-              element={
-                <ComingSoon
-                  icon={Users}
-                  title="My Team Claims (placeholder)"
-                  description="Manager team claims are not implemented yet. This link is shown for navigation alignment only."
-                />
-              }
-            />
-            <Route
-              path="team/spend"
-              element={
-                <ComingSoon
-                  icon={BarChart3}
-                  title="Team Spend (placeholder)"
-                  description="Team spend analytics are not implemented yet. This link is shown for navigation alignment only."
-                />
-              }
-            />
             <Route
               element={
                 <RoleGuard anyOf={['approve_claims', 'configure_policy', 'approve_exception']} />

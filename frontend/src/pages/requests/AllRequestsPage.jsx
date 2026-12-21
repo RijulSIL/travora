@@ -132,6 +132,8 @@ function requestRow(r) {
     employee: r.employee_name,
     employeeId: r.employee_id,
     employeeUserId: r.employee_user_id,
+    // Trips: why IT admin can't edit it (null when they can) — see TravelRequestEdit.
+    adminEditBlocked: r.admin_edit_blocked ?? null,
     summary: r.summary,
     amount: r.amount,
     paid: null,
@@ -277,7 +279,7 @@ export default function AllRequestsPage() {
   } else if (canDelete) {
     sub = 'Every claim across the company, past and in approval. Open one to see it in full, or to delete it.';
   }
-  if (canOverride && canEdit) sub += ' A trip opened here can be edited until it is booked, and a claim on its page until it is paid.';
+  if (canOverride && canEdit) sub += ' A trip opened here can be edited until 30 days after it ends, and a claim on its page until it is paid.';
   if (canOverride && canDeleteTrips) sub += ' A trip opened here can also be deleted for good.';
 
   const toggle = (r) => {

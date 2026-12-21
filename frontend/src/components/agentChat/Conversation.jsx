@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { formatDate, formatTime, formatWeekdayDate } from '../../utils/formatters';
 import useBodyScrollLock from '../../hooks/useBodyScrollLock';
 import DateInput from '../ui/DateInput';
+import { fareText } from './fareText';
 import { optionsFromClipboard, optionsFromRows, rowsFromHtml } from '../../utils/parseOptionsTable';
 import {
   PERIODS,
@@ -49,9 +50,8 @@ export function errorText(err, fallback) {
   return fallback;
 }
 
-/** ₹10,309.00 — rupees and paise, as agents quote fares. */
-export const fareText = (n) =>
-  typeof n === 'number' ? `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '';
+/** ₹10,309.00 — rupees and paise, as agents quote fares (kept in ./fareText; exported here too). */
+export { fareText };
 
 /** "Outbound: Delhi – Lucknow" — the heading agents put over a leg's options (as the server does). */
 export function legHeading(tripType, seq, from, to) {

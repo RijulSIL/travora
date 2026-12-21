@@ -478,7 +478,7 @@ export default function ExceptionApprovalPanel({
         {isClaim && tab === 'invoices' ? (
           claim ? (
             <>
-              <ClaimInvoiceList invoices={claim.linked_invoices || []} />
+              <ClaimInvoiceList invoices={claim.linked_invoices || []} employeeName={claim.employee_name} />
               {claim.vehicle_trips?.length ? (
                 <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-3">
                   <VehicleTripsList trips={claim.vehicle_trips} />

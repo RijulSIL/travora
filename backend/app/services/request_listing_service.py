@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.references import travel_ref
-from app.core.timezone import format_date
+from app.core.timezone import format_date, today_ist
 from app.models.auth import User
 from app.models.relocation import RelocationRequest
 from app.models.travel_request import TravelRequest, TravelRequestLeg
@@ -37,12 +37,13 @@ async def travel_and_relocation_rows(db: AsyncSession) -> list[dict]:
     if user_ids:
         users = {u.id: u for u in (await db.execute(select(User).where(User.id.in_(user_ids)))).scalars()}
 
+    # Every trip's legs, in one query: a multi-city trip's route, and each trip's last travel date
+    # (how long IT admin can still edit it — admin_edit_service.travel_edit_blocked).
     legs: dict[int, list[TravelRequestLeg]] = defaultdict(list)
-    multi_city = [r.id for r in travel if not r.to_city]
-    if multi_city:
+    if travel:
         rows = await db.execute(
             select(TravelRequestLeg)
-            .where(TravelRequestLeg.travel_request_id.in_(multi_city))
+            .where(TravelRequestLeg.travel_request_id.in_([r.id for r in travel]))
             .order_by(TravelRequestLeg.travel_request_id, TravelRequestLeg.leg_sequence)
         )
         for leg in rows.scalars():
@@ -56,6 +57,9 @@ async def travel_and_relocation_rows(db: AsyncSession) -> list[dict]:
             "employee_id": user.employee_id if user else None,
         }
 
+    from app.services.admin_edit_service import travel_edit_blocked
+
+    today = today_ist()
     out = [
         {
             "kind": "travel",
@@ -66,6 +70,8 @@ async def travel_and_relocation_rows(db: AsyncSession) -> list[dict]:
             "status": req.status,
             "submitted_at": req.requested_at,
             "amount": None,
+            # Why IT admin can't edit it (None: they can) — the same rule the edit itself checks.
+            "admin_edit_blocked": travel_edit_blocked(req, legs[req.id], today),
         }
         for req in travel
     ]

@@ -232,6 +232,10 @@ export default function GeneralReimbursementWizard() {
           }
           onUploadFiles={uploadBills}
           onInvoiceReviewed={onInvoiceReviewed}
+          onInvoiceDeleted={(invoiceId) => {
+            setInvoices((prev) => prev.filter((item) => item.id !== invoiceId));
+            setSelectedInvoiceIds((prev) => prev.filter((item) => item !== invoiceId));
+          }}
           uploading={uploadingInvoice}
           busy={saving}
           nextLabel="Next: Submit"

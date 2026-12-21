@@ -8,7 +8,7 @@ import useToast from '../../hooks/useToast';
 import { reimbursementApi } from '../../services/reimbursementApi';
 import { useTourStore } from '../../store/tourStore';
 import { formatDate, formatDatetime, formatWeekdayDate } from '../../utils/formatters';
-import { fareText } from '../agentChat/Conversation';
+import { fareText } from '../agentChat/fareText';
 
 /**
  * What the travel desk sent the signed-in person from the travel agent about their own trip, as

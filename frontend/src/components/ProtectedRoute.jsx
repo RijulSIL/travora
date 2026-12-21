@@ -1,14 +1,16 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 
 import MicrosoftAutoSignIn from './auth/MicrosoftAutoSignIn';
-import SetInitialPasswordPage from '../pages/auth/SetInitialPasswordPage';
 import { autoSignInAllowed } from '../services/visitSource';
-import TravellerSetupPage from '../pages/auth/TravellerSetupPage';
 import api, { refreshSession } from '../services/api';
 import { showToast } from '../store/toastStore';
 import { useAuthStore } from '../store/authStore';
 import BounceLoader from './ui/BounceLoader';
+
+// One-off screens (first sign-in), loaded only for the people who need them.
+const SetInitialPasswordPage = lazy(() => import('../pages/auth/SetInitialPasswordPage'));
+const TravellerSetupPage = lazy(() => import('../pages/auth/TravellerSetupPage'));
 
 export default function ProtectedRoute() {
   const location = useLocation();
@@ -126,12 +128,20 @@ export default function ProtectedRoute() {
 
   // Still on the temporary password from their welcome email: they set their own before anything else.
   if (profile?.must_change_password) {
-    return <SetInitialPasswordPage />;
+    return (
+      <Suspense fallback={<BounceLoader />}>
+        <SetInitialPasswordPage />
+      </Suspense>
+    );
   }
 
   // Then their meal preference and ID (asked once; travel requests are filled in from them).
   if (profile?.needs_traveller_profile) {
-    return <TravellerSetupPage />;
+    return (
+      <Suspense fallback={<BounceLoader />}>
+        <TravellerSetupPage />
+      </Suspense>
+    );
   }
 
   return <Outlet />;
