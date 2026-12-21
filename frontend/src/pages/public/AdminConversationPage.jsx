@@ -35,12 +35,15 @@ const legPosition = (index, count) => (count > 1 ? `${index + 1} of ${count}` : 
 const MAX_NOTE = 1000;
 const firstName = (name) => String(name || '').trim().split(/\s+/)[0] || 'the traveller';
 
-/** What "Send to agent" puts in the message box for the traveller's reply: their pick, then their words. */
+/**
+ * What "Send to agent" puts in the message box for the traveller's reply: a line saying which option
+ * they'd prefer, then their words. The option itself goes with the message as a ticket (the server
+ * adds it from the reply), laid out as the agent sent it.
+ */
 function replyForAgent(reply, name) {
   const lines = [];
   if (reply.option) {
-    const o = optionParts(reply.option);
-    lines.push(`${name} would prefer option ${reply.option_index + 1}: ${[o.name, o.details, o.fare].filter(Boolean).join(' · ')}.`);
+    lines.push(`${name} would prefer option ${reply.option_index + 1}, shown below.`);
   }
   if (reply.body) lines.push(reply.body);
   return lines.join('\n\n');
@@ -332,7 +335,7 @@ export default function AdminConversationPage() {
   }
 
   function passOn(share, text) {
-    setForward({ shareId: share.id, mode: current.mode });
+    setForward({ shareId: share.id, mode: current.mode, withOption: Boolean(share.reply?.option) });
     setPrefill({ key: Date.now(), text });
   }
 
@@ -506,7 +509,8 @@ export default function AdminConversationPage() {
                         <div className="mb-2 flex items-center justify-between gap-3 rounded-lg bg-sky-50 px-3 py-2 text-xs text-sky-900">
                           <span className="flex items-center gap-1.5 font-semibold">
                             <CornerDownRight size={13} className="flex-none" />
-                            Passing on {traveller}’s reply — edit it if you need to. The agent sees it marked as the traveller’s reply.
+                            Passing on {traveller}’s reply — edit it if you need to. The agent sees it marked as the traveller’s reply
+                            {passingOn.withOption ? ', with the option they picked as a ticket.' : '.'}
                           </span>
                           <button
                             type="button"

@@ -21,7 +21,8 @@ import useCitySuggestions from './useCitySuggestions';
  * says why, checks the change before → after, and sends it for approval on the Travel requests
  * route (no notice period). Until it's approved the trip and its tickets stay as they are.
  *
- * Legs dated before today have gone: they're shown locked. A leg the company books that's new or
+ * Legs dated before today have gone: they're shown locked — unless IT Admin reopened the trip after
+ * an issue was reported (form.reopened_issue): then every leg can change and dates can be past. A leg the company books that's new or
  * changed needs its choice of travel (LegPicker), as on a new request: a train or bus leg moved
  * to another day carries its Leave after / Reach by along; a flight is chosen again.
  */
@@ -93,6 +94,8 @@ export default function ChangeTripDialog({ request, onClose, onSubmitted }) {
 
   const original = useMemo(() => new Map((form?.legs || []).map((l) => [l.seq, l])), [form]);
   const today = form?.today || '';
+  // Reopened by IT Admin after an issue (trip_issue_service): past legs and dates are allowed.
+  const reopened = form?.reopened_issue || null;
   const active = legs.filter((l) => !l.removed);
   const segKey = (leg) => `chg${request.id}|${leg.uid}|${leg.mode}|${norm(leg.from_city)}|${norm(leg.to_city)}|${leg.travel_date}`;
 
@@ -201,7 +204,7 @@ export default function ChangeTripDialog({ request, onClose, onSubmitted }) {
       if (!leg.from_city.trim() || !leg.to_city.trim()) return `Enter where ${n} goes from and to.`;
       if (norm(leg.from_city) === norm(leg.to_city)) return `${cap(n)} starts and ends in the same city.`;
       if (!leg.travel_date) return `Choose a date for ${n}.`;
-      if (legStatus(leg) !== 'same' && !isLocked(leg) && leg.travel_date < today) return `The date of ${n} is in the past.`;
+      if (!reopened && legStatus(leg) !== 'same' && !isLocked(leg) && leg.travel_date < today) return `The date of ${n} is in the past.`;
     }
     if (pickable.some((l) => !segmentComplete(seg(l)) || !pickDone(effective[segKey(l)], seg(l)))) {
       return 'Choose how you’ll travel on the legs the company books that are new or changed.';
@@ -292,6 +295,12 @@ export default function ChangeTripDialog({ request, onClose, onSubmitted }) {
         <p className="text-[12.5px] leading-relaxed text-slate-600">
           Change a leg’s date, cities or mode, choose who books it, remove legs or add new ones. Your trip stays as it is until the change is approved.
         </p>
+        {reopened ? (
+          <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[12.5px] leading-relaxed text-sky-900">
+            <b>IT Admin reopened this trip</b> after the issue you reported, for one change. You can change legs you’ve already travelled and use past dates.
+            {reopened.admin_note ? <span className="mt-1 block text-sky-800">IT Admin: “{reopened.admin_note}”</span> : null}
+          </div>
+        ) : null}
         <section className="space-y-2" aria-label="Legs">
           <p className={EYEBROW}>Legs</p>
           {legs.map((leg) => {
@@ -374,7 +383,7 @@ export default function ChangeTripDialog({ request, onClose, onSubmitted }) {
                   <DateInput
                     aria-label={`Leg ${position} date`}
                     className={`${FIELD} col-span-3 sm:col-span-1 sm:col-start-5 sm:row-start-1`}
-                    min={today || undefined}
+                    min={(!reopened && today) || undefined}
                     value={leg.travel_date}
                     onChange={(e) => update(leg.uid, { travel_date: e.target.value })}
                   />

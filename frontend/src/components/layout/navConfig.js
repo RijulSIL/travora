@@ -226,6 +226,9 @@ export const navByRole = {
           label: 'All Requests',
           icon: 'clipboard',
           group: 'Administration',
+          // Trip issues travellers reported, waiting for IT Admin (edit_requests).
+          badge: 'trip_issues',
+          badgeVariant: 'red',
           anyOf: ['view_reports', 'process_payments', 'delete_claims', 'override_approvals', 'delete_travel_requests', 'edit_requests'],
         },
         { to: '/admin/permission-matrix', label: 'Role Permissions', icon: 'settings', anyOf: ['view_permission_matrix', 'edit_permission_matrix'] },
@@ -356,7 +359,7 @@ const CONFIGURABLE_NAV_ITEMS = [
     icon: 'settings',
     anyOf: ['view_permission_matrix', 'edit_permission_matrix'],
   },
-  { to: '/requests', label: 'All Requests', icon: 'clipboard', anyOf: ['override_approvals', 'delete_claims', 'delete_travel_requests', 'edit_requests'] },
+  { to: '/requests', label: 'All Requests', icon: 'clipboard', badge: 'trip_issues', badgeVariant: 'red', anyOf: ['override_approvals', 'delete_claims', 'delete_travel_requests', 'edit_requests'] },
   pendingApprovalsItem('Pending Approvals'),
 ];
 

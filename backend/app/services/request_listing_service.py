@@ -58,8 +58,11 @@ async def travel_and_relocation_rows(db: AsyncSession) -> list[dict]:
         }
 
     from app.services.admin_edit_service import travel_edit_blocked
+    from app.services.trip_issue_service import issue_brief, latest_issues_for
 
     today = today_ist()
+    # Each trip's newest reported issue (trip_issue_service): IT Admin reopens or closes it here.
+    issues = await latest_issues_for([r.id for r in travel], db)
     out = [
         {
             "kind": "travel",
@@ -72,6 +75,7 @@ async def travel_and_relocation_rows(db: AsyncSession) -> list[dict]:
             "amount": None,
             # Why IT admin can't edit it (None: they can) — the same rule the edit itself checks.
             "admin_edit_blocked": travel_edit_blocked(req, legs[req.id], today),
+            "issue": issue_brief(issues.get(req.id)),
         }
         for req in travel
     ]

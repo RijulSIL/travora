@@ -63,9 +63,10 @@ OPTION_COLUMNS = (
 )
 
 
-def options_table(options: list[dict], heading: str | None, mode: str | None = None) -> str:
+def options_table(options: list[dict], heading: str | None, mode: str | None = None, first_number: int = 1) -> str:
     """The options as the agents' emails lay them out: a heading row ("Outbound: Delhi – Lucknow")
-    over Sr No | Flight No | From | Departure | To | Arrival | Fare Type | Duration | Class | Fare."""
+    over Sr No | Flight No | From | Departure | To | Arrival | Fare Type | Duration | Class | Fare.
+    `first_number`: the Sr No of the first row (one option out of a list keeps the agent's number)."""
     columns = [(title, read) for title, read in OPTION_COLUMNS if any(read(o) for o in options)]
     if mode == "TRAIN":
         columns = [("Train No" if title == "Flight No" else title, read) for title, read in columns]
@@ -76,7 +77,7 @@ def options_table(options: list[dict], heading: str | None, mode: str | None = N
     )
     rows = "".join(
         "<tr>"
-        + f'<td style="{cell}">{i + 1}</td>'
+        + f'<td style="{cell}">{i + first_number}</td>'
         + "".join(
             f'<td style="{cell}{"font-weight:700;white-space:nowrap;" if title == "Fare" else ""}">{escape(read(o))}</td>'
             for title, read in columns
@@ -131,12 +132,15 @@ def build_message_email(
     company_name: str,
     leg_heading: str | None = None,
     mode: str | None = None,
+    preferred: dict | None = None,
 ) -> tuple[str, str, str]:
     """(subject, plain text, html) for one new message. `sender_label`: who wrote it ("Flight
     agent", "Rohan Mehta (Admin)"). kind OPTIONS: `options` offered for the leg `leg_label`
     ("Delhi → Lucknow · 02/12/2026"), laid out as the agents' own emails are — a table under
     `leg_heading` ("Outbound: Delhi – Lucknow"). kind CHOICE: `chosen` = {"index", "option",
-    "leg_label"}."""
+    "leg_label"}. `preferred` (an admin passing on the traveller's reply): {"index", "option",
+    "heading", "mode", "traveller"} — the option the traveller would prefer, as one row of the
+    agent's own table, with the agent's number."""
     count = len(options or [])
     if kind == "OPTIONS":
         leg = (leg_label or route).replace(" → ", " – ").replace(" · ", ", ")
@@ -165,6 +169,16 @@ def build_message_email(
         text += [f"  {i + 1}. {option_line(o)}" for i, o in enumerate(options)]
         text.append("")
         html_body += options_table(options, leg_heading or leg_label, mode)
+    if preferred:
+        who = preferred.get("traveller") or "The traveller"
+        title = f"{who} would prefer option {preferred['index'] + 1}"
+        text += [f"{title}: {option_line(preferred['option'])}", ""]
+        html_body += (
+            f'<tr><td style="padding:14px 24px 0 24px;font-size:14px;line-height:20px;font-weight:700;color:{INK};">'
+            f"{escape(title)}</td></tr>"
+        ) + options_table(
+            [preferred["option"]], preferred.get("heading"), preferred.get("mode"), first_number=preferred["index"] + 1
+        )
     if kind == "CHOICE" and chosen:
         line = option_line(chosen["option"])
         text += [f"Chosen for {chosen['leg_label']}: {line}" if chosen.get("leg_label") else f"Chosen: {line}", ""]

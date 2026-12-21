@@ -9,6 +9,7 @@ import { segmentBooker } from './legBooking';
 import { sameTicketPeers } from './sharedTicket';
 import TravellerId from './TravellerId';
 import TripChangeHistory from './TripChangeHistory';
+import { issueStatus } from './tripChange';
 import { busTypesText, journeyLines, leaveWindowsText, MODE_NAME, pickedOptions, RANK, requestBanner, travelRef } from './travelRequestView';
 
 /*
@@ -139,6 +140,11 @@ export function TravelRequestRow({ request, view, open, onToggle, actions }) {
           {request.open_change ? (
             <span className="whitespace-nowrap rounded-md bg-amber-50 px-1.5 text-[10.5px] font-bold text-amber-800">Change {request.open_change.change_number} waiting</span>
           ) : null}
+          {request.issue?.status === 'OPEN' ? (
+            <span className="whitespace-nowrap rounded-md bg-amber-50 px-1.5 text-[10.5px] font-bold text-amber-800">Issue reported</span>
+          ) : request.issue?.status === 'REOPENED' ? (
+            <span className="whitespace-nowrap rounded-md bg-sky-50 px-1.5 text-[10.5px] font-bold text-sky-800">Reopened for a change</span>
+          ) : null}
         </div>
       </div>
       <ChevronDown
@@ -225,6 +231,27 @@ function PickLine({ pick }) {
  * changes (if it has any). `onChangesChanged`: after the traveller withdraws a change;
  * `changesKey`: load its changes again when it changes.
  */
+const ISSUE_TONE = {
+  amber: 'border-amber-200 bg-amber-50 text-amber-900',
+  sky: 'border-sky-200 bg-sky-50 text-sky-900',
+  emerald: 'border-emerald-200 bg-emerald-50 text-emerald-900',
+  slate: 'border-slate-200 bg-slate-50 text-slate-700',
+};
+
+/** The issue the traveller reported on this trip and where it stands (trip_issue_service). */
+function TripIssueNote({ issue }) {
+  const status = issueStatus(issue);
+  if (!status) return null;
+  return (
+    <div className={`mb-3 rounded-[11px] border px-3 py-2 text-[12.5px] leading-relaxed ${ISSUE_TONE[status.tone]}`}>
+      <b>{status.label}</b>
+      {issue.created_at ? <span className="opacity-75"> · {formatDate(issue.created_at)}</span> : null}. {status.text}
+      <span className="mt-1 block opacity-90">You wrote: “{issue.description}”</span>
+      {issue.admin_note ? <span className="mt-0.5 block font-semibold">IT Admin: “{issue.admin_note}”</span> : null}
+    </div>
+  );
+}
+
 export function TravelRequestDetail({ request, view, chain, onViewTicket, onViewDocument, footer, onChangesChanged, changesKey }) {
   const banner = requestBanner(request, view);
   const BannerIcon = banner.tone === 'ok' ? Check : banner.tone === 'rose' ? X : AlertTriangle;
@@ -254,6 +281,7 @@ export function TravelRequestDetail({ request, view, chain, onViewTicket, onView
           <b>Change {request.open_change.change_number} is waiting for approval.</b> Until it’s approved, the trip and its tickets below stay as they are.
         </div>
       ) : null}
+      <TripIssueNote issue={request.issue} />
       <div className="grid gap-4 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
         <div className="min-w-0">
           <p className={EYEBROW}>Trip{segs.length > 1 ? ` · ${segs.length} legs` : ''}</p>

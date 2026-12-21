@@ -5,6 +5,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import OverridePanel, { RequestDetails, waitingFor } from '../../components/admin/OverridePanel';
 import TravelRequestDelete from '../../components/admin/TravelRequestDelete';
 import TravelRequestEdit from '../../components/admin/TravelRequestEdit';
+import TripIssuePanel from '../../components/admin/TripIssuePanel';
 import TripChangeHistory from '../../components/travel/TripChangeHistory';
 import { PageHead, Pill, Tabs } from '../../components/approvals/ApprovalQueueParts';
 import { Empty, day, errorText, money, rupees } from '../../components/finance/FinanceParts';
@@ -134,6 +135,8 @@ function requestRow(r) {
     employeeUserId: r.employee_user_id,
     // Trips: why IT admin can't edit it (null when they can) — see TravelRequestEdit.
     adminEditBlocked: r.admin_edit_blocked ?? null,
+    // Trips: the newest issue its traveller reported (trip_issue_service) — see TripIssuePanel.
+    issue: r.issue ?? null,
     summary: r.summary,
     amount: r.amount,
     paid: null,
@@ -164,8 +167,13 @@ export default function AllRequestsPage() {
   const [waiting, setWaiting] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  // /admin/stuck-items (the old Stuck items page) lands on the Waiting tab.
-  const [tab, setTab] = useState(canOverride && params.get('show') === 'waiting' ? 'waiting' : 'all');
+  // /admin/stuck-items (the old Stuck items page) lands on the Waiting tab; an issue
+  // notification (?show=issues) on Reported issues.
+  const [tab, setTab] = useState(() => {
+    if (canOverride && params.get('show') === 'waiting') return 'waiting';
+    if (canEdit && params.get('show') === 'issues') return 'issues';
+    return 'all';
+  });
   const [type, setType] = useState('');
   const [query, setQuery] = useState('');
   const [from, setFrom] = useState('');
@@ -228,8 +236,17 @@ export default function AllRequestsPage() {
 
   const isWaiting = (r) => Boolean(waiting[r.key]);
   const isOverdue = (r) => Boolean(waiting[r.key]?.overdue);
+  // A reported issue still being dealt with: waiting for IT Admin (OPEN), or reopened for the
+  // traveller's change (REOPENED).
+  const hasLiveIssue = (r) => r.issue?.status === 'OPEN' || r.issue?.status === 'REOPENED';
+  const issueWaits = (r) => r.issue?.status === 'OPEN';
   let shown;
-  if (tab === 'waiting' || tab === 'overdue') {
+  if (tab === 'issues') {
+    // Waiting for IT Admin first, then the oldest.
+    shown = narrowed
+      .filter(hasLiveIssue)
+      .sort((a, b) => (issueWaits(a) !== issueWaits(b) ? (issueWaits(a) ? -1 : 1) : String(a.issue.created_at).localeCompare(String(b.issue.created_at))));
+  } else if (tab === 'waiting' || tab === 'overdue') {
     // Past SLA first, then the longest waiting — the old Stuck items order.
     shown = narrowed
       .filter(tab === 'waiting' ? isWaiting : isOverdue)
@@ -246,8 +263,10 @@ export default function AllRequestsPage() {
 
   const waitingCount = rows.filter(isWaiting).length;
   const overdueCount = rows.filter(isOverdue).length;
+  const issueCount = rows.filter(issueWaits).length;
   const tabs = [
     { key: 'all', label: 'All', count: narrowed.length },
+    ...(canEdit ? [{ key: 'issues', label: 'Reported issues', count: narrowed.filter(issueWaits).length }] : []),
     ...(canOverride
       ? [
           { key: 'waiting', label: 'Waiting on an approver', count: narrowed.filter(isWaiting).length },
@@ -270,6 +289,7 @@ export default function AllRequestsPage() {
         { label: 'Claimed', value: rupees(claimed) },
         { label: 'Still open', value: claims.filter((c) => !['PAID', 'REJECTED'].includes(c.status)).length },
       ];
+  if (canEdit) stats.push({ label: 'Issues reported', value: issueCount, tone: issueCount ? 'amber' : undefined });
   let sub = 'Every claim across the company, view only. Click one to open it.';
   if (canOverride) {
     sub =
@@ -281,6 +301,7 @@ export default function AllRequestsPage() {
   }
   if (canOverride && canEdit) sub += ' A trip opened here can be edited until 30 days after it ends, and a claim on its page until it is paid.';
   if (canOverride && canDeleteTrips) sub += ' A trip opened here can also be deleted for good.';
+  if (canEdit) sub += ' Issues travellers report on their trips wait under Reported issues: reopen the trip for a change, or close the issue with a reply.';
 
   const toggle = (r) => {
     if (openKey === r.key) {
@@ -315,6 +336,16 @@ export default function AllRequestsPage() {
 
   const onTripEdited = () => {
     setEditCount((n) => n + 1);
+    loadRequests().catch(() => {});
+  };
+
+  const onIssueDone = (r, how) => {
+    showToast(
+      how === 'reopen'
+        ? `${r.reference} reopened. ${r.employee || 'The traveller'} can now request a change and has been told.`
+        : `Issue closed. ${r.employee || 'The traveller'} has been sent your reply.`,
+      'success',
+    );
     loadRequests().catch(() => {});
   };
 
@@ -397,6 +428,8 @@ export default function AllRequestsPage() {
                     <b className="flex flex-wrap items-center gap-[7px] text-[13.5px] text-ink">
                       {r.reference} <Pill tone={typeTone}>{typeLabel}</Pill>
                       {w?.overdue ? <Pill tone="rose">Past SLA</Pill> : null}
+                      {canEdit && r.issue?.status === 'OPEN' ? <Pill tone="amber">Issue reported</Pill> : null}
+                      {canEdit && r.issue?.status === 'REOPENED' ? <Pill tone="sky">Reopened for a change</Pill> : null}
                     </b>
                     <span className="block text-xs text-slate-500">
                       {r.employee || 'Employee'}
@@ -426,6 +459,7 @@ export default function AllRequestsPage() {
                 </button>
                 {open ? (
                   <div className="border-t border-slate-100 bg-slate-50/60 p-3">
+                    <TripIssuePanel row={r} onDone={(how) => onIssueDone(r, how)} />
                     {openItem ? (
                       <OverridePanel key={`${r.key}-${editCount}`} item={openItem} onDone={(now) => onOverridden(r, now)} />
                     ) : (

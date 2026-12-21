@@ -174,14 +174,18 @@ def current_legs(req: TravelRequest) -> list[dict]:
     return out
 
 
-def why_not_changeable(req: TravelRequest, today: date) -> str | None:
-    """Why this trip can't be changed now (None when it can). An open change is checked apart."""
+def why_not_changeable(req: TravelRequest, today: date, *, reopened: bool = False) -> str | None:
+    """Why this trip can't be changed now (None when it can). An open change is checked apart.
+    `reopened`: IT Admin reopened it after an issue was reported (trip_issue_service) — then it
+    can be changed even when it's over."""
     if req.status not in CHANGEABLE_STATUSES:
         return "Only an approved or booked trip can be changed."
+    if reopened:
+        return None
     dates = [_day(leg["travel_date"]) for leg in current_legs(req)]
     dates = [d for d in dates if d]
     if dates and max(dates) < today:
-        return "This trip is over, so it can't be changed."
+        return "This trip is over, so it can't be changed. Report an issue instead."
     return None
 
 
@@ -256,7 +260,7 @@ def _clean_booker(value) -> str:
     return who
 
 
-def plan_change(req: TravelRequest, legs_in: list, today: date) -> dict:
+def plan_change(req: TravelRequest, legs_in: list, today: date, *, past_ok: bool = False) -> dict:
     """Checks the trip as the traveller wants it and works out what that does to each leg.
     `legs_in`: the legs in travel order, each {seq (one of the trip's legs, or None for a new
     one), mode, from_city, to_city, travel_date, booked_by, pick}. Returns {legs, diff,
@@ -264,8 +268,14 @@ def plan_change(req: TravelRequest, legs_in: list, today: date) -> dict:
     nothing.
 
     Picks: a leg the company books that's new or changed needs a choice of travel, as on a new
-    request; a kept leg keeps its own."""
+    request; a kept leg keeps its own.
+
+    `past_ok`: the trip was reopened after an issue (trip_issue_service), so legs already travelled
+    can change and dates can be in the past."""
     from app.services.admin_edit_service import _pick_key, validate_one_pick
+
+    # Legs dated before this can't change (none, on a reopened trip).
+    cutoff = date.min if past_ok else today
 
     before = current_legs(req)
     by_seq = {leg["seq"]: leg for leg in before}
@@ -353,11 +363,11 @@ def plan_change(req: TravelRequest, legs_in: list, today: date) -> dict:
             else:
                 kind = CHANGE
         old_day = _day(old["travel_date"]) if old else None
-        if old is not None and old_day is not None and old_day < today and kind != KEEP:
+        if old is not None and old_day is not None and old_day < cutoff and kind != KEEP:
             raise HTTPException(
                 status_code=422, detail=f"{old['label']} has already gone, so it can't change"
             )
-        if kind != KEEP and p["day"] < today:
+        if kind != KEEP and p["day"] < cutoff:
             raise HTTPException(status_code=422, detail=f"The date of leg {p['position']} is in the past")
 
         if kind in (KEEP, CHANGE):
@@ -394,7 +404,7 @@ def plan_change(req: TravelRequest, legs_in: list, today: date) -> dict:
         if old["seq"] in kept_seqs:
             continue
         old_day = _day(old["travel_date"])
-        if old_day is not None and old_day < today:
+        if old_day is not None and old_day < cutoff:
             raise HTTPException(status_code=422, detail=f"{old['label']} has already gone, so it can't be removed")
         entry = {"kind": REMOVE, "seq": old["seq"], "old": old, "ticketed": bool(old.get("ticket"))}
         if old["seq"] in replaced:
@@ -517,17 +527,21 @@ async def _traveller_name(user_id: int, db: AsyncSession) -> str:
 async def change_form(trip_id: int, user_id: int, db: AsyncSession) -> dict:
     """What the traveller's change form starts from: the trip's legs as they are (legs dated
     before today locked), whether it can be changed now, and its open change if there is one."""
+    from app.services.trip_issue_service import issue_brief, reopened_issue_for
+
     req = await load_trip(trip_id, db)
     if req is None or req.employee_user_id != user_id:
         raise HTTPException(status_code=404, detail="Travel request not found")
     today = _today()
+    # Reopened by IT Admin after an issue: nothing is locked, even legs already travelled.
+    reopened = await reopened_issue_for(req.id, db)
     legs = current_legs(req)
     for leg in legs:
         day = _day(leg["travel_date"])
-        leg["locked"] = bool(day and day < today)
+        leg["locked"] = bool(day and day < today) and reopened is None
     open_change = await open_change_for(req.id, db)
     air_needs_approval = await air_travel_needs_approval(req.employee_user_id, db)
-    why_not = why_not_changeable(req, today)
+    why_not = why_not_changeable(req, today, reopened=reopened is not None)
     if why_not is None and open_change is not None:
         why_not = f"{open_change.reference} is waiting for approval — withdraw it to ask for another change."
     return {
@@ -541,6 +555,8 @@ async def change_form(trip_id: int, user_id: int, db: AsyncSession) -> dict:
         "open_change": open_change_brief(open_change),
         "legs": legs,
         "today": today.isoformat(),
+        # IT Admin reopened it after an issue: past dates are allowed (the form's date pickers).
+        "reopened_issue": issue_brief(reopened),
         # For the form's note on flights: whether their level needs air travel approved, and
         # whether it already is for this trip (then new or changed flights need no exception).
         "air_travel": {
@@ -602,11 +618,14 @@ async def submit_change(trip_id: int, user_id: int, reason: str | None, legs, db
     travel requests' approval route, or the travel exception route when it adds a flight their
     level needs approved. The trip itself doesn't change until it's approved."""
     reason = _clean_reason(reason)
+    from app.services import trip_issue_service
+
     req = await load_trip(trip_id, db, lock=True)
     if req is None or req.employee_user_id != user_id:
         raise HTTPException(status_code=404, detail="Travel request not found")
     today = _today()
-    why_not = why_not_changeable(req, today)
+    reopened = await trip_issue_service.reopened_issue_for(req.id, db) is not None
+    why_not = why_not_changeable(req, today, reopened=reopened)
     if why_not:
         raise HTTPException(status_code=409, detail=why_not)
     if (open_change := await open_change_for(req.id, db)) is not None:
@@ -615,7 +634,7 @@ async def submit_change(trip_id: int, user_id: int, reason: str | None, legs, db
             detail=f"{open_change.reference} is still waiting for approval — withdraw it first to ask for "
             "another change",
         )
-    plan = plan_change(req, list(legs or []), today)
+    plan = plan_change(req, list(legs or []), today, past_ok=reopened)
     number = int(
         (
             await db.execute(
@@ -646,6 +665,8 @@ async def submit_change(trip_id: int, user_id: int, reason: str | None, legs, db
     )
     db.add(change)
     await db.flush()
+    if reopened:  # the one change the reopened trip allowed
+        await trip_issue_service.change_sent(req.id, change.id, db)
     await log_event(
         entity_type="travel_request",
         entity_id=str(req.id),
@@ -723,6 +744,10 @@ async def withdraw_change(change_id: int, user_id: int, db: AsyncSession) -> Tra
         raise HTTPException(status_code=409, detail="This change has already been decided")
     req = await load_trip(change.travel_request_id, db)
     waiting_on = await _close_change(change, req, TravelChangeStatus.WITHDRAWN.value, "Withdrawn by the traveller.", db)
+    # Sent on a trip reopened after an issue: nothing happened, so it's open for a change again.
+    from app.services.trip_issue_service import change_withdrawn
+
+    await change_withdrawn(change.id, db)
     await log_event(
         entity_type="travel_request",
         entity_id=str(change.travel_request_id),

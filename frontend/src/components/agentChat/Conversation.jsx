@@ -382,6 +382,53 @@ function ChoiceCard({ message, option, who, replaced }) {
 }
 
 /**
+ * The option the traveller said they'd prefer, on their reply passed on to the agent
+ * (`message.traveller_option`: {index, option, heading, mode, traveller}): one row laid out as in
+ * the agent's list — their number, name, class / fare type, times and stations, duration and fare.
+ */
+function PreferredTicket({ preferred }) {
+  const o = preferred.option || {};
+  const name = [o.name, o.number].filter(Boolean).join(' ') || 'Option';
+  const nextDay = Boolean(o.depart_date && o.arrive_date && o.arrive_date > o.depart_date);
+  const stations = [o.from_station, o.to_station].filter(Boolean).join(' → ');
+  const kind = [o.travel_class, o.fare_type].filter(Boolean).join(' · ');
+  return (
+    <div className="mt-2 overflow-hidden rounded-xl border border-slate-200 bg-white text-left">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-slate-100 bg-sky-50 px-3.5 py-2 text-xs">
+        <Ticket size={13} className="text-sky-700" />
+        <b className="text-sky-900">
+          {preferred.traveller || 'The traveller'} would prefer option {preferred.index + 1}
+        </b>
+        {preferred.heading ? <span className="font-semibold text-ink">{preferred.heading}</span> : null}
+      </div>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3.5 py-2.5 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1.3fr)_52px_92px]">
+        <span className="min-w-0">
+          <span className="flex items-baseline gap-1.5">
+            <span className="text-[11px] font-bold tabular-nums text-slate-400">{preferred.index + 1}.</span>
+            <span className="break-words text-sm font-bold text-ink">{name}</span>
+          </span>
+          {kind ? <span className="mt-0.5 block text-xs text-slate-500">{kind}</span> : null}
+          <span className="mt-0.5 block text-xs font-semibold tabular-nums text-slate-700 sm:hidden">
+            {o.depart_time || '—'} → {o.arrive_time || '—'}
+            {nextDay ? ' (+1)' : ''}
+            {o.duration ? ` · ${o.duration}` : ''}
+          </span>
+        </span>
+        <span className="hidden min-w-0 sm:block">
+          <span className="block text-sm font-bold tabular-nums text-ink">
+            {o.depart_time || '—'} → {o.arrive_time || '—'}
+            {nextDay ? <span className="ml-0.5 align-top text-[10px] font-bold text-amber-700">+1</span> : null}
+          </span>
+          {stations ? <span className="block break-words text-xs text-slate-500">{stations}</span> : null}
+        </span>
+        <span className="hidden text-xs tabular-nums text-slate-500 sm:block">{o.duration || '—'}</span>
+        <span className="text-right text-sm font-extrabold tabular-nums text-ink">{fareText(o.fare_inr) || '—'}</span>
+      </div>
+    </div>
+  );
+}
+
+/**
  * The messages, oldest first, as a chat: the viewer's own on the right, the other side's on the
  * left, a divider for each day. An admin's choice is one line in the middle. `onChoose(messageId,
  * index)`: the admin's choice on a list of options (only when `canChoose` and that leg isn't
@@ -450,7 +497,7 @@ export function MessageThread({
                     </span>
                   ) : null}
                   <div
-                    className={`max-w-full ${offer ? 'w-full max-w-[780px] px-3 py-3' : 'px-4 py-3 sm:max-w-[min(600px,85%)]'} ${
+                    className={`max-w-full ${offer ? 'w-full max-w-[780px] px-3 py-3' : m.traveller_option ? 'w-full px-4 py-3 sm:max-w-[min(640px,90%)]' : 'px-4 py-3 sm:max-w-[min(600px,85%)]'} ${
                       m.mine && !offer
                         ? 'rounded-2xl rounded-tr-md bg-brand text-white'
                         : m.mine
@@ -466,6 +513,7 @@ export function MessageThread({
                     {m.body ? (
                       <p className={`whitespace-pre-wrap break-words text-sm leading-relaxed ${m.mine && !offer ? 'text-white' : 'text-slate-700'}`}>{m.body}</p>
                     ) : null}
+                    {m.traveller_option ? <PreferredTicket preferred={m.traveller_option} /> : null}
                     {offer ? (
                       <OptionsCard
                         message={m}

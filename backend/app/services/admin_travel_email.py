@@ -384,12 +384,13 @@ async def admin_email_addresses(db: AsyncSession) -> list[str]:
 
 
 async def _send_to_admins(db: AsyncSession, subject: str, text: str, html: str, attachments=None) -> int:
-    """One email with every admin in To. Returns how many admins it reached."""
-    from app.services.notification_service import send_group_email
+    """One email with every admin in To, sent in the background (the page doesn't wait for the
+    mail server). Returns how many admins it's going to."""
+    from app.services.notification_service import send_group_email_in_background
 
     addresses = await admin_email_addresses(db)
     try:
-        return await send_group_email(addresses, f"[Travora] {subject}", text, html, attachments)
+        return send_group_email_in_background(addresses, f"[Travora] {subject}", text, html, attachments)
     except Exception as e:  # noqa: BLE001 — a mail failure never undoes what it's about
         logger.exception("Failed to email the admins (%s): %s", ", ".join(addresses), e)
         return 0
@@ -456,7 +457,7 @@ async def email_admins_sent_to_agent(
             return await _send_to_admins(db, *build_sent_to_agent_email(**fields))
         # With an agent: each admin gets their own private link to talk to them.
         from app.services.agent_conversation_service import admin_link_token, admin_link_url
-        from app.services.notification_service import send_email_async
+        from app.services.notification_service import send_email_in_background
 
         sent = 0
         admins = (
@@ -470,10 +471,8 @@ async def email_admins_sent_to_agent(
                 **fields, talk_link=admin_link_url(await admin_link_token(req.id, user.id, db))
             )
             try:
-                if await send_email_async(
-                    to_email=address, subject=f"[Travora] {subject}", body_text=text, body_html=html
-                ):
-                    sent += 1
+                send_email_in_background(address, f"[Travora] {subject}", text, html)
+                sent += 1
             except Exception as e:  # noqa: BLE001 — one admin's mail failing never stops the others
                 logger.exception("Failed to email admin %s: %s", address, e)
         return sent

@@ -1262,7 +1262,7 @@ async def notify_project_stakeholders_if_applicable(request: TravelRequest, db: 
         return
 
     from app.models.claim_workflow import NotificationTemplate
-    from app.services.notification_service import send_group_email
+    from app.services.notification_service import send_group_email_in_background
 
     employee = await db.get(User, request.employee_user_id)
     employee_name = (employee.full_name if employee else None) or (employee.email if employee else "An employee")
@@ -1296,7 +1296,7 @@ async def notify_project_stakeholders_if_applicable(request: TravelRequest, db: 
     # One email with everyone set up for the project in To.
     addresses = [recipient.email for recipient in recipients]
     try:
-        await send_group_email(addresses, f"[Travora] {subject}", body)
+        send_group_email_in_background(addresses, f"[Travora] {subject}", body)
     except Exception as e:
         print(f"Failed to notify project stakeholders {', '.join(addresses)}: {e}")
 
@@ -3519,7 +3519,7 @@ async def issue_agent_booking_links(
     from app.models.travel_request import TravelAgentLink
     from app.services.agent_booking_email import build_agent_booking_email
     from app.services.audit_service import log_event
-    from app.services.notification_service import send_email_async
+    from app.services.notification_service import send_email_in_background
     from app.services.travel_id_proof_service import id_type_label, meal_label
 
     profile = (await db.execute(select(CompanyProfile))).scalar_one_or_none()
@@ -3567,7 +3567,8 @@ async def issue_agent_booking_links(
             mode=mode,
         )
         try:
-            await send_email_async(to_email=address, subject=f"[Travora] {subject}", body_text=body, body_html=html)
+            # In the background: sending (or approving) doesn't wait for the mail server.
+            send_email_in_background(address, f"[Travora] {subject}", body, html)
         except Exception as e:  # noqa: BLE001 — the link is already saved; a mail failure shouldn't undo it
             logger.exception("Failed to email the %s for TR-%s: %s", AGENT_NAMES[mode], req.id, e)
         await log_event(

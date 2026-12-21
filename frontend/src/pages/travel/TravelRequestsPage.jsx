@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeftRight, ChevronDown, Clock, PencilLine, Plus, Send, ShieldAlert, Ticket, UploadCloud, X } from 'lucide-react';
+import { ArrowLeftRight, ChevronDown, Clock, Flag, PencilLine, Plus, Send, ShieldAlert, Ticket, UploadCloud, X } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 
 import { RELOCATION_PURPOSE } from '../../components/claims/ClaimRelocationSteps';
@@ -14,6 +14,7 @@ import LegPicker, { pickDone, segmentComplete } from '../../components/travel/Le
 import { bookedByOptions, COMPANY, legBookingPayload, MIXED, SELF, whoBooksLeg } from '../../components/travel/legBooking';
 import SelfTicketUploadDialog from '../../components/travel/SelfTicketUploadDialog';
 import ChangeTripDialog from '../../components/travel/ChangeTripDialog';
+import ReportIssueDialog from '../../components/travel/ReportIssueDialog';
 import { canAskForChange } from '../../components/travel/tripChange';
 import { EMPTY_TRAVELLER_ID, MealChoice, TravellerIdFields, travellerIdErrors } from '../../components/travel/TravellerId';
 import {
@@ -171,6 +172,7 @@ export default function TravelRequestsPage() {
   // An approved or booked trip the traveller is asking to change, or null; and a counter that
   // reloads the opened trips' changes after one is sent or withdrawn.
   const [changeFor, setChangeFor] = useState(null);
+  const [issueFor, setIssueFor] = useState(null);
   const [changesKey, setChangesKey] = useState(0);
   const [searchParams, setSearchParams] = useSearchParams();
   const [expandedIds, setExpandedIds] = useState(() => new Set());
@@ -521,6 +523,14 @@ export default function TravelRequestsPage() {
     } catch {
       // The list refreshes on the next visit; the change is already saved.
     }
+  }
+
+  function onIssueSent() {
+    const id = issueFor?.id;
+    setIssueFor(null);
+    if (id) setExpandedIds((prev) => new Set(prev).add(id));
+    showToast('Issue sent to IT Admin. You’ll hear back here and by email.', 'success');
+    onChangesChanged();
   }
 
   function onChangeSubmitted(change) {
@@ -1088,11 +1098,24 @@ export default function TravelRequestsPage() {
                       changesKey={changesKey}
                       footer={
                         <>
+                          {request.can_report_issue ? (
+                            <button
+                              type="button"
+                              onClick={() => setIssueFor(request)}
+                              className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-200 bg-white px-2.5 text-[11.5px] font-bold text-amber-700 hover:bg-amber-50"
+                            >
+                              <Flag size={13} /> Report an issue
+                            </button>
+                          ) : null}
                           {canAskForChange(request, rv) ? (
                             <button
                               type="button"
                               onClick={() => setChangeFor(request)}
-                              className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11.5px] font-bold text-slate-700 hover:bg-slate-50"
+                              className={
+                                request.issue?.status === 'REOPENED'
+                                  ? 'inline-flex h-7 items-center gap-1 rounded-lg bg-brand px-2.5 text-[11.5px] font-bold text-white hover:bg-brand/90'
+                                  : 'inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11.5px] font-bold text-slate-700 hover:bg-slate-50'
+                              }
                             >
                               <PencilLine size={13} /> Request a change
                             </button>
@@ -1251,6 +1274,7 @@ export default function TravelRequestsPage() {
       ) : null}
 
       {changeFor ? <ChangeTripDialog request={changeFor} onClose={() => setChangeFor(null)} onSubmitted={onChangeSubmitted} /> : null}
+      {issueFor ? <ReportIssueDialog request={issueFor} onClose={() => setIssueFor(null)} onSubmitted={onIssueSent} /> : null}
 
       {/* Modal: New Request Dialog */}
       {modalOpen ? createPortal(

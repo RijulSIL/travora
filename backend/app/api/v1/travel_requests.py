@@ -201,15 +201,29 @@ async def create_request_with_exception(
 
 
 async def _with_changes(outs: list[TravelRequestOut], db: AsyncSession) -> None:
-    """Each trip's open change (if any) and how many changes it has had (travel_change_service)."""
+    """Each trip's open change (if any) and how many changes it has had (travel_change_service);
+    its newest reported issue and whether one can be reported now (trip_issue_service)."""
     from app.services import travel_change_service as changes
+    from app.services import trip_issue_service as issues
 
     ids = [o.id for o in outs]
     open_by_trip = await changes.open_changes_for(ids, db)
     counts = await changes.change_counts_for(ids, db)
+    latest = await issues.latest_issues_for(ids, db)
+    ranges = await issues.trip_date_ranges(ids, db)
+    today = issues._today()
     for out in outs:
         out.open_change = changes.open_change_brief(open_by_trip.get(out.id))
         out.changes_count = counts.get(out.id, 0)
+        issue = latest.get(out.id)
+        out.issue = issues.issue_brief(issue)
+        live = issue is not None and issue.status in issues.LIVE_ISSUE_STATUSES
+        dates = ranges.get(out.id) or [d for d in (out.travel_date, out.return_date) if d]
+        out.can_report_issue = (
+            not live
+            and out.open_change is None
+            and issues.why_no_issue_on(out.status, dates, today) is None
+        )
 
 
 @router.get(

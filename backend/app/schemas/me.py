@@ -84,6 +84,8 @@ class MeCountsOut(BaseModel):
     payment_queue_total_inr: str | None = None
     exception_requests_pending_count: int = 0
     travel_desk_queue_count: int = 0
+    # Trip issues waiting for IT Admin (whoever can edit requests) — All Requests.
+    open_trip_issues_count: int = 0
 
 
 class MeOut(BaseModel):
@@ -114,6 +116,7 @@ class MeOut(BaseModel):
     exception_requests_pending_count: int = 0
     # Only populated for HRBP_HR: requests awaiting ticketing (APPROVED or PARTIALLY_BOOKED).
     travel_desk_queue_count: int = 0
+    open_trip_issues_count: int = 0
     # From company profile (allowed for all authenticated users — no bank / GSTIN payload).
     company_office_locations: list[str] = Field(default_factory=list)
     # A trip's claim window, in days after its to date: late (needs a late-claim exception) after

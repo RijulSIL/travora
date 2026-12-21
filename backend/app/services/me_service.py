@@ -211,6 +211,16 @@ async def build_me_counts(user: User, db: AsyncSession, *, delegated_roles: set 
         if await _can_user_act_on_exception(user, exc, approvals, db):
             exc_pending += 1
 
+    # Trip issues waiting for IT Admin (trip_issue_service): whoever can edit requests.
+    open_trip_issues_count = 0
+    from app.services.admin_edit_service import EDIT_PERMISSION
+    from app.services.permission_config_service import get_effective_permission_matrix
+
+    if EDIT_PERMISSION in (await get_effective_permission_matrix(db)).get(user.role, set()):
+        from app.services.trip_issue_service import count_open_issues
+
+        open_trip_issues_count = await count_open_issues(db)
+
     return {
         # Everything in the one approvals inbox (15/12/2026), policy exceptions included.
         "pending_approvals_count": (
@@ -223,6 +233,7 @@ async def build_me_counts(user: User, db: AsyncSession, *, delegated_roles: set 
         "payment_queue_total_inr": pq_total_str,
         "exception_requests_pending_count": exc_pending,
         "travel_desk_queue_count": travel_desk_queue_count,
+        "open_trip_issues_count": open_trip_issues_count,
     }
 
 

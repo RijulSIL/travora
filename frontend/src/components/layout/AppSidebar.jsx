@@ -120,6 +120,7 @@ function resolveBadge(item, profile) {
   if (item.badge === 'pending_relocation') return profile?.pending_relocation_count;
   if (item.badge === 'exceptions') return profile?.exception_requests_pending_count;
   if (item.badge === 'travel_desk') return profile?.travel_desk_queue_count;
+  if (item.badge === 'trip_issues') return profile?.open_trip_issues_count;
   return null;
 }
 

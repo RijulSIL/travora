@@ -209,6 +209,51 @@ def queue_email(user: User | None, subject: str, text: str, html: str) -> None:
         _queue_role_email(_role_key(user), user.email.strip(), subject, text, html)
 
 
+def send_email_in_background(
+    to_email: str | list[str],
+    subject: str,
+    body_text: str,
+    body_html: str | None = None,
+    attachments: list[dict] | None = None,
+    bcc: list[str] | None = None,
+) -> None:
+    """Sends the email without waiting for it: the mail server can take seconds (connect, TLS, log
+    in), and whoever clicked shouldn't wait for that (21/12/2026: the agent conversations, ticket
+    uploads, sending a trip to the agents, the admins' travel emails, approve-all). Kept with the
+    other waiting sends, so send_waiting_emails() still waits for it at shutdown. A failure is
+    printed, never raised."""
+
+    async def _go() -> None:
+        try:
+            extra = {"bcc": bcc} if bcc else {}
+            await send_email_async(
+                to_email=to_email, subject=subject, body_text=body_text, body_html=body_html,
+                attachments=attachments, **extra,
+            )
+        except Exception as e:  # noqa: BLE001
+            print(f"[SMTP DISPATCH WARNING] Could not send an email to {to_email}: {e}")
+
+    task = asyncio.create_task(_go())
+    _GROUP_TASKS.add(task)
+    task.add_done_callback(_GROUP_TASKS.discard)
+
+
+def send_group_email_in_background(
+    addresses: list[str],
+    subject: str,
+    body_text: str,
+    body_html: str | None = None,
+    attachments: list[dict] | None = None,
+) -> int:
+    """send_group_email without waiting for the mail server (one email, everyone in To). Returns
+    how many it's going to."""
+    to = _addresses(addresses)
+    if not to:
+        return 0
+    send_email_in_background(to[0] if len(to) == 1 else to, subject, body_text, body_html, attachments)
+    return len(to)
+
+
 async def send_waiting_emails() -> None:
     """Waits for any emails still being gathered (at shutdown, or the end of a one-off job), so
     none is lost when the event loop stops."""

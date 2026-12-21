@@ -173,11 +173,29 @@ export const isOpenChange = (change) => change?.status === 'PENDING' || change?.
 /**
  * Whether the traveller can ask to change this trip from its row: approved or booked, not over,
  * no change already waiting (the server checks again: travel_change_service.why_not_changeable).
+ * A trip IT Admin reopened after a reported issue can change even when it's over.
  */
 export function canAskForChange(request, view) {
   if (!CHANGEABLE.includes(request?.status)) return false;
   if (request.open_change) return false;
+  if (request.issue?.status === 'REOPENED') return true;
   return !view?.past && !view?.cancelledBooking;
+}
+
+/** Where a reported issue stands, for the traveller (trip_issue_service). */
+export function issueStatus(issue) {
+  switch (issue?.status) {
+    case 'OPEN':
+      return { label: 'Issue reported', tone: 'amber', text: 'IT Admin will look at it and either reopen the trip for you to request a change, or reply.' };
+    case 'REOPENED':
+      return { label: 'Reopened for a change', tone: 'sky', text: 'IT Admin reopened this trip: request your change now. It goes through the usual approvals.' };
+    case 'CHANGE_REQUESTED':
+      return { label: 'Change requested', tone: 'emerald', text: 'You requested a change after your issue. Its approval shows under Changes.' };
+    case 'CLOSED':
+      return { label: 'Issue closed', tone: 'slate', text: 'IT Admin closed the issue you reported.' };
+    default:
+      return null;
+  }
 }
 
 /**

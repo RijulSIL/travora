@@ -109,6 +109,8 @@ export const reimbursementApi = {
   travelTripChanges: (id) => api.get(`travel-requests/${id}/changes`),
   travelWithdrawChange: (changeId) => api.post(`travel-requests/changes/${changeId}/withdraw`, {}, { suppressErrorToast: true }),
   travelChangesPending: () => api.get('travel-requests/changes/pending'),
+  // Report an issue with a trip already (partly) travelled: IT Admin reopens it for one change or replies.
+  travelReportIssue: (id, payload) => api.post(`travel-requests/${id}/issues`, payload, { suppressErrorToast: true }),
   travelApproveChange: (changeId, payload) => api.post(`travel-requests/changes/${changeId}/approve`, payload ?? {}),
   travelRejectChange: (changeId, payload) => api.post(`travel-requests/changes/${changeId}/reject`, payload),
   // The old tickets an approved change left to cancel or reschedule (travel_ticket_task_service):

@@ -56,7 +56,7 @@ from app.models.travel_booking import (
 )
 from app.models.reference_counter import ReferenceCounter
 from app.models.relocation import RelocationApprovalStage, RelocationRequest
-from app.models.travel_change import TravelChangeApprovalStage, TravelRequestChange, TravelTicketTask
+from app.models.travel_change import TravelChangeApprovalStage, TravelRequestChange, TravelTicketTask, TripIssue
 from app.models.travel_request import (
     NearbyStations,
     ProjectNotificationRecipient,
@@ -73,6 +73,7 @@ __all__ = [
     "TravelChangeApprovalStage",
     "TravelRequestChange",
     "TravelTicketTask",
+    "TripIssue",
     "RelocationApprovalStage",
     "RelocationRequest",
     "AdvanceRequest",

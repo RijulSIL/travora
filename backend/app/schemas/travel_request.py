@@ -261,6 +261,10 @@ class TravelRequestOut(BaseModel):
     # created_at} — travel_change_service.open_change_brief), and how many changes it has had.
     open_change: dict | None = None
     changes_count: int = 0
+    # The newest issue the traveller reported on it ({id, status, description, admin_note, ...} —
+    # trip_issue_service.issue_brief), and whether they can report one now.
+    issue: dict | None = None
+    can_report_issue: bool = False
     # The old tickets approved changes left to cancel or reschedule, and how each went
     # (travel_ticket_task_service.task_out), oldest first.
     tasks: list[dict] = Field(default_factory=list)

@@ -805,7 +805,7 @@ async def _email_approvers_once(
     approved in Bcc (each once; not the admin who did it). Returns how many emails went out; never
     raises."""
     from app.core.config import settings
-    from app.services.notification_service import send_email_async
+    from app.services.notification_service import send_email_in_background
 
     try:
         ids = [uid for _, people in acted_for for uid in people if uid != actor_id]
@@ -820,8 +820,9 @@ async def _email_approvers_once(
         subject, text, html = approve_all_email(acted_for, actor_name, reason)
         sent = 0
         for i in range(0, len(addresses), BCC_BATCH):
-            if await send_email_async(to_email, subject, text, html, bcc=addresses[i : i + BCC_BATCH]):
-                sent += 1
+            # In the background: approve-all doesn't wait for the mail server.
+            send_email_in_background(to_email, subject, text, html, bcc=addresses[i : i + BCC_BATCH])
+            sent += 1
         return sent
     except Exception as e:  # noqa: BLE001 — the approval is saved either way
         logger.exception("Failed to email the approvers about an approve-all: %s", e)

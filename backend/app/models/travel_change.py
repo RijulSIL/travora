@@ -166,3 +166,43 @@ class TravelTicketTask(Base):
     done_by_agent_email: Mapped[str | None] = mapped_column(String(255))
     note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
+class TripIssueStatus(str, enum.Enum):
+    OPEN = "OPEN"  # waiting on IT Admin
+    REOPENED = "REOPENED"  # IT Admin opened the trip for one change
+    CHANGE_REQUESTED = "CHANGE_REQUESTED"  # the traveller sent that change (change_id)
+    CLOSED = "CLOSED"  # IT Admin closed it with a reply
+
+
+# Still with IT Admin or the traveller: a trip has one at a time.
+LIVE_ISSUE_STATUSES = (TripIssueStatus.OPEN.value, TripIssueStatus.REOPENED.value)
+
+
+class TripIssue(Base):
+    """A problem the traveller reported on a trip that's under way or over, which can't be changed
+    directly any more (asked for on 21/12/2026): what went wrong, in their words. IT Admin either
+    reopens the trip for one change (which then goes through the usual approval route, legs already
+    travelled included) or closes the issue with a reply. See services/trip_issue_service."""
+
+    __tablename__ = "trip_issues"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    travel_request_id: Mapped[int] = mapped_column(
+        ForeignKey("travel_requests.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    raised_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default=TripIssueStatus.OPEN.value, index=True)
+    # IT Admin's note when reopening (optional) or reply when closing (required).
+    admin_note: Mapped[str | None] = mapped_column(Text)
+    handled_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    handled_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # The change the traveller sent once it was reopened.
+    change_id: Mapped[int | None] = mapped_column(
+        ForeignKey("travel_request_changes.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
+    )

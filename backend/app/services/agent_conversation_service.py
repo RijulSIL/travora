@@ -267,6 +267,28 @@ def can_share(req: TravelRequest, message: TravelAgentMessage, messages: list[Tr
     )
 
 
+async def _preferred_option(req: TravelRequest, share, db: AsyncSession, shared=None) -> dict | None:
+    """The option the traveller said they'd prefer, on a reply an admin passed on to the agent:
+    {"index", "option", "heading", "leg_label", "mode", "traveller" (their first name)} — shown as
+    a ticket on the message, and as a row of the agent's own table in its email. None without one."""
+    if share is None or share.reply_option_index is None:
+        return None
+    shared = shared or await db.get(TravelAgentMessage, share.message_id)
+    options = (shared.options or []) if shared is not None and shared.kind == KIND_OPTIONS else []
+    if not 0 <= share.reply_option_index < len(options):
+        return None
+    owner = await db.get(User, req.employee_user_id)
+    name = ((owner.full_name or "").split() or [None])[0] if owner else None
+    return {
+        "index": share.reply_option_index,
+        "option": options[share.reply_option_index],
+        "heading": leg_heading(req, shared.leg_sequence),
+        "leg_label": _leg_label(req, shared.leg_sequence),
+        "mode": _leg_mode(req, shared.leg_sequence) or shared.mode,
+        "traveller": name or "The traveller",
+    }
+
+
 async def _thread_out(
     req: TravelRequest, messages: list[TravelAgentMessage], db: AsyncSession, *, viewer_user_id: int | None = None
 ) -> list[dict]:
@@ -301,7 +323,7 @@ async def _thread_out(
 
     choices = {m.reply_to_id: m for m in messages if m.kind == KIND_CHOICE}  # latest wins (id order)
     shares = await _shares(req.id, db) if ids else []
-    forwarded = {s.forwarded_message_id for s in shares if s.forwarded_message_id}
+    forwarded = {s.forwarded_message_id: s for s in shares if s.forwarded_message_id}
     share_by_message = {s.message_id: s for s in shares}
     by_id = {m.id: m for m in messages}
     out = []
@@ -332,6 +354,12 @@ async def _thread_out(
             "chosen_index": None,
             "chosen_by": None,
             "from_traveller": m.id in forwarded,
+            # The traveller's pick on a reply passed on to the agent (both sides see it).
+            "traveller_option": (
+                await _preferred_option(req, forwarded[m.id], db, by_id.get(forwarded[m.id].message_id))
+                if m.id in forwarded
+                else None
+            ),
         }
         if viewer_user_id is not None and m.sender == SENDER_AGENT:
             share = share_by_message.get(m.id)
@@ -782,7 +810,10 @@ async def admin_post_message(
     if share is not None:
         share.forwarded_message_id = message.id
     await db.commit()
-    await _email_agent(req, link, message, names, user, db, from_traveller=share is not None)
+    await _email_agent(
+        req, link, message, names, user, db,
+        from_traveller=share is not None, preferred=await _preferred_option(req, share, db),
+    )
     return await admin_conversations(token, db)
 
 
@@ -864,10 +895,12 @@ async def _email_context(req: TravelRequest, db: AsyncSession) -> dict:
 
 
 async def _send(to: str, subject: str, text: str, html: str) -> None:
-    from app.services.notification_service import send_email_async
+    """Sent in the background: the message shows at once, the email goes out a moment later
+    (the mail server takes seconds per email — each admin gets their own)."""
+    from app.services.notification_service import send_email_in_background
 
     try:
-        await send_email_async(to_email=to, subject=f"[Travora] {subject}", body_text=text, body_html=html)
+        send_email_in_background(to, f"[Travora] {subject}", text, html)
     except Exception as e:  # noqa: BLE001 — the message is saved; a mail failure mustn't undo it
         logger.exception("Failed to email %s about a booking conversation: %s", to, e)
 
@@ -909,6 +942,7 @@ async def _email_agent(
     *,
     chosen_from: TravelAgentMessage | None = None,
     from_traveller: bool = False,
+    preferred: dict | None = None,
 ) -> None:
     """The agent the conversation is with, at the address their current link went to. Never raises."""
     try:
@@ -933,6 +967,7 @@ async def _email_agent(
             chosen=chosen,
             link=agent_link_url(link.token),
             to_agent=True,
+            preferred=preferred,
         )
         await _send(link.agent_email.strip(), subject, text, html)
     except Exception as e:  # noqa: BLE001

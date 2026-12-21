@@ -98,6 +98,9 @@ export const adminApi = {
   overrideAct: (kind, id, payload) => api.post(`/admin/overrides/${kind}/${id}`, payload),
   // Every travel request and relocation request, for All Requests (override_approvals permission).
   allRequests: () => api.get('/admin/requests'),
+  // A trip issue the traveller reported: reopen the trip for one change (optional note), or close it with a reply.
+  reopenTripIssue: (issueId, note) => api.post(`/admin/trip-issues/${issueId}/reopen`, { note: note || null }, { suppressErrorToast: true }),
+  closeTripIssue: (issueId, reply) => api.post(`/admin/trip-issues/${issueId}/close`, { reply }, { suppressErrorToast: true }),
   // Delete a claim that isn't paid, for good (a claim's page; delete_claims permission).
   deleteClaim: (id, reason) => api.post(`/admin/claims/${id}/delete`, { reason }),
   // Delete a travel request for good (All Requests → a trip; delete_travel_requests permission).

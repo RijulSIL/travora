@@ -378,7 +378,7 @@ async def send_change_to_agents(
     from app.models.travel_request import TravelAgentLink
     from app.services.agent_booking_email import build_agent_change_email
     from app.services.audit_service import log_event
-    from app.services.notification_service import send_email_async
+    from app.services.notification_service import send_email_in_background
     from app.services.travel_request_service import LEGACY_ALL_LEGS, agent_emails, refresh_agent_link
 
     if not by_mode:
@@ -413,7 +413,7 @@ async def send_change_to_agents(
             link=f"{settings.app_url}/book/{link.token}",
         )
         try:
-            await send_email_async(to_email=address, subject=f"[Travora] {subject}", body_text=text, body_html=html)
+            send_email_in_background(address, f"[Travora] {subject}", text, html)  # no wait for the mail server
         except Exception as e:  # noqa: BLE001 — the link is saved; a mail failure shouldn't undo the change
             logger.exception("Failed to email the %s agent about %s: %s", mode, change.reference, e)
         await log_event(

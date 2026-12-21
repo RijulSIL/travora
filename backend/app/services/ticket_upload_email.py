@@ -307,24 +307,22 @@ async def hrbp_email_addresses(db: AsyncSession) -> list[str]:
 
 
 async def _send(to: str, subject: str, text: str, html: str, attachments=None) -> bool:
-    from app.services.notification_service import send_email_async
+    """Sent in the background: the upload doesn't wait for the mail server."""
+    from app.services.notification_service import send_email_in_background
 
     try:
-        return bool(
-            await send_email_async(
-                to_email=to, subject=f"[Travora] {subject}", body_text=text, body_html=html, attachments=attachments
-            )
-        )
+        send_email_in_background(to, f"[Travora] {subject}", text, html, attachments)
+        return True
     except Exception as e:  # noqa: BLE001 — one failed email never stops the others
         logger.exception("Failed to email %s about a ticket: %s", to, e)
         return False
 
 
 async def _send_hrbps(addresses: list[str], subject: str, text: str, html: str) -> int:
-    from app.services.notification_service import send_group_email
+    from app.services.notification_service import send_group_email_in_background
 
     try:
-        return await send_group_email(addresses, f"[Travora] {subject}", text, html)
+        return send_group_email_in_background(addresses, f"[Travora] {subject}", text, html)
     except Exception as e:  # noqa: BLE001 — a failed email never stops the others
         logger.exception("Failed to email the HRBPs about a ticket: %s", e)
         return 0

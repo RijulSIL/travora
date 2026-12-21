@@ -1,4 +1,4 @@
-import { FileText, Loader2, Lock, X } from 'lucide-react';
+import { FileText, Loader2, Lock } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -16,33 +16,15 @@ import { fareText } from '../agentChat/fareText';
  * one message — ticket options or a message — from their conversation with the agent; the
  * traveller can pick the option they'd prefer and/or write a reply, which only the admins see.
  *
- * It pops up by itself for anything new, also while Travora is open (checked every few minutes),
- * but not during a welcome tour. "Later" (or Esc) puts it away until Travora is next opened; the
- * email and the bell's link (/travel-requests?desk=open) open it again. What's typed is kept while
- * Travora stays open.
+ * It pops up by itself whenever something is waiting, also while Travora is open (checked every
+ * few minutes), but not during a welcome tour. It can't be put away (no close, Later or Esc) until
+ * the traveller has replied to each one (21/12/2026); the email and the bell's link
+ * (/travel-requests?desk=open) open it too. What's typed is kept while Travora stays open.
  */
 const POLL_MS = 5 * 60 * 1000;
-const LATER_KEY = 'travora.travellerMessages.later';
 const MAX_REPLY = 4000;
 const RANK = ['1st', '2nd', '3rd'];
 const MODE_WORD = { FLIGHT: 'flight', TRAIN: 'train', BUS: 'bus' };
-
-/** The ones put away with "Later" in this browser session — they don't pop up again until next time. */
-function readLater() {
-  try {
-    return new Set(JSON.parse(sessionStorage.getItem(LATER_KEY) || '[]'));
-  } catch {
-    return new Set();
-  }
-}
-
-function writeLater(ids) {
-  try {
-    sessionStorage.setItem(LATER_KEY, JSON.stringify([...ids]));
-  } catch {
-    /* a private window: it may pop up again, nothing worse */
-  }
-}
 
 /** '01:15' -> '1h 15m'. */
 function durationText(value) {
@@ -156,16 +138,14 @@ export default function TravellerMessagesPopup() {
     }
   }, []);
 
-  // When Travora opens, then every few minutes: pop up for anything not put away with "Later".
+  // When Travora opens, then every few minutes: pop up for anything still waiting for a reply.
   useEffect(() => {
     let alive = true;
     const check = async () => {
       if (document.visibilityState !== 'visible') return;
       const data = await load();
       if (!alive || !data || openRef.current) return;
-      const later = readLater();
-      const first = data.findIndex((item) => !later.has(item.id));
-      if (first >= 0) show(first);
+      if (data.length) show(0);
     };
     check();
     const timer = setInterval(check, POLL_MS);
@@ -190,19 +170,10 @@ export default function TravellerMessagesPopup() {
   const visible = open && !touring && items.length > 0;
   useBodyScrollLock(visible);
 
-  const later = useCallback(() => {
-    writeLater(new Set([...readLater(), ...items.map((item) => item.id)]));
-    openRef.current = false;
-    setOpen(false);
-  }, [items]);
-
+  // No way to put it away (no Esc either): it stays until each one has a reply.
   useEffect(() => {
-    if (!visible) return undefined;
-    dialog.current?.focus();
-    const onKey = (e) => e.key === 'Escape' && !sending && later();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [visible, later, sending]);
+    if (visible) dialog.current?.focus();
+  }, [visible]);
 
   if (!visible) return null;
 
@@ -298,21 +269,11 @@ export default function TravellerMessagesPopup() {
                 {item.shared_by} sent you {isOptions ? 'these options' : 'this'} from the {agent} · {formatDatetime(item.shared_at)}
               </p>
             </div>
-            <div className="flex flex-none items-center gap-1">
-              {items.length > 1 ? (
-                <span className="mr-1 text-xs font-semibold tabular-nums text-slate-400">
-                  {pos + 1} of {items.length}
-                </span>
-              ) : null}
-              <button
-                type="button"
-                onClick={later}
-                className="-mr-1.5 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                aria-label="Close and reply later"
-              >
-                <X size={18} />
-              </button>
-            </div>
+            {items.length > 1 ? (
+              <span className="flex-none text-xs font-semibold tabular-nums text-slate-400">
+                {pos + 1} of {items.length}
+              </span>
+            ) : null}
           </div>
         </header>
 
@@ -376,12 +337,9 @@ export default function TravellerMessagesPopup() {
 
         <footer className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 border-t border-slate-100 bg-white px-5 py-3.5 sm:px-6">
           <p className="flex items-center gap-1.5 text-xs text-slate-500">
-            <Lock size={12} className="flex-none" /> Only the admins booking your trip see your reply.
+            <Lock size={12} className="flex-none" /> Only the admins booking your trip see your reply. Reply to carry on using Travora.
           </p>
           <div className="ml-auto flex items-center gap-2">
-            <button type="button" onClick={later} disabled={sending} className="rounded-lg px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100">
-              Later
-            </button>
             <button
               type="submit"
               disabled={!ready}
