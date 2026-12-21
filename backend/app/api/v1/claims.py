@@ -316,6 +316,81 @@ async def team_spend(
     }
 
 
+@router.get(
+    "/organisation/spend",
+    dependencies=[Depends(require_permission("view_reports"))],
+)
+async def organisation_spend(db: AsyncSession = Depends(get_db)) -> list[dict]:
+    """Every sent claim in the company, slimmed to what the Team Spend page's "Whole organisation"
+    view needs: who, department, status, type, when and each expense's category and amount. Only
+    for roles that already see every claim (view_reports); three queries however many claims."""
+    from app.models.auth import User
+    from app.models.employee import Employee
+    from app.models.reimbursement import ClaimStatus
+
+    rows = (
+        await db.execute(
+            select(
+                ClaimDraft.id,
+                ClaimDraft.claim_reference,
+                ClaimDraft.employee_user_id,
+                ClaimDraft.status,
+                ClaimDraft.reimbursement_category,
+                ClaimDraft.submitted_at,
+                ClaimDraft.office_location,
+                ClaimDraft.from_city,
+                ClaimDraft.destination_city,
+            ).where(
+                ClaimDraft.status != ClaimStatus.DRAFT.value,
+                ClaimDraft.is_exception_shell.is_(False),
+            )
+        )
+    ).all()
+    if not rows:
+        return []
+
+    expenses: dict[int, list[dict]] = defaultdict(list)
+    for claim_id, category, amount in (
+        await db.execute(
+            select(ClaimExpense.claim_id, ClaimExpense.category_name, ClaimExpense.amount).where(
+                ClaimExpense.claim_id.in_([r.id for r in rows])
+            )
+        )
+    ).all():
+        expenses[claim_id].append({"category_name": category, "amount": amount})
+
+    people = {
+        uid: (name, dept)
+        for uid, name, dept in (
+            await db.execute(
+                select(User.id, User.full_name, Employee.department)
+                .outerjoin(Employee, Employee.employee_id == User.employee_id)
+                .where(User.id.in_({r.employee_user_id for r in rows}))
+            )
+        ).all()
+    }
+
+    out = []
+    for r in rows:
+        name, dept = people.get(r.employee_user_id, (None, None))
+        out.append(
+            {
+                "id": r.id,
+                "claim_reference": r.claim_reference,
+                "employee_name": name,
+                "department": (dept or "").strip() or None,
+                "status": getattr(r.status, "value", r.status),
+                "reimbursement_category": getattr(r.reimbursement_category, "value", r.reimbursement_category),
+                "submitted_at": r.submitted_at,
+                "office_location": r.office_location,
+                "from_city": r.from_city,
+                "destination_city": r.destination_city,
+                "expenses": expenses[r.id],
+            }
+        )
+    return out
+
+
 @router.post(
     "/{claim_id}/submit",
     response_model=ClaimDraftOut,

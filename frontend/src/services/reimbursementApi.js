@@ -205,6 +205,8 @@ export const reimbursementApi = {
   recordClaimPayment: (claimId, payload) => api.post(`claims/${claimId}/payment`, payload),
   teamClaims: () => api.get('claims/team'),
   teamSpend: () => api.get('claims/team/spend'),
+  // Whole organisation's sent claims, slimmed for Team Spend (view_reports only).
+  organisationSpend: () => api.get('claims/organisation/spend'),
   managerAnalytics: () => api.get('reports/manager/team-spend'),
 
   gstSummary: (params) => api.get('finance/gst-summary', { params }),

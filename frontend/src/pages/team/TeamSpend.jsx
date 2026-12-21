@@ -1,11 +1,13 @@
 import { Clock, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 
 import DateInput from '../../components/ui/DateInput';
 import { TipBody, useFloatingTip } from '../../components/ui/FloatingTip';
 import { useSetPageTitle } from '../../context/PageTitleContext';
+import { hasPermission } from '../../services/permissions';
 import { reimbursementApi } from '../../services/reimbursementApi';
+import { useAuthStore } from '../../store/authStore';
 import { formatDate, istToday } from '../../utils/formatters';
 
 /*
@@ -13,6 +15,10 @@ import { formatDate, istToday } from '../../utils/formatters';
  * the team's claims (GET claims/team), so the period / person / type / category filters can apply
  * to every figure. "Approved spend" counts claims that are ready for payment or paid — the same
  * rule as GET claims/team/spend; claims still in approval are shown beside it, never inside it.
+ *
+ * Whoever already sees every claim (view_reports: CEO, Finance, HR, IT Admin…) also gets a
+ * "Whole organisation" switch (?scope=org): the same page over every sent claim in the company
+ * (GET claims/organisation/spend), with a Department filter and a By department table.
  */
 
 const COLORS = ['#0F6B52', '#2563eb', '#f59e0b', '#7c3aed', '#dc2626', '#0891b2', '#db2777', '#65a30d', '#ea580c', '#4f46e5', '#64748b'];
@@ -36,12 +42,16 @@ const PERIODS = [
   ['all', 'All time'],
   ['custom', 'Custom'],
 ];
-const NO_FILTERS = { period: 'all', from: '', to: '', person: '', type: '', category: '' };
+const NO_FILTERS = { period: 'all', from: '', to: '', person: '', department: '', type: '', category: '' };
+const NO_DEPARTMENT = 'No department';
+// The organisation's By person table shows this many until "Show all".
+const PEOPLE_SHOWN = 10;
 
 const inr = (v) => `₹${Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const compact = (v) => (v >= 1e5 ? `₹${(v / 1e5).toFixed(1)}L` : v >= 1e3 ? `₹${(v / 1e3).toFixed(1)}k` : `₹${Math.round(v).toLocaleString('en-IN')}`);
 const share = (v, total) => `${(total ? (v / total) * 100 : 0).toFixed(1)}%`;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const peopleCount = (n) => `${n} ${n === 1 ? 'person' : 'people'}`;
 const initials = (name) =>
   String(name || '?')
     .split(' ')
@@ -176,22 +186,114 @@ function CategoryDonut({ slices, total, centerLabel, selected, onPick, tooltip }
   );
 }
 
+/** Approved spend and what's still in approval, one row per person or department. */
+function Breakdown({ label, title, sub, rows, total, tooltip, avatar, limit }) {
+  const [all, setAll] = useState(false);
+  const shown = limit && !all ? rows.slice(0, limit) : rows;
+  return (
+    <section className={card} aria-label={title}>
+      <CardHead title={title} sub={sub} />
+      {rows.length ? (
+        <div className="overflow-x-auto">
+          {/* On a phone: name and approved spend only (the row already says how many are in approval). */}
+          <table className="w-full border-collapse text-[12.5px] sm:min-w-[560px]">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-left text-[11px] font-bold text-slate-500">
+                <th className="px-4 py-[9px]">{label}</th>
+                <th className="px-4 py-[9px] text-right">Approved spend</th>
+                <th className="hidden px-4 py-[9px] text-right sm:table-cell">Still in approval</th>
+                <th className="hidden w-[28%] px-4 py-[9px] sm:table-cell">Share of approved spend</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((p) => (
+                <tr key={p.name} className="border-b border-slate-100 last:border-b-0">
+                  <td className="px-4 py-[11px]">
+                    <div className="flex items-center gap-2.5">
+                      {avatar ? (
+                        <span className="grid h-[30px] w-[30px] flex-none place-items-center rounded-full bg-brand/10 text-xs font-extrabold text-brand">{initials(p.name)}</span>
+                      ) : null}
+                      <div>
+                        <b className={`block ${p.name === NO_DEPARTMENT ? 'font-semibold italic text-slate-500' : 'text-ink'}`}>{p.name}</b>
+                        <span className="text-[11.5px] text-slate-500">
+                          {p.people ? `${peopleCount(p.people)} · ` : ''}
+                          {p.approved.length} approved · {p.inApproval.length} in approval
+                        </span>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="px-4 py-[11px] text-right font-mono font-semibold tabular-nums text-ink">{inr(p.approvedValue)}</td>
+                  <td className="hidden px-4 py-[11px] text-right font-mono tabular-nums sm:table-cell">{p.inApprovalValue ? inr(p.inApprovalValue) : '—'}</td>
+                  <td className="hidden px-4 py-[11px] sm:table-cell">
+                    <div
+                      className="flex cursor-pointer items-center gap-2"
+                      {...tooltip.bind(
+                        <TipBody
+                          title={p.name}
+                          amount={inr(p.approvedValue)}
+                          line={`${share(p.approvedValue, total)} of approved spend`}
+                          note={`${plural(p.approved.length, 'approved claim')} · ${inr(p.inApprovalValue)} still in approval`}
+                        />,
+                      )}
+                    >
+                      <span className="h-2 min-w-[60px] flex-1 overflow-hidden rounded-full bg-slate-100">
+                        <i className="block h-full rounded-full bg-brand" style={{ width: `${total ? (p.approvedValue / total) * 100 : 0}%` }} />
+                      </span>
+                      <span className="font-mono text-[11.5px]">{total ? ((p.approvedValue / total) * 100).toFixed(0) : 0}%</span>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {limit && rows.length > limit ? (
+            <button type="button" className="w-full border-t border-slate-100 px-4 py-2.5 text-center text-xs font-bold text-brand hover:bg-[#fbfdfc]" onClick={() => setAll((v) => !v)}>
+              {all ? `Show the top ${limit} only` : `Show all ${rows.length}`}
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <Empty title="No one matches">Try clearing the filters.</Empty>
+      )}
+    </section>
+  );
+}
+
 export default function TeamSpend() {
   useSetPageTitle('Team Spend');
+  const permissions = useAuthStore((s) => s.profile?.permissions);
+  const canSeeOrg = hasPermission(permissions, 'view_reports');
+  const [params, setParams] = useSearchParams();
+  const org = canSeeOrg && params.get('scope') === 'org';
   const [claims, setClaims] = useState([]);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState(NO_FILTERS);
   const tooltip = useFloatingTip();
   const setFilter = (key, value) => setFilters((prev) => ({ ...prev, [key]: value }));
+  const setScope = (next) => {
+    if (next === (org ? 'org' : 'team')) return;
+    // People, departments and categories differ between the two, so start again from no filters.
+    setFilters(NO_FILTERS);
+    setParams(
+      (prev) => {
+        const out = new URLSearchParams(prev);
+        if (next === 'org') out.set('scope', 'org');
+        else out.delete('scope');
+        return out;
+      },
+      { replace: true },
+    );
+  };
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setLoading(true);
       setError(null);
+      setClaims([]);
       try {
-        const res = await reimbursementApi.teamClaims();
+        const res = await (org ? reimbursementApi.organisationSpend() : reimbursementApi.teamClaims());
         if (!cancelled) setClaims(res.data || []);
       } catch (e) {
         if (!cancelled) setError(e?.response?.data?.detail || e.message || 'Failed to load spend data');
@@ -202,7 +304,7 @@ export default function TeamSpend() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [org]);
 
   const now = useMemo(() => istToday(), []);
   const team = useMemo(
@@ -211,6 +313,7 @@ export default function TeamSpend() {
         id: c.id,
         ref: c.claim_reference || `CLM-${c.id}`,
         person: c.employee_name || 'Unknown',
+        department: c.department || NO_DEPARTMENT,
         status: c.status,
         type: c.reimbursement_category || 'TRAVEL',
         submitted: c.submitted_at ? new Date(c.submitted_at) : null,
@@ -221,12 +324,14 @@ export default function TeamSpend() {
     [claims],
   );
   const peopleOptions = useMemo(() => [...new Set(team.map((c) => c.person))].sort(), [team]);
+  const departmentOptions = useMemo(() => [...new Set(team.map((c) => c.department))].sort(), [team]);
   const categoryOptions = useMemo(() => [...new Set(team.flatMap((c) => c.expenses.map((e) => e.category)))].sort(), [team]);
 
   const [start, end] = periodRange(filters, now);
   const inPeriod = (c) => (!start || (c.submitted && c.submitted >= start)) && (!end || (c.submitted && c.submitted <= end));
   const otherFilters = (c) =>
     (!filters.person || c.person === filters.person) &&
+    (!filters.department || c.department === filters.department) &&
     (!filters.type || c.type === filters.type) &&
     (!filters.category || c.expenses.some((e) => e.category === filters.category));
   // With a category picked, a claim counts only that category's expenses.
@@ -291,13 +396,17 @@ export default function TeamSpend() {
   });
   const maxMonth = Math.max(...months.map((m) => m.value), 1);
 
-  const people = [...new Set(scoped.map((c) => c.person))]
-    .map((name) => {
-      const a = approved.filter((c) => c.person === name);
-      const f = inApproval.filter((c) => c.person === name);
-      return { name, approved: a, inApproval: f, approvedValue: sum(a), inApprovalValue: sum(f) };
-    })
-    .sort((a, b) => b.approvedValue - a.approvedValue);
+  const groupBy = (keyOf, countPeople) =>
+    [...new Set(scoped.map(keyOf))]
+      .map((name) => {
+        const a = approved.filter((c) => keyOf(c) === name);
+        const f = inApproval.filter((c) => keyOf(c) === name);
+        const people = countPeople ? new Set(scoped.filter((c) => keyOf(c) === name).map((c) => c.person)).size : 0;
+        return { name, approved: a, inApproval: f, approvedValue: sum(a), inApprovalValue: sum(f), people };
+      })
+      .sort((a, b) => b.approvedValue - a.approvedValue || b.inApprovalValue - a.inApprovalValue);
+  const people = groupBy((c) => c.person, false);
+  const departments = org ? groupBy((c) => c.department, true) : [];
 
   const biggest = [...approved].sort((a, b) => amountOf(b) - amountOf(a)).slice(0, 5);
   const claimSub = (c) =>
@@ -317,6 +426,7 @@ export default function TeamSpend() {
   const chips = [
     filters.period !== 'all' ? ['period', periodLabel] : null,
     filters.person ? ['person', filters.person] : null,
+    filters.department ? ['department', filters.department] : null,
     filters.type ? ['type', TYPES[filters.type].label] : null,
     filters.category ? ['category', filters.category] : null,
   ].filter(Boolean);
@@ -333,12 +443,37 @@ export default function TeamSpend() {
     <section className="flex flex-col gap-3.5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-extrabold text-ink">Team spend</h1>
-          <p className="mt-0.5 text-[13px] text-slate-500">What your team has claimed, and where it goes.</p>
+          <h1 className="text-xl font-extrabold text-ink">{org ? 'Organisation spend' : 'Team spend'}</h1>
+          <p className="mt-0.5 text-[13px] text-slate-500">
+            {org ? 'What everyone in the company has claimed, and where it goes.' : 'What your team has claimed, and where it goes.'}
+          </p>
         </div>
-        <Link to="/team/claims" className="text-[12.5px] font-bold text-brand hover:text-brand/80">
-          See team claims →
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          {canSeeOrg ? (
+            <div role="group" aria-label="Whose spend" className="inline-flex rounded-[10px] border border-slate-200 bg-white p-[3px]">
+              {[
+                ['team', 'My team'],
+                ['org', 'Whole organisation'],
+              ].map(([key, label]) => {
+                const on = (org ? 'org' : 'team') === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => setScope(key)}
+                    className={`rounded-[7px] px-3 py-[5px] text-xs font-bold ${on ? 'bg-brand text-white shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+          <Link to={org ? '/requests' : '/team/claims'} className="text-[12.5px] font-bold text-brand hover:text-brand/80">
+            {org ? 'See all claims →' : 'See team claims →'}
+          </Link>
+        </div>
       </div>
 
       <div role="group" aria-label="Filters" className="flex flex-wrap items-center gap-2 rounded-[14px] border border-slate-200 bg-white px-3 py-2.5">
@@ -376,6 +511,17 @@ export default function TeamSpend() {
             ))}
           </select>
         </label>
+        {org ? (
+          <label className={selectBox(filters.department)}>
+            Department
+            <select className={selectInput} value={filters.department} onChange={(e) => setFilter('department', e.target.value)}>
+              <option value="">All departments</option>
+              {departmentOptions.map((d) => (
+                <option key={d} value={d}>{d}</option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <label className={selectBox(filters.type)}>
           Type
           <select className={selectInput} value={filters.type} onChange={(e) => setFilter('type', e.target.value)}>
@@ -423,7 +569,7 @@ export default function TeamSpend() {
 
       {loading ? (
         <div className="flex items-center gap-2 text-xs font-bold text-slate-500">
-          <Clock className="animate-spin text-slate-400" size={15} /> Loading team spend…
+          <Clock className="animate-spin text-slate-400" size={15} /> Loading {org ? 'organisation' : 'team'} spend…
         </div>
       ) : null}
 
@@ -518,71 +664,38 @@ export default function TeamSpend() {
             </div>
           </div>
 
-          <section className={card} aria-label="By person">
-            <CardHead title="By person" sub={`${plural(people.length, 'team member')} with claims${chips.length ? ' for these filters' : ''}`} />
-            {people.length ? (
-              <div className="overflow-x-auto">
-                {/* On a phone: person and approved spend only (the row already says how many are in approval). */}
-                <table className="w-full border-collapse text-[12.5px] sm:min-w-[560px]">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-left text-[11px] font-bold text-slate-500">
-                      <th className="px-4 py-[9px]">Person</th>
-                      <th className="px-4 py-[9px] text-right">Approved spend</th>
-                      <th className="hidden px-4 py-[9px] text-right sm:table-cell">Still in approval</th>
-                      <th className="hidden w-[28%] px-4 py-[9px] sm:table-cell">Share of approved spend</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {people.map((p) => (
-                      <tr key={p.name} className="border-b border-slate-100 last:border-b-0">
-                        <td className="px-4 py-[11px]">
-                          <div className="flex items-center gap-2.5">
-                            <span className="grid h-[30px] w-[30px] flex-none place-items-center rounded-full bg-brand/10 text-xs font-extrabold text-brand">{initials(p.name)}</span>
-                            <div>
-                              <b className="block text-ink">{p.name}</b>
-                              <span className="text-[11.5px] text-slate-500">
-                                {p.approved.length} approved · {p.inApproval.length} in approval
-                              </span>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-4 py-[11px] text-right font-mono font-semibold tabular-nums text-ink">{inr(p.approvedValue)}</td>
-                        <td className="hidden px-4 py-[11px] text-right font-mono tabular-nums sm:table-cell">{p.inApprovalValue ? inr(p.inApprovalValue) : '—'}</td>
-                        <td className="hidden px-4 py-[11px] sm:table-cell">
-                          <div
-                            className="flex cursor-pointer items-center gap-2"
-                            {...tooltip.bind(
-                              <TipBody
-                                title={p.name}
-                                amount={inr(p.approvedValue)}
-                                line={`${share(p.approvedValue, total)} of approved spend`}
-                                note={`${plural(p.approved.length, 'approved claim')} · ${inr(p.inApprovalValue)} still in approval`}
-                              />,
-                            )}
-                          >
-                            <span className="h-2 min-w-[60px] flex-1 overflow-hidden rounded-full bg-slate-100">
-                              <i className="block h-full rounded-full bg-brand" style={{ width: `${total ? (p.approvedValue / total) * 100 : 0}%` }} />
-                            </span>
-                            <span className="font-mono text-[11.5px]">{total ? ((p.approvedValue / total) * 100).toFixed(0) : 0}%</span>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <Empty title="No one matches">Try clearing the filters.</Empty>
-            )}
-          </section>
+          {org ? (
+            <Breakdown
+              label="Department"
+              title="By department"
+              sub={`${plural(departments.length, 'department')} with claims${chips.length ? ' for these filters' : ''}`}
+              rows={departments}
+              total={total}
+              tooltip={tooltip}
+            />
+          ) : null}
+
+          <Breakdown
+            key={org ? 'org' : 'team'}
+            label="Person"
+            title="By person"
+            sub={`${org ? peopleCount(people.length) : plural(people.length, 'team member')} with claims${chips.length ? ' for these filters' : ''}${
+              org && people.length > PEOPLE_SHOWN ? ` · top ${PEOPLE_SHOWN} shown` : ''
+            }`}
+            rows={people}
+            total={total}
+            tooltip={tooltip}
+            avatar
+            limit={org ? PEOPLE_SHOWN : 0}
+          />
 
           <section className={card} aria-label="Biggest claims">
             <CardHead
               title="Biggest claims"
               sub={`Top five approved claims${filters.category ? ` · ${filters.category} part only` : ''}`}
               action={
-                <Link to="/team/claims" className="text-[12.5px] font-bold text-brand hover:text-brand/80">
-                  All team claims →
+                <Link to={org ? '/requests' : '/team/claims'} className="text-[12.5px] font-bold text-brand hover:text-brand/80">
+                  {org ? 'All claims →' : 'All team claims →'}
                 </Link>
               }
             />
