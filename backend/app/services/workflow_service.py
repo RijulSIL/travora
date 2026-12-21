@@ -379,11 +379,51 @@ async def exception_step_hours(req: ExceptionRequest, role: str, cfg: dict, db: 
     return exception_step_sla_hours(cfg, req.exception_types or [req.exception_type], role, _route_key(req))
 
 
+# A Manager step goes to the person's reporting manager. When that manager is an HRBP or the CEO
+# the step has no SLA — no deadline, never passed on, no reminders — whatever the Approval Matrix
+# sets for the step (the user's rule, 2026-12-21). Every flow: claims, trips, trip changes,
+# relocation and both exception routes; sla_monitor also clears deadlines given before.
+NO_SLA_MANAGER_ROLES = frozenset({Role.HRBP_HR.value, Role.CEO.value})
+
+
+async def manager_step_has_no_sla(role: str | None, employee_user_id: int | None, db: AsyncSession) -> bool:
+    """True for a Manager step (`role`) of `employee_user_id`'s request when their reporting
+    manager is an HRBP or the CEO."""
+    if role != Role.REPORTING_MANAGER.value or not employee_user_id:
+        return False
+    manager_code = await db.scalar(
+        select(Employee.reporting_manager_id)
+        .join(User, User.employee_id == Employee.employee_id)
+        .where(User.id == employee_user_id)
+    )
+    if not manager_code:
+        return False
+    manager_role = await db.scalar(select(User.role).where(User.employee_id == manager_code).limit(1))
+    return getattr(manager_role, "value", manager_role) in NO_SLA_MANAGER_ROLES
+
+
+async def exception_owner_user_id(req: ExceptionRequest, db: AsyncSession) -> int | None:
+    """Whose claim or trip an exception request is on (their manager decides its Manager step)."""
+    if req.claim_id:
+        claim = await db.get(ClaimDraft, req.claim_id)
+        if claim is not None:
+            return claim.employee_user_id
+    if req.travel_request_id:
+        from app.models.travel_request import TravelRequest
+
+        trip = await db.get(TravelRequest, req.travel_request_id)
+        if trip is not None:
+            return trip.employee_user_id
+    return req.requested_by_user_id
+
+
 async def start_exception_step(approval: ExceptionApproval, req: ExceptionRequest, cfg: dict, db: AsyncSession) -> None:
     """Make `approval` the active step of its exception route, with its SLA clock started."""
     now = _now()
     approval.status = ExceptionRequestStatus.PENDING.value
     hours = await exception_step_hours(req, approval.required_role, cfg, db)
+    if await manager_step_has_no_sla(approval.required_role, await exception_owner_user_id(req, db), db):
+        hours = None
     approval.sla_deadline_at = await sla_deadline(db, hours, now)
     approval.last_notified_at = now
     approval.sla_breached_at = None
@@ -1488,7 +1528,10 @@ async def _reassign_pending_claim_stages(
             continue  # the CEO's own claims follow the CEO's route, not this one
         stage.required_role = new_role
         stage.stage_label = str(new_def.get("label") or stage.stage_label)
-        stage.sla_deadline_at = await sla_deadline(db, _sla_hours_value(new_def.get("sla_hours", DEFAULT_SLA_HOURS)), now)
+        hours = _sla_hours_value(new_def.get("sla_hours", DEFAULT_SLA_HOURS))
+        if await manager_step_has_no_sla(new_role, claim.employee_user_id, db):
+            hours = None
+        stage.sla_deadline_at = await sla_deadline(db, hours, now)
         stage.last_notified_at = now
         stage.sla_breached_at = None
         await _notify_stage_approver(claim, new_def, db)
@@ -1521,7 +1564,10 @@ async def _reassign_pending_travel_stages(swaps: dict[int, tuple[str, str, dict]
             continue  # the CEO's own (and old self-booked-route) requests follow their own route, not this one
         stage.required_role = new_role
         stage.stage_label = str(new_def.get("label") or stage.stage_label)
-        stage.sla_deadline_at = await sla_deadline(db, _sla_hours_value(new_def.get("sla_hours", DEFAULT_SLA_HOURS)), now)
+        hours = _sla_hours_value(new_def.get("sla_hours", DEFAULT_SLA_HOURS))
+        if await manager_step_has_no_sla(new_role, travel_request.employee_user_id, db):
+            hours = None
+        stage.sla_deadline_at = await sla_deadline(db, hours, now)
         stage.last_notified_at = now
         stage.sla_breached_at = None
         await _notify_travel_stage_approver(travel_request, new_def, db)
@@ -1551,6 +1597,8 @@ async def _reassign_pending_travel_stages(swaps: dict[int, tuple[str, str, dict]
         stage.required_role = new_role
         stage.stage_label = str(new_def.get("label") or stage.stage_label)
         hours = _sla_hours_value(new_def.get("sla_hours", DEFAULT_SLA_HOURS))
+        if await manager_step_has_no_sla(new_role, change.employee_user_id, db):
+            hours = None
         stage.sla_deadline_at = await sla_deadline(db, hours, now)
         stage.last_notified_at = now
         stage.sla_breached_at = None
@@ -1847,7 +1895,8 @@ async def _activate_stage_rows(
     deadline = await sla_deadline(db, _stage_hours(stage_defs, stage_number), now)
     for row in rows:
         row.status = ClaimApprovalStageStatus.PENDING.value
-        row.sla_deadline_at = deadline
+        no_sla = await manager_step_has_no_sla(row.required_role, claim.employee_user_id, db)
+        row.sla_deadline_at = None if no_sla else deadline
         row.last_notified_at = now
         row.sla_breached_at = None
         row_def = next((sd for sd in row_defs if sd["route_role"] == row.required_role), None)
@@ -3543,6 +3592,8 @@ async def init_travel_request_approval_chain(travel_request, db: AsyncSession) -
             sla_deadline_at=first_deadline if is_active else None,
             last_notified_at=now if is_active else None,
         )
+        if is_active and await manager_step_has_no_sla(row.required_role, travel_request.employee_user_id, db):
+            row.sla_deadline_at = None
         db.add(row)
         if is_active:
             active_stage_def = stage
@@ -3616,7 +3667,8 @@ async def _activate_travel_stage_rows(
     row_defs = [sd for sd in stage_defs if int(sd["number"]) == stage_number]
     for row in [s for s in stages if s.stage_number == stage_number]:
         row.status = ClaimApprovalStageStatus.PENDING.value
-        row.sla_deadline_at = deadline
+        no_sla = await manager_step_has_no_sla(row.required_role, travel_request.employee_user_id, db)
+        row.sla_deadline_at = None if no_sla else deadline
         row.last_notified_at = now
         row.sla_breached_at = None
         row_def = next((sd for sd in row_defs if sd["route_role"] == row.required_role), None)

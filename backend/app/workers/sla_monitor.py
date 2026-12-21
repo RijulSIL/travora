@@ -102,6 +102,16 @@ def _backfill_deadline(row, hours: int | None, clock: "_Clock") -> None:
         row.sla_deadline_at = add_working_hours(clock.now, hours, clock.holidays)
 
 
+async def _manager_without_sla(row, owner_user_id: int | None, db: AsyncSession) -> bool:
+    """A Manager step whose manager is an HRBP or the CEO has no SLA (ws.manager_step_has_no_sla):
+    any deadline it got before that rule, or before the person's manager changed, is dropped —
+    so it's never passed on or reminded."""
+    if await ws.manager_step_has_no_sla(row.required_role, owner_user_id, db):
+        row.sla_deadline_at = None
+        return True
+    return False
+
+
 # ---------------------------------------------------------------- claim stages
 
 
@@ -131,7 +141,9 @@ async def _claim_stages(db: AsyncSession, clock: _Clock) -> None:
             return await ws._user_ids_for_stage(_claim, {"route_role": row.required_role}, db)
 
         for row in pending:
-            if row.sla_deadline_at is None:  # activated before SLAs were tracked, or "No SLA"
+            if await _manager_without_sla(row, claim.employee_user_id, db):
+                pass
+            elif row.sla_deadline_at is None:  # activated before SLAs were tracked, or "No SLA"
                 _backfill_deadline(row, ws._stage_hours(stage_defs, row.stage_number), clock)
             if row.last_notified_at is None:
                 row.last_notified_at = clock.now
@@ -234,7 +246,9 @@ async def _travel_stages(db: AsyncSession, clock: _Clock) -> None:
         ref = travel_ref(req)
         link = "/claims/pending?tab=travel"
         recipients = await ws._user_ids_for_exception_role_for_travel(req, row.required_role or "", db)
-        if row.sla_deadline_at is None:
+        if await _manager_without_sla(row, req.employee_user_id, db):
+            pass
+        elif row.sla_deadline_at is None:
             _backfill_deadline(row, ws._stage_hours(stage_defs, row.stage_number), clock)
         if row.last_notified_at is None:
             row.last_notified_at = clock.now
@@ -312,7 +326,9 @@ async def _travel_change_stages(db: AsyncSession, clock: _Clock) -> None:
         ref = change.reference
         link = changes.APPROVALS_LINK
         recipients = await ws._user_ids_for_exception_role_for_travel(change, row.required_role or "", db)
-        if row.sla_deadline_at is None:
+        if await _manager_without_sla(row, change.employee_user_id, db):
+            pass
+        elif row.sla_deadline_at is None:
             _backfill_deadline(row, ws._stage_hours(stage_defs, row.stage_number), clock)
         if row.last_notified_at is None:
             row.last_notified_at = clock.now
@@ -389,7 +405,9 @@ async def _relocation_stages(db: AsyncSession, clock: _Clock) -> None:
         link = "/claims/pending?tab=relocation"
         owner = await db.get(User, req.employee_user_id)
         recipients = await ws._user_ids_for_role(row.required_role or "", owner.employee_id if owner else None, db)
-        if row.sla_deadline_at is None:
+        if await _manager_without_sla(row, req.employee_user_id, db):
+            pass
+        elif row.sla_deadline_at is None:
             _backfill_deadline(row, ws._stage_hours(stage_defs, row.stage_number), clock)
         if row.last_notified_at is None:
             row.last_notified_at = clock.now
@@ -474,7 +492,10 @@ async def _exception_steps(db: AsyncSession, clock: _Clock) -> None:
                 return await ws._user_ids_for_exception_role(_claim, role, db)
             return await ws._user_ids_for_exception_role_for_travel(_travel, role, db)
 
-        if step.sla_deadline_at is None:  # activated before SLAs were tracked, or "No SLA"
+        owner_id = claim.employee_user_id if claim is not None else travel.employee_user_id
+        if await _manager_without_sla(step, owner_id, db):
+            pass
+        elif step.sla_deadline_at is None:  # activated before SLAs were tracked, or "No SLA"
             hours = await ws.exception_step_hours(req, step.required_role, cfg, db)
             _backfill_deadline(step, hours, clock)
         if step.last_notified_at is None:

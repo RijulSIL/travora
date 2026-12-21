@@ -846,7 +846,11 @@ async def init_change_approval_chain(change: TravelRequestChange, req: TravelReq
                 stage_label=str(stage["label"]),
                 required_role=stage["route_role"],
                 status=ClaimApprovalStageStatus.PENDING.value if n == first else ws.STAGE_STATUS_NOT_STARTED,
-                sla_deadline_at=deadline if n == first else None,
+                sla_deadline_at=(
+                    None
+                    if n != first or await ws.manager_step_has_no_sla(stage["route_role"], change.employee_user_id, db)
+                    else deadline
+                ),
                 last_notified_at=now if n == first else None,
             )
         )
@@ -907,7 +911,8 @@ async def activate_stage(
     row_defs = [d for d in stage_defs if int(d["number"]) == stage_number]
     for row in [s for s in stages if s.stage_number == stage_number]:
         row.status = ClaimApprovalStageStatus.PENDING.value
-        row.sla_deadline_at = deadline
+        no_sla = await ws.manager_step_has_no_sla(row.required_role, change.employee_user_id, db)
+        row.sla_deadline_at = None if no_sla else deadline
         row.last_notified_at = now
         row.sla_breached_at = None
         row_def = next((d for d in row_defs if d["route_role"] == row.required_role), None)

@@ -271,7 +271,8 @@ async def activate_stage(row: RelocationRequest, stages: list[RelocationApproval
         if stage.stage_number != stage_number:
             continue
         stage.status = "PENDING"
-        stage.sla_deadline_at = deadline
+        no_sla = await ws.manager_step_has_no_sla(stage.required_role, row.employee_user_id, db)
+        stage.sla_deadline_at = None if no_sla else deadline
         stage.last_notified_at = now
         stage.sla_breached_at = None
         stage_def = next((s for s in stage_defs if int(s["number"]) == stage_number), None) or {

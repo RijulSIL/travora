@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
-import { Clock, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Clock, FileText, IndianRupee, PieChart, X } from 'lucide-react';
 
 import { ApprovalChain, ChainMark, ExceptionSubject, Pill, Tabs, ago, inr, shortDay, shortType } from '../components/approvals/ApprovalQueueParts';
 import DateInput from '../components/ui/DateInput';
@@ -58,21 +58,150 @@ function periodDates(period, from, to) {
   return { from_date: start ? isoDay(start) : '', to_date: '' };
 }
 
-/** Cell colour by how far over cap it is, relative to the worst cell. */
-function heatTone(excess, max) {
-  const t = max ? excess / max : 0;
-  if (t > 0.66) return 'bg-rose-200 text-rose-900';
-  if (t > 0.33) return 'bg-orange-200 text-orange-900';
-  return 'bg-amber-100 text-amber-900';
+// The two over-cap cards: the same height side by side on a laptop, each list scrolling inside
+// its card (header and key stay put). On a phone they stack, each list capped at a shorter height.
+const PANEL = 'flex flex-col lg:h-[280px]';
+const PANEL_BODY = 'max-h-[220px] min-h-0 flex-1 overflow-y-auto overscroll-contain lg:max-h-none';
+
+/**
+ * A list that scrolls inside its card, and says so: while rows are hidden below, the bottom edge
+ * fades out and a "N more" button sits over it (a click scrolls on); a fade at the top shows it
+ * has been scrolled. Rows are the children marked data-row.
+ */
+function ScrollBox({ children, watch }) {
+  const ref = useRef(null);
+  const [state, setState] = useState({ below: 0, scrolled: false });
+  const measure = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const bottom = el.scrollTop + el.clientHeight;
+    const below = [...el.querySelectorAll('[data-row]')].filter((row) => row.offsetTop + row.offsetHeight / 2 > bottom).length;
+    const scrolled = el.scrollTop > 4;
+    setState((prev) => (prev.below === below && prev.scrolled === scrolled ? prev : { below, scrolled }));
+  }, []);
+  // On to the next page: the first row not fully in view moves up to the top.
+  const next = () => {
+    const el = ref.current;
+    if (!el) return;
+    const bottom = el.scrollTop + el.clientHeight;
+    const row = [...el.querySelectorAll('[data-row]')].find((r) => r.offsetTop + r.offsetHeight > bottom + 1);
+    el.scrollTo({ top: row ? row.offsetTop : el.scrollHeight, behavior: 'smooth' });
+  };
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    measure();
+    const resize = new ResizeObserver(measure);
+    resize.observe(el);
+    return () => resize.disconnect();
+  }, [measure, watch]);
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div ref={ref} onScroll={measure} className={`relative ${PANEL_BODY}`}>
+        {children}
+      </div>
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-x-0 top-0 h-6 bg-gradient-to-b from-white to-transparent transition-opacity ${state.scrolled ? 'opacity-100' : 'opacity-0'}`}
+      />
+      {state.below ? (
+        <>
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-white via-white/80 to-transparent" />
+          <button
+            type="button"
+            onClick={next}
+            className="absolute bottom-2 left-1/2 inline-flex -translate-x-1/2 items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1 text-[11.5px] font-bold text-brand shadow-sm hover:bg-slate-50"
+          >
+            {state.below} more <ChevronDown size={13} />
+          </button>
+        </>
+      ) : null}
+    </div>
+  );
+}
+const OUTCOMES = [
+  ['APPROVED', 'Approved', 'bg-emerald-600'],
+  ['REJECTED', 'Rejected', 'bg-rose-600'],
+  ['PENDING', 'Open', 'bg-amber-500'],
+  ['CANCELLED', 'Cancelled', 'bg-slate-400'],
+];
+
+/** Over-cap rows summed by one field: [{ name, excess, count, claims }], largest first. */
+function overBy(rows, keyOf) {
+  const out = {};
+  rows.forEach((r) => {
+    const name = keyOf(r);
+    out[name] = out[name] || { name, excess: 0, count: 0, claims: new Set() };
+    out[name].excess += Number(r.excess || 0);
+    out[name].count += 1;
+    out[name].claims.add(r.claim_id);
+  });
+  return Object.values(out).sort((a, b) => b.excess - a.excess);
 }
 
 const card = 'overflow-hidden rounded-[14px] border border-slate-200 bg-white';
 
-function CardHead({ title, sub }) {
+function CardHead({ title, sub, action }) {
   return (
-    <div className="border-b border-slate-100 px-4 py-[13px]">
-      <h2 className="text-sm font-extrabold text-ink">{title}</h2>
-      {sub ? <p className="mt-0.5 text-xs text-slate-500">{sub}</p> : null}
+    <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 px-4 py-[13px]">
+      <div>
+        <h2 className="text-sm font-extrabold text-ink">{title}</h2>
+        {sub ? <p className="mt-0.5 text-xs text-slate-500">{sub}</p> : null}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+function Tile({ icon: Icon, chip, label, children, sub }) {
+  return (
+    <div className="flex gap-3 rounded-[14px] border border-slate-200 bg-white px-3.5 py-3">
+      <span className={`hidden h-9 w-9 flex-none place-items-center rounded-[10px] sm:grid ${chip}`}>
+        <Icon size={17} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="text-[11.5px] font-bold text-slate-500">{label}</div>
+        {children}
+        {sub ? <div className="mt-0.5 text-[11.5px] text-slate-500">{sub}</div> : null}
+      </div>
+    </div>
+  );
+}
+
+/** One bar per category or department: how much was claimed above the caps, largest first. */
+function OverBars({ items, onPick, tooltip, noun }) {
+  const max = Math.max(...items.map((i) => i.excess), 1);
+  return (
+    <div className="flex flex-col px-2 py-2">
+      {items.map((item) => (
+        <button
+          key={item.name}
+          type="button"
+          data-row
+          onClick={() => {
+            tooltip.hide();
+            onPick(item.name);
+          }}
+          className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 rounded-[10px] px-2 py-2 text-left hover:bg-slate-50 sm:grid-cols-[minmax(0,180px)_minmax(0,1fr)_104px]"
+          {...tooltip.bind(
+            <TipBody
+              title={item.name}
+              amount={inr(item.excess)}
+              line={`over cap · ${plural(item.count, 'expense')} in ${plural(item.claims.size, 'claim')}`}
+              note="Click to see them"
+            />,
+          )}
+        >
+          <span className="min-w-0">
+            <span className="block truncate text-[12.5px] font-semibold text-slate-700">{item.name}</span>
+            <span className="block text-[11px] text-slate-500">{plural(item.count, noun)}</span>
+          </span>
+          <span className="col-span-2 row-start-2 h-2.5 overflow-hidden rounded-full bg-slate-100 sm:col-span-1 sm:col-start-2 sm:row-start-1">
+            <i className="block h-full rounded-full bg-rose-500" style={{ width: `${Math.max(2, (item.excess / max) * 100)}%` }} />
+          </span>
+          <b className="text-right font-mono text-[12.5px] font-semibold tabular-nums text-ink">{inr(item.excess)}</b>
+        </button>
+      ))}
     </div>
   );
 }
@@ -148,6 +277,7 @@ export default function ComplianceDashboard() {
   const [typeFilter, setTypeFilter] = useState('');
   const [expanded, setExpanded] = useState(null);
   const [selectedCell, setSelectedCell] = useState(null);
+  const [overView, setOverView] = useState('category');
   const tooltip = useFloatingTip();
   useBodyScrollLock(Boolean(selectedCell));
 
@@ -203,12 +333,13 @@ export default function ComplianceDashboard() {
 
   const rows = violations.violations || [];
   const totalExcess = rows.reduce((s, r) => s + Number(r.excess || 0), 0);
-  const cellRows = (dept, cat) => rows.filter((r) => (r.department || 'Unknown') === dept && r.category === cat);
-  const maxCellExcess = Math.max(
-    ...violations.departments.flatMap((d) => violations.categories.map((c) => cellRows(d, c).reduce((s, r) => s + Number(r.excess || 0), 0))),
-    0,
-  );
+  // A department or category left out (null) means every one.
+  const cellRows = (dept, cat) => rows.filter((r) => (!dept || (r.department || 'Unknown') === dept) && (!cat || r.category === cat));
   const overruns = [...rows].sort((a, b) => Number(b.excess) - Number(a.excess));
+  const byCategory = overBy(rows, (r) => r.category || 'Other');
+  const byDepartment = overBy(rows, (r) => r.department || 'Unknown');
+  // Department bars only when there's more than one to compare.
+  const byDept = overView === 'department' && byDepartment.length > 1;
 
   const counts = { all: exceptionRows.length, PENDING: 0, APPROVED: 0, REJECTED: 0, CANCELLED: 0 };
   exceptionRows.forEach((r) => {
@@ -294,29 +425,18 @@ export default function ComplianceDashboard() {
       ) : null}
 
       <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        <div className="rounded-[14px] border border-slate-200 bg-white px-3.5 py-3">
-          <div className="text-[11.5px] font-bold text-slate-500">Expenses over their cap</div>
+        <Tile icon={AlertTriangle} chip="bg-rose-50 text-rose-600" label="Expenses over their cap" sub={`in ${plural(new Set(rows.map((r) => r.claim_id)).size, 'claim')}`}>
           <div className="mt-[3px] text-xl font-semibold text-rose-700">{rows.length}</div>
-          <div className="mt-0.5 text-[11.5px] text-slate-500">in {plural(new Set(rows.map((r) => r.claim_id)).size, 'claim')}</div>
-        </div>
-        <div className="rounded-[14px] border border-slate-200 bg-white px-3.5 py-3">
-          <div className="text-[11.5px] font-bold text-slate-500">Over cap in total</div>
+        </Tile>
+        <Tile icon={IndianRupee} chip="bg-rose-50 text-rose-600" label="Claimed above the caps" sub={`across ${byCategory.length} ${byCategory.length === 1 ? 'category' : 'categories'}`}>
           <div className="mt-[3px] font-mono text-lg font-semibold tabular-nums text-rose-700 sm:text-xl">{inr(totalExcess)}</div>
-          <div className="mt-0.5 text-[11.5px] text-slate-500">claimed above the caps</div>
-        </div>
-        <div className="rounded-[14px] border border-slate-200 bg-white px-3.5 py-3">
-          <div className="text-[11.5px] font-bold text-slate-500">Exceptions asked for</div>
+        </Tile>
+        <Tile icon={FileText} chip="bg-amber-50 text-amber-600" label="Exceptions asked for" sub={`${counts.PENDING} still open`}>
           <div className="mt-[3px] text-xl font-semibold text-ink">{counts.all}</div>
-          <div className="mt-0.5 text-[11.5px] text-slate-500">{counts.PENDING} still open</div>
-        </div>
-        <div className="rounded-[14px] border border-slate-200 bg-white px-3.5 py-3">
-          <div className="text-[11.5px] font-bold text-slate-500">How they ended</div>
-          <div className="mt-1.5 text-[11.5px] text-slate-500">
-            <b className="text-emerald-700">{counts.APPROVED}</b> approved · <b className="text-rose-700">{counts.REJECTED}</b> rejected ·{' '}
-            <b className="text-amber-700">{counts.PENDING}</b> open{counts.CANCELLED ? ` · ${counts.CANCELLED} cancelled` : ''}
-          </div>
+        </Tile>
+        <Tile icon={PieChart} chip="bg-emerald-50 text-emerald-700" label="How they ended">
           <div
-            className="mt-2 flex h-2 overflow-hidden rounded-full bg-slate-100"
+            className="mt-2 flex h-2.5 gap-[2px] overflow-hidden rounded-full bg-slate-100"
             {...tooltip.bind(
               <TipBody
                 title="Exceptions"
@@ -324,134 +444,139 @@ export default function ComplianceDashboard() {
               />,
             )}
           >
-            {[
-              ['APPROVED', 'bg-emerald-600'],
-              ['REJECTED', 'bg-rose-600'],
-              ['PENDING', 'bg-amber-500'],
-              ['CANCELLED', 'bg-slate-400'],
-            ].map(([key, color]) =>
-              counts[key] ? <i key={key} className={`block h-full ${color}`} style={{ width: `${(counts[key] / Math.max(counts.all, 1)) * 100}%` }} /> : null,
+            {OUTCOMES.map(([key, , color]) =>
+              counts[key] ? <i key={key} className={`block h-full first:rounded-l-full last:rounded-r-full ${color}`} style={{ width: `${(counts[key] / Math.max(counts.all, 1)) * 100}%` }} /> : null,
             )}
           </div>
-        </div>
+          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-slate-500">
+            {OUTCOMES.filter(([key]) => key !== 'CANCELLED' || counts.CANCELLED).map(([key, label, color]) => (
+              <span key={key} className="inline-flex items-center gap-1">
+                <i className={`h-2 w-2 rounded-full ${color}`} />
+                {label} <b className="text-ink">{counts[key]}</b>
+              </span>
+            ))}
+          </div>
+        </Tile>
       </div>
 
-      <div className="grid items-stretch gap-3 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-        <section className={`${card} flex flex-col`} aria-label="Where it goes over">
-          <CardHead title="Where it goes over" sub="Over-cap expenses by department and category · click a cell" />
-          {rows.length ? (
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
+        <section className={`${card} ${PANEL}`} aria-label={byDept ? 'Over cap by department' : 'Over cap by category'}>
+          <CardHead
+            title={byDept ? 'Over cap by department' : 'Over cap by category'}
+            sub="How much was claimed above the caps · click one to see the expenses"
+            action={
+              byDepartment.length > 1 ? (
+                <div role="group" aria-label="Group by" className="inline-flex rounded-[10px] bg-slate-100 p-[3px]">
+                  {[
+                    ['category', 'Category'],
+                    ['department', 'Department'],
+                  ].map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={overView === key}
+                      onClick={() => setOverView(key)}
+                      className={`rounded-[7px] px-2.5 py-1 text-xs font-bold ${overView === key ? 'bg-white text-ink shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              ) : null
+            }
+          />
+          {byCategory.length ? (
+            <ScrollBox watch={`${byDept}-${byCategory.length}-${byDepartment.length}`}>
+              {byDept ? (
+                <OverBars items={byDepartment} noun="expense" tooltip={tooltip} onPick={(department) => setSelectedCell({ department, category: null })} />
+              ) : (
+                <OverBars items={byCategory} noun="expense" tooltip={tooltip} onPick={(category) => setSelectedCell({ department: filters.department || null, category })} />
+              )}
+            </ScrollBox>
+          ) : (
+            <Empty title="Nothing over cap">No expense went over its cap for these filters.</Empty>
+          )}
+        </section>
+
+        <section className={`${card} ${PANEL}`} aria-label="Biggest overruns">
+          <CardHead title="Biggest overruns" sub={`Each over-cap expense, largest first${overruns.length ? ` · ${overruns.length} in all` : ''}`} />
+          {overruns.length ? (
             <>
-              <div className="overflow-x-auto px-4 pb-4 pt-3.5">
-                <table className="min-w-full border-separate [border-spacing:6px]">
-                  <thead>
-                    <tr>
-                      <th />
-                      {violations.categories.map((c) => (
-                        <th key={c} className="whitespace-nowrap px-0.5 text-left text-[11px] font-bold text-slate-500">{c}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {violations.departments.map((dept) => (
-                      <tr key={dept}>
-                        <td className="whitespace-nowrap pr-1.5 text-[12.5px] font-bold text-ink">{dept}</td>
-                        {violations.categories.map((cat) => {
-                          const list = cellRows(dept, cat);
-                          const excess = list.reduce((s, r) => s + Number(r.excess || 0), 0);
-                          if (!list.length) {
-                            return (
-                              <td key={cat}>
-                                <div className="min-w-[104px] rounded-[10px] bg-slate-50 px-2.5 py-[9px] text-slate-400">
-                                  <b className="block text-[15px]">0</b>
-                                  <span className="text-[11px] font-semibold">—</span>
-                                </div>
-                              </td>
-                            );
-                          }
-                          return (
-                            <td key={cat}>
-                              <button
-                                type="button"
-                                className={`w-full min-w-[104px] rounded-[10px] px-2.5 py-[9px] text-left ${heatTone(excess, maxCellExcess)}`}
-                                onClick={() => {
-                                  tooltip.hide();
-                                  setSelectedCell({ department: dept, category: cat });
-                                }}
-                                {...tooltip.bind(
-                                  <TipBody title={`${dept} · ${cat}`} amount={inr(excess)} line={`over cap · ${plural(list.length, 'expense')}`} note="Click to see them" />,
-                                )}
-                              >
-                                <b className="block text-[15px]">{list.length}</b>
-                                <span className="font-mono text-[11px] font-semibold">{inr(excess)} over</span>
-                              </button>
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="mt-auto flex flex-wrap items-center gap-2.5 px-4 pb-3.5 text-[11px] text-slate-500">
-                Colour = how far over cap:
-                <span><i className="mr-1 inline-block h-2.5 w-3.5 rounded-[3px] bg-amber-100 align-[-1px]" />a little</span>
-                <span><i className="mr-1 inline-block h-2.5 w-3.5 rounded-[3px] bg-orange-200 align-[-1px]" />more</span>
-                <span><i className="mr-1 inline-block h-2.5 w-3.5 rounded-[3px] bg-rose-200 align-[-1px]" />the most</span>
+              <ScrollBox watch={overruns.length}>
+                {overruns.map((r, i) => {
+                  const claimed = Number(r.claimed || 0);
+                  const cap = Number(r.cap || 0);
+                  const capShare = claimed ? Math.min(100, (cap / claimed) * 100) : 0;
+                  return (
+                    <button
+                      key={`${r.claim_id}-${r.category}-${i}`}
+                      type="button"
+                      data-row
+                      onClick={() => {
+                        tooltip.hide();
+                        setSelectedCell({ department: r.department || 'Unknown', category: r.category });
+                      }}
+                      className="block w-full border-t border-slate-100 px-4 py-3 text-left first:border-t-0 hover:bg-[#fbfdfc]"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 text-[13px] text-slate-700">
+                          <b className="text-ink">{claimLabel(r)}</b> · {r.category}
+                          <div className="text-xs text-slate-500">
+                            {personLabel(r)} · {r.department || 'Unknown'}
+                          </div>
+                        </div>
+                        <div className="flex-none text-right">
+                          <Pill tone="rose">+{inr(r.excess)}</Pill>
+                          {cap ? <div className="mt-1 text-[11px] font-semibold text-slate-500">{(claimed / cap).toFixed(1)}× the cap</div> : null}
+                        </div>
+                      </div>
+                      <div
+                        className="mt-2 flex h-2 gap-[2px]"
+                        aria-label={`Cap ${inr(cap)}, claimed ${inr(claimed)}`}
+                        {...tooltip.bind(<TipBody title={`${claimLabel(r)} · ${r.category}`} line={`Claimed ${inr(claimed)} against a cap of ${inr(cap)}`} note={`${inr(r.excess)} over`} />)}
+                      >
+                        {capShare ? <i className="block h-full rounded-l-full bg-slate-300" style={{ width: `${capShare}%` }} /> : null}
+                        <i className={`block h-full flex-1 bg-rose-500 ${capShare ? 'rounded-r-full' : 'rounded-full'}`} />
+                      </div>
+                      <div className="mt-1 flex justify-between font-mono text-[11px] tabular-nums text-slate-500">
+                        <span>cap {inr(cap)}</span>
+                        <span>claimed {inr(claimed)}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </ScrollBox>
+              <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 px-4 py-2.5 text-[11px] text-slate-500">
+                <span className="inline-flex items-center gap-1">
+                  <i className="h-2 w-3.5 rounded-sm bg-slate-300" /> up to the cap
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <i className="h-2 w-3.5 rounded-sm bg-rose-500" /> over the cap
+                </span>
               </div>
             </>
           ) : (
             <Empty title="Nothing over cap">No expense went over its cap for these filters.</Empty>
           )}
         </section>
-
-        <section className={card} aria-label="Biggest overruns">
-          <CardHead title="Biggest overruns" sub="Each over-cap expense, largest first" />
-          {overruns.length ? (
-            overruns.map((r, i) => {
-              const claimed = Number(r.claimed || 0);
-              const cap = Number(r.cap || 0);
-              const scale = Math.max(claimed, cap, 1);
-              return (
-                <button
-                  key={`${r.claim_id}-${r.category}-${i}`}
-                  type="button"
-                  onClick={() => {
-                    tooltip.hide();
-                    setSelectedCell({ department: r.department || 'Unknown', category: r.category });
-                  }}
-                  className="grid w-full grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1.5 border-t border-slate-100 px-4 py-[11px] text-left text-[13px] text-slate-700 first:border-t-0 hover:bg-[#fbfdfc]"
-                  {...tooltip.bind(
-                    <TipBody
-                      title={`${claimLabel(r)} · ${r.category}`}
-                      line={`Claimed ${inr(claimed)} against a cap of ${inr(cap)}`}
-                      note={cap ? `${(claimed / cap).toFixed(1)}× the cap` : undefined}
-                    />,
-                  )}
-                >
-                  <div className="min-w-0">
-                    <b className="text-ink">{claimLabel(r)}</b> · {r.category}
-                    <div className="text-xs text-slate-500">
-                      {personLabel(r)} · {r.department || 'Unknown'} · claimed {inr(claimed)} vs cap {inr(cap)}
-                    </div>
-                  </div>
-                  <span className="self-start">
-                    <Pill tone="rose">+{inr(r.excess)}</Pill>
-                  </span>
-                  <span className="relative col-span-2 h-[7px] rounded-full bg-slate-100" aria-hidden="true">
-                    <i className="absolute inset-y-0 left-0 rounded-full bg-rose-600" style={{ width: `${(claimed / scale) * 100}%` }} />
-                    <u className="absolute -bottom-[3px] -top-[3px] w-0.5 bg-ink/55" style={{ left: `${(cap / scale) * 100}%` }} />
-                  </span>
-                </button>
-              );
-            })
-          ) : (
-            <Empty title="Nothing over cap">for these filters.</Empty>
-          )}
-        </section>
       </div>
 
       <section className={card} aria-label="Exception log">
-        <CardHead title="Exception log" sub="Every exception asked for in the period, newest first" />
+        <CardHead
+          title="Exception log"
+          sub="Every exception asked for in the period, newest first"
+          action={
+            <label className={selectBox(typeFilter)}>
+              Type
+              <select className={selectInput} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
+                <option value="">All types</option>
+                {typesInLog.map((t) => (
+                  <option key={t} value={t}>{shortType(t)}</option>
+                ))}
+              </select>
+            </label>
+          }
+        />
         <div className="px-3">
           <Tabs
             label="Status"
@@ -462,17 +587,6 @@ export default function ComplianceDashboard() {
             }}
             tabs={STATUS_TABS.map(([key, label]) => ({ key, label, count: counts[key] }))}
           />
-        </div>
-        <div className="border-b border-slate-100 px-4 py-2.5">
-          <label className={selectBox(typeFilter)}>
-            Type
-            <select className={selectInput} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
-              <option value="">All types</option>
-              {typesInLog.map((t) => (
-                <option key={t} value={t}>{shortType(t)}</option>
-              ))}
-            </select>
-          </label>
         </div>
         {!loading && !shown.length ? <Empty title="Nothing here">Try another tab or a longer period.</Empty> : null}
         {pageItems.map((row) => {
@@ -536,14 +650,14 @@ export default function ComplianceDashboard() {
               <div
                 role="dialog"
                 aria-modal="true"
-                aria-label={`${selectedCell.department} · ${selectedCell.category}`}
+                aria-label={`${selectedCell.department || 'All departments'} · ${selectedCell.category || 'All categories'}`}
                 className="flex max-h-[80vh] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-4 py-[13px]">
                   <div>
                     <h3 className="text-sm font-extrabold text-ink">
-                      {selectedCell.department} · {selectedCell.category}
+                      {selectedCell.department || 'All departments'} · {selectedCell.category || 'All categories'}
                     </h3>
                     <p className="mt-0.5 text-xs text-slate-500">{plural(selectedRows.length, 'expense')} over cap</p>
                   </div>
@@ -564,7 +678,9 @@ export default function ComplianceDashboard() {
                           {claimLabel(r)} ↗
                         </Link>
                         <div className="text-xs text-slate-500">
-                          {personLabel(r)} · claimed {inr(r.claimed)} vs cap {inr(r.cap)}
+                          {personLabel(r)}
+                          {selectedCell.category ? '' : ` · ${r.category}`}
+                          {selectedCell.department ? '' : ` · ${r.department || 'Unknown'}`} · claimed {inr(r.claimed)} vs cap {inr(r.cap)}
                         </div>
                       </div>
                       <Pill tone="rose">+{inr(r.excess)}</Pill>

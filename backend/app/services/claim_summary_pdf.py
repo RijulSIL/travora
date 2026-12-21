@@ -10,7 +10,7 @@ letterhead Finance supplied (SIMON India logo left, Travora SI logo right, A4):
    declaration, payment mode and UTR; and "For accounts use only": each account head's debit, the
    credits (reduced on approval, TDS, advance), net payable, and boxes to sign — Prepared by the
    employee, Authorised by their department head (or, without one, their reporting manager),
-   Checked by the HRBP who approved it ("Pending HRBP" until then). The bank details (with the
+   Checked by the HRBP who approved it (blank until one has). The bank details (with the
    account number) and A/C no. are the employee's bank account (bank_details_service) — in full in
    Finance's copy only, the bank and XXXX + the last 4 digits in anyone else's. What Travora doesn't
    hold (account / budget codes, voucher no.) is left blank, as on paper.
@@ -1354,22 +1354,13 @@ def bank_boxes(shown: dict | None) -> tuple[str, str]:
     )
 
 
-PENDING_HRBP = "Pending HRBP"
-_STILL_IN_APPROVAL = {
-    ClaimStatus.PENDING_EXCEPTION.value,
-    ClaimStatus.SUBMITTED.value,
-    ClaimStatus.IN_APPROVAL.value,
-    ClaimStatus.SENT_BACK.value,
-    ClaimStatus.ON_HOLD.value,
-}
-
-
 async def _signatories(claim, employee_name: str, employee_code: str | None, db: AsyncSession) -> Signatories:
     """Who the voucher names. Prepared by: the employee. Authorised by: the head of their
     department (Approval Matrix -> Department heads), or their reporting manager when the
     department has none (or they are its head). Checked by: the HRBP who approved the claim — on
-    its route, or on its exceptions' route when that replaced it; "Pending HRBP" until one has (any
-    HRBP can take that step), blank on a rejected claim or one finished without an HRBP."""
+    its route, or on its exceptions' route when that replaced it. Blank until an HRBP has approved
+    it, and on a rejected claim or one finished without an HRBP — the box only ever names someone
+    who actually checked it."""
     from app.services.workflow_service import _department_head_user
 
     authorised = ""
@@ -1414,15 +1405,12 @@ async def _signatories(claim, employee_name: str, employee_code: str | None, db:
             .order_by(ExceptionApproval.acted_at.desc())
             .limit(1)
         )
-    if not checker:
-        # Still on its way: the HRBP hasn't checked it yet. Rejected, or finished without an HRBP's
-        # approval (an IT Admin override, a route with no HRBP step): nobody to name.
-        status = getattr(claim.status, "value", claim.status)
-        checker = PENDING_HRBP if status in _STILL_IN_APPROVAL else ""
+    # No HRBP has approved it (yet, or ever: rejected, an IT Admin override, a route with no HRBP
+    # step): the box stays empty.
     return Signatories(
         prepared_by="" if employee_name == "-" else employee_name,
         authorised_by=authorised,
-        checked_by=checker,
+        checked_by=checker or "",
     )
 
 

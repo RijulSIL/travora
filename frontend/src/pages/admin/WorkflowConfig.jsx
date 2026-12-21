@@ -943,8 +943,9 @@ export default function WorkflowConfig() {
               {!isPolicy ? (
                 <p className="rounded-[10px] border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-500">
                   Hours count working time only; weekends and Holiday calendar days are skipped. If someone misses their time, it passes to the next step. The
-                  last step can&apos;t pass it on, so it gets a reminder every 4 working hours instead. Use the × to set a step to No SLA: that approver
-                  takes as long as they need, with no reminders, and it&apos;s never passed on.
+                  last step can&apos;t pass it on, so it gets a reminder each working day at 10 am instead. Use the × to set a step to No SLA: that approver
+                  takes as long as they need, with no reminders, and it&apos;s never passed on. The Manager step always has No SLA when the person&apos;s
+                  manager is an HRBP or the CEO, whatever its hours here.
                 </p>
               ) : null}
             </div>
